@@ -142,9 +142,9 @@ class TestAIFilterAndCLI(unittest.TestCase):
             self.assertTrue(report_csv.is_file())
             self.assertEqual(list(out_dir.glob("*.pdf")), [])
 
-            # Unsupported file should yield exit code 1 even in dry-run
-            bad_doc = tmp_path / "legacy.doc"
-            bad_doc.write_bytes(b"legacy")
+            # Unsupported macro file should yield exit code 1 even in dry-run
+            bad_doc = tmp_path / "macro.docm"
+            bad_doc.write_bytes(b"macro")
             rc_skip = cli_main(
                 ["convert", str(bad_doc), "--output-dir", str(out_dir), "--dry-run"]
             )

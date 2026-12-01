@@ -5,27 +5,54 @@ from __future__ import annotations
 import zipfile
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageFile
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
+
+ImageFile.LOAD_TRUNCATED_IMAGES = True
 
 from .messages_vi import ISSUE_MESSAGES
 from .models import ConversionIssue, IssueCode, SourceFile, SourceStatus
 
-OFFICE_EXTENSIONS = {".docx", ".xlsx", ".pptx"}
-IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
+_OOXML_EXTENSIONS = {".docx", ".xlsx", ".pptx"}
+_ODF_EXTENSIONS = {".odt", ".ods", ".odp"}
+_LEGACY_OFFICE_EXTENSIONS = {".doc", ".xls", ".ppt", ".rtf"}
+OFFICE_EXTENSIONS = _OOXML_EXTENSIONS | _ODF_EXTENSIONS | _LEGACY_OFFICE_EXTENSIONS
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".jfif", ".webp", ".tif", ".tiff", ".bmp"}
 OCR_EXTENSIONS = IMAGE_EXTENSIONS | {".pdf"}
 SUPPORTED_EXTENSIONS = OFFICE_EXTENSIONS | OCR_EXTENSIONS
-REJECTED_EXTENSIONS = {".doc", ".xls", ".ppt", ".docm", ".xlsm", ".pptm", ".gif", ".heic"}
+REJECTED_EXTENSIONS = {".docm", ".xlsm", ".pptm", ".gif", ".heic"}
 MAX_FILES_PER_BATCH = 20
 MAX_SINGLE_FILE_BYTES = 100 * 1024 * 1024
 MAX_BATCH_BYTES = 500 * 1024 * 1024
 _CFB_SIGNATURE = bytes.fromhex("D0CF11E0A1B11AE1")
+_ZIP_SIGNATURE = b"PK\x03\x04"
 _OOXML_MAIN_PARTS = {
     ".docx": "word/document.xml",
     ".xlsx": "xl/workbook.xml",
     ".pptx": "ppt/presentation.xml",
 }
+
+
+def _looks_like_text_document(header: bytes) -> bool:
+    """Detect RTF, Word 2003 XML, or HTML exports commonly saved with .doc/.xls/.rtf extensions."""
+    trimmed = header.lstrip(b"\xef\xbb\xbf\xff\xfe\xfe\xff \t\r\n").lower()
+    return trimmed.startswith(
+        (
+            b"{\\rtf",
+            b"<?xml",
+            b"<!doctype",
+            b"<html",
+            b"<head",
+            b"<body",
+            b"<meta",
+            b"<table",
+            b"<o:",
+            b"<w:",
+            b"<html",
+            b"mime-version:",
+        )
+    )
 
 
 def _issue(code: IssueCode, source_id: str, message: str | None = None) -> ConversionIssue:
@@ -52,7 +79,8 @@ def validate_source(source: SourceFile) -> list[ConversionIssue]:
         if path.stat().st_size <= 0:
             return [_issue(IssueCode.UNREADABLE, source.source_id)]
         with path.open("rb") as source_stream:
-            signature = source_stream.read(8)
+            header = source_stream.read(512)
+        signature = header[:8]
         if extension == ".pdf":
             reader = PdfReader(str(path), strict=False)
             if reader.is_encrypted:
@@ -61,16 +89,44 @@ def validate_source(source: SourceFile) -> list[ConversionIssue]:
                 return [_issue(IssueCode.UNREADABLE, source.source_id)]
             return []
         if extension in IMAGE_EXTENSIONS:
-            with Image.open(path) as image:
-                if extension in {".tif", ".tiff"} and getattr(image, "n_frames", 1) > 1:
-                    return [
-                        _issue(
-                            IssueCode.UNSUPPORTED_TYPE,
-                            source.source_id,
-                            "MVP chưa nhận TIFF nhiều khung. Hãy lưu từng ảnh hoặc gộp trang thành PDF.",
-                        )
-                    ]
-                image.verify()
+            prev_max_pixels = Image.MAX_IMAGE_PIXELS
+            Image.MAX_IMAGE_PIXELS = 250_000_000
+            try:
+                with Image.open(path) as image:
+                    if extension in {".tif", ".tiff"} and getattr(image, "n_frames", 1) > 1:
+                        return [
+                            _issue(
+                                IssueCode.UNSUPPORTED_TYPE,
+                                source.source_id,
+                                "Chưa nhận TIFF nhiều khung. Hãy lưu từng ảnh hoặc gộp trang thành PDF.",
+                            )
+                        ]
+                    image.verify()
+            finally:
+                Image.MAX_IMAGE_PIXELS = prev_max_pixels
+            return []
+        if extension == ".rtf":
+            if not header.lstrip(b"\xef\xbb\xbf \t\r\n").lower().startswith(b"{\\rtf"):
+                return [_issue(IssueCode.UNREADABLE, source.source_id)]
+            return []
+        if extension in {".doc", ".xls", ".ppt"}:
+            if signature == _CFB_SIGNATURE or _looks_like_text_document(header):
+                return []
+            if header.startswith(_ZIP_SIGNATURE):
+                # Some users rename .docx/.xlsx/.pptx to .doc/.xls/.ppt; verify ZIP is readable & unlocked.
+                with zipfile.ZipFile(path) as package:
+                    if any(item.flag_bits & 0x1 for item in package.infolist()):
+                        return [_issue(IssueCode.PASSWORD_PROTECTED, source.source_id)]
+                return []
+            return [_issue(IssueCode.UNREADABLE, source.source_id)]
+        if extension in _ODF_EXTENSIONS:
+            with zipfile.ZipFile(path) as package:
+                members = package.infolist()
+                names = {item.filename.casefold() for item in members}
+                if "content.xml" not in names:
+                    return [_issue(IssueCode.UNREADABLE, source.source_id)]
+                if any(item.flag_bits & 0x1 for item in members):
+                    return [_issue(IssueCode.PASSWORD_PROTECTED, source.source_id)]
             return []
         if signature == _CFB_SIGNATURE:
             return [
@@ -84,8 +140,8 @@ def validate_source(source: SourceFile) -> list[ConversionIssue]:
 
         with zipfile.ZipFile(path) as package:
             members = package.infolist()
-            names = {item.filename for item in members}
-            required = {"[Content_Types].xml", "_rels/.rels", _OOXML_MAIN_PARTS[extension]}
+            names = {item.filename.casefold() for item in members}
+            required = {"[content_types].xml", "_rels/.rels", _OOXML_MAIN_PARTS[extension]}
             if not required.issubset(names):
                 return [_issue(IssueCode.UNREADABLE, source.source_id)]
             if any(item.flag_bits & 0x1 for item in members):

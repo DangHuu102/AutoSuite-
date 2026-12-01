@@ -16,16 +16,22 @@ from pypdf.errors import PdfReadError
 from .models import IssueCode
 from .staging import _rmtree_force
 
+_IMPRESS_OPTIONS = {
+    "ExportHiddenSlides": {"type": "boolean", "value": "false"},
+    "ExportNotesPages": {"type": "boolean", "value": "false"},
+}
+
 _FILTERS = {
     ".docx": ("writer_pdf_Export", {}),
+    ".doc": ("writer_pdf_Export", {}),
+    ".odt": ("writer_pdf_Export", {}),
+    ".rtf": ("writer_pdf_Export", {}),
     ".xlsx": ("calc_pdf_Export", {}),
-    ".pptx": (
-        "impress_pdf_Export",
-        {
-            "ExportHiddenSlides": {"type": "boolean", "value": "false"},
-            "ExportNotesPages": {"type": "boolean", "value": "false"},
-        },
-    ),
+    ".xls": ("calc_pdf_Export", {}),
+    ".ods": ("calc_pdf_Export", {}),
+    ".pptx": ("impress_pdf_Export", _IMPRESS_OPTIONS),
+    ".ppt": ("impress_pdf_Export", _IMPRESS_OPTIONS),
+    ".odp": ("impress_pdf_Export", _IMPRESS_OPTIONS),
 }
 DEFAULT_TIMEOUT_SECONDS = 180
 
@@ -59,6 +65,7 @@ def find_libreoffice() -> str | None:
         os.environ.get("ProgramFiles"),
         os.environ.get("ProgramFiles(x86)"),
         os.environ.get("ProgramW6432"),
+        str(Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "Programs"),
     }
     program_roots.discard(None)
     for root in program_roots:
@@ -68,12 +75,94 @@ def find_libreoffice() -> str | None:
     return None
 
 
+def _locate_converted_pdf(output_dir: Path, expected_pdf: Path) -> Path | None:
+    """Locate the PDF written by LibreOffice, tolerating Unicode normalization differences."""
+    if expected_pdf.is_file() and expected_pdf.stat().st_size > 0:
+        return expected_pdf
+    pdfs = sorted(
+        (p for p in output_dir.glob("*.pdf") if p.is_file() and p.stat().st_size > 0),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    return pdfs[0] if pdfs else None
+
+
 class LibreOfficeConverter:
     def __init__(self, executable: str | None = None, timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS):
         self.executable = executable or find_libreoffice()
         self.timeout_seconds = timeout_seconds
         if not self.executable:
             raise FileNotFoundError("Không tìm thấy LibreOffice (soffice).")
+
+    def _run_soffice(
+        self, source_path: Path, output_dir: Path, convert_arg: str
+    ) -> tuple[int, str, str, Path | None]:
+        profile_dir = Path(tempfile.mkdtemp(prefix="lo-p-"))
+        expected_pdf = output_dir / f"{source_path.stem}.pdf"
+        env = os.environ.copy()
+        env["SAL_DISABLE_OPENCL"] = "1"
+        try:
+            args = [
+                self.executable,
+                "--headless",
+                "--invisible",
+                "--nofirststartwizard",
+                "--nologo",
+                "--nodefault",
+                "--nolockcheck",
+                "--norestore",
+                f"-env:UserInstallation={profile_dir.as_uri()}",
+                "--convert-to",
+                convert_arg,
+                "--outdir",
+                str(output_dir),
+                str(source_path),
+            ]
+            try:
+                proc = subprocess.Popen(
+                    args,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    shell=False,
+                    env=env,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except OSError as exc:
+                raise ConversionError("Không khởi chạy được LibreOffice để chuyển tệp.") from exc
+
+            try:
+                stdout, stderr = proc.communicate(timeout=self.timeout_seconds)
+            except subprocess.TimeoutExpired as exc:
+                if os.name == "nt":
+                    try:
+                        subprocess.run(
+                            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                            stdin=subprocess.DEVNULL,
+                            capture_output=True,
+                            timeout=10,
+                            check=False,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
+                    except Exception:
+                        proc.kill()
+                else:
+                    proc.kill()
+                try:
+                    proc.communicate(timeout=5)
+                except Exception:
+                    pass
+                raise ConversionError(
+                    f"Quá thời gian chờ {self.timeout_seconds} giây; hãy thử chuyển riêng tệp này."
+                ) from exc
+
+            found_pdf = _locate_converted_pdf(output_dir, expected_pdf)
+            return proc.returncode or 0, stdout or "", stderr or "", found_pdf
+        finally:
+            _rmtree_force(profile_dir)
 
     def convert_to_pdf(self, source_path: Path, output_dir: Path) -> ConversionResult:
         extension = source_path.suffix.casefold()
@@ -86,68 +175,41 @@ class LibreOfficeConverter:
             filter_argument += f":{json.dumps(filter_options, separators=(',', ':'))}"
 
         output_dir.mkdir(parents=True, exist_ok=True)
-        profile_dir = Path(tempfile.mkdtemp(prefix="lo-p-"))
-        expected_pdf = output_dir / f"{source_path.stem}.pdf"
+        returncode, stdout, stderr, found_pdf = self._run_soffice(
+            source_path, output_dir, filter_argument
+        )
+
+        # Fallback: retry with auto-detected "pdf" filter (handles HTML-as-.doc, cold-start quirks,
+        # renamed OOXML/ODF files, or Calc/Web export edge cases).
+        if returncode != 0 or found_pdf is None:
+            fallback_arg = "pdf" if filter_argument != "pdf" else filter_argument
+            returncode, stdout, stderr, found_pdf = self._run_soffice(
+                source_path, output_dir, fallback_arg
+            )
+
+        if returncode != 0 or found_pdf is None:
+            details = f"{stderr}\n{stdout}".casefold()
+            if "password" in details or "encrypted" in details or "protected" in details:
+                raise ConversionError(
+                    "LibreOffice không mở được tệp; tệp có thể được bảo vệ bằng mật khẩu.",
+                    IssueCode.PASSWORD_PROTECTED,
+                )
+            raise ConversionError(
+                "LibreOffice không tạo được PDF. Hãy kiểm tra tệp nguồn có bị hỏng, khóa mật khẩu "
+                "hoặc đang bị lỗi định dạng không."
+            )
+
         try:
-            args = [
-                self.executable,
-                "--headless",
-                "--nologo",
-                "--nodefault",
-                "--nolockcheck",
-                "--norestore",
-                f"-env:UserInstallation={profile_dir.as_uri()}",
-                "--convert-to",
-                filter_argument,
-                "--outdir",
-                str(output_dir),
-                str(source_path),
-            ]
-            try:
-                process = subprocess.run(
-                    args,
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=self.timeout_seconds,
-                    check=False,
-                    shell=False,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                )
-            except subprocess.TimeoutExpired as exc:
-                raise ConversionError(
-                    f"Quá thời gian chờ {self.timeout_seconds} giây; hãy thử chuyển riêng tệp này."
-                ) from exc
-            except OSError as exc:
-                raise ConversionError("Không khởi chạy được LibreOffice để chuyển tệp.") from exc
+            with found_pdf.open("rb") as pdf_file:
+                if pdf_file.read(5) != b"%PDF-":
+                    raise ConversionError("Kết quả không phải là tệp PDF hợp lệ.")
+            reader = PdfReader(str(found_pdf), strict=False)
+            if reader.is_encrypted:
+                raise ConversionError("PDF tạo ra đang bị khóa và không thể xem trước.")
+            page_count = len(reader.pages)
+            if page_count < 1:
+                raise ConversionError("PDF tạo ra không có trang để xem.")
+        except (OSError, PdfReadError, ValueError) as exc:
+            raise ConversionError("PDF tạo ra không đọc được hoặc bị hỏng.") from exc
 
-            if process.returncode != 0 or not expected_pdf.is_file():
-                details = f"{process.stderr}\n{process.stdout}".casefold()
-                if "password" in details or "encrypted" in details:
-                    raise ConversionError(
-                        "LibreOffice không mở được tệp; tệp có thể được bảo vệ bằng mật khẩu.",
-                        IssueCode.PASSWORD_PROTECTED,
-                    )
-                raise ConversionError(
-                    "LibreOffice không tạo được PDF. Hãy kiểm tra tệp nguồn, quyền truy cập "
-                    "và thiết lập in."
-                )
-
-            try:
-                with expected_pdf.open("rb") as pdf_file:
-                    if pdf_file.read(5) != b"%PDF-":
-                        raise ConversionError("Kết quả không phải là tệp PDF hợp lệ.")
-                reader = PdfReader(str(expected_pdf), strict=False)
-                if reader.is_encrypted:
-                    raise ConversionError("PDF tạo ra đang bị khóa và không thể xem trước.")
-                page_count = len(reader.pages)
-                if page_count < 1:
-                    raise ConversionError("PDF tạo ra không có trang để xem.")
-            except (OSError, PdfReadError, ValueError) as exc:
-                raise ConversionError("PDF tạo ra không đọc được hoặc bị hỏng.") from exc
-
-            return ConversionResult(pdf_path=expected_pdf, page_count=page_count)
-        finally:
-            _rmtree_force(profile_dir)
+        return ConversionResult(pdf_path=found_pdf, page_count=page_count)

@@ -70,10 +70,20 @@ def run_forever() -> int:
             time.sleep(1.5)
             continue
 
+        env = os.environ.copy()
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        venv_scripts = str(project_root / ".venv" / "Scripts")
+        if Path(venv_scripts).is_dir():
+            env["PATH"] = f"{venv_scripts}{os.pathsep}{env.get('PATH', '')}"
+        src_path = str(src_dir)
+        env["PYTHONPATH"] = f"{src_path}{os.pathsep}{env['PYTHONPATH']}" if env.get("PYTHONPATH") else src_path
+
         with log_file_path.open("a", encoding="utf-8") as log_handle:
             process = subprocess.Popen(
                 cmd,
                 cwd=project_root,
+                env=env,
                 stdout=log_handle,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,

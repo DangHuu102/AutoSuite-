@@ -1,30 +1,39 @@
 (() => {
   "use strict";
 
-  const MAX_FILES = 20;
-  const MAX_SINGLE_BYTES = 100 * 1024 * 1024;
-  const MAX_BATCH_BYTES = 500 * 1024 * 1024;
+  let MAX_FILES = 20;
+  let MAX_SINGLE_BYTES = 100 * 1024 * 1024;
+  let MAX_BATCH_BYTES = 500 * 1024 * 1024;
 
-  const OFFICE_EXTS = new Set([".docx", ".xlsx", ".pptx"]);
-  const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"]);
-  const REJECTED_LEGACY = new Set([".doc", ".xls", ".ppt", ".docm", ".xlsm", ".pptm"]);
+  let OFFICE_EXTS = new Set([
+    ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf",
+  ]);
+  let IMAGE_EXTS = new Set([
+    ".png", ".jpg", ".jpeg", ".jfif", ".webp", ".tif", ".tiff", ".bmp",
+  ]);
+  const REJECTED_MACRO = new Set([".docm", ".xlsm", ".pptm"]);
   const REJECTED_IMAGES = new Set([".gif", ".heic"]);
 
   const MIME_PDF = "application/pdf";
   const MIME_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
   const state = {
-    mode: "auto", // auto | pdf2word | office2pdf | ocr2pdf | mergeimg
+    mode: "auto", // auto | office2pdf | pdf2word | ocr2pdf | mergeimg
     pdfRouteChoice: "docx", // docx | pdf
     wordMode: "layout", // layout | ocr_text
     imgMergeChoice: true,
     ocrLanguage: "vie+eng",
     mergedPdfName: "Anh-gop.pdf",
     files: [],
+    lastSubmittedFiles: [],
+    objectUrls: [],
+    dragSrcIndex: -1,
     activeXhr: null,
     activeSse: null,
     pollTimer: null,
     finishTimer: null,
+    elapsedTimer: null,
+    convertStartedAt: 0,
     currentJob: null,
     previewLoadedFor: "",
     aiModelsLoaded: false,
@@ -38,6 +47,7 @@
   const els = {
     dragOverlay: $("drag-overlay"),
     chkAutostart: $("chk-autostart"),
+    stepperBar: $("stepper-bar"),
     step1: $("step-pill-1"),
     step2: $("step-pill-2"),
     step3: $("step-pill-3"),
@@ -84,6 +94,7 @@
     accountCreated: $("account-created"),
     btnAccountLogout: $("btn-account-logout"),
     btnRefreshHistory: $("btn-refresh-history"),
+    historyLoading: $("history-loading"),
     historyEmpty: $("history-empty"),
     historyList: $("history-list"),
     formChangePw: $("form-change-pw"),
@@ -106,6 +117,7 @@
     stagedPanel: $("staged-panel"),
     stagedTotalSize: $("staged-total-size"),
     autoRouteChip: $("auto-route-chip"),
+    btnRemoveInvalid: $("btn-remove-invalid"),
     btnAddMore: $("btn-add-more"),
     btnClearFiles: $("btn-clear-files"),
     validationBanner: $("validation-banner"),
@@ -118,18 +130,22 @@
     inputMergedName: $("input-merged-name"),
     optOcrLang: $("opt-ocr-lang"),
     selectOcrLang: $("select-ocr-lang"),
+    reorderHint: $("reorder-hint"),
     stagedFileList: $("staged-file-list"),
     btnStartConvert: $("btn-start-convert"),
     progressPhase: $("progress-phase-label"),
+    progressElapsed: $("progress-elapsed"),
     progressPct: $("progress-percent"),
     progressHeadline: $("progress-headline"),
     progressSub: $("progress-subtext"),
     progressOuter: $("progress-bar-outer"),
     progressFill: $("progress-bar-fill"),
+    progressFileList: $("progress-file-list"),
     progressCounter: $("progress-counter"),
     btnCancelJob: $("btn-cancel-job"),
     downloadIssues: $("download-issues-box"),
     emptyCard: $("download-empty-card"),
+    btnRetryKeepFiles: $("btn-retry-keep-files"),
     btnRetryEmpty: $("btn-retry-from-empty"),
     singleCard: $("single-download-card"),
     singleElapsed: $("single-elapsed"),
@@ -139,6 +155,7 @@
     singleMetaChips: $("single-meta-chips"),
     btnSingleDownload: $("btn-single-download"),
     btnSingleSaveAs: $("btn-single-save-as"),
+    btnSingleQuickPreview: $("btn-single-quick-preview"),
     singleSaveFeedback: $("single-save-feedback"),
     batchCard: $("batch-download-card"),
     batchElapsed: $("batch-elapsed"),
@@ -147,11 +164,14 @@
     btnBatchZip: $("btn-batch-zip"),
     btnBatchFolder: $("btn-batch-folder-picker"),
     batchSaveFeedback: $("batch-save-feedback"),
+    chkBatchSelectAll: $("chk-batch-select-all"),
+    batchSelectAllLabel: $("batch-select-all-label"),
     batchList: $("batch-output-list"),
     optionalDrawers: $("optional-drawers"),
     drawerPreview: $("drawer-preview"),
     previewSelectorRow: $("preview-selector-row"),
     selectPreviewOutput: $("select-preview-output"),
+    linkPreviewNewtab: $("link-preview-newtab"),
     previewContainer: $("preview-container"),
     drawerAi: $("drawer-ai"),
     aiProvider: $("ai-provider"),
@@ -200,6 +220,29 @@
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
 
+  function formatTimer(seconds) {
+    const s = Math.max(0, Math.floor(seconds));
+    const mm = String(Math.floor(s / 60)).padStart(2, "0");
+    const ss = String(s % 60).padStart(2, "0");
+    return `${mm}:${ss}`;
+  }
+
+  function extBadgeClass(ext) {
+    if (ext === ".pdf") return "ext-pdf";
+    if ([".doc", ".docx", ".odt", ".rtf"].includes(ext)) return "ext-word";
+    if ([".xls", ".xlsx", ".ods"].includes(ext)) return "ext-excel";
+    if ([".ppt", ".pptx", ".odp"].includes(ext)) return "ext-ppt";
+    if (IMAGE_EXTS.has(ext)) return "ext-img";
+    return "";
+  }
+
+  function revokeAllThumbnails() {
+    while (state.objectUrls.length) {
+      const url = state.objectUrls.pop();
+      try { URL.revokeObjectURL(url); } catch (_) {}
+    }
+  }
+
   function showToast(msg, isError = false) {
     if (!msg) {
       els.toast.hidden = true;
@@ -211,7 +254,7 @@
     clearTimeout(showToast._t);
     showToast._t = setTimeout(() => {
       els.toast.hidden = true;
-    }, 5000);
+    }, 5200);
   }
 
   function setStepIndicator(step) {
@@ -231,6 +274,12 @@
     els.viewAccount.hidden = viewName !== "account";
     els.viewAdmin.hidden = viewName !== "admin";
     els.toolBarWrap.hidden = viewName !== "upload";
+
+    const isConversionFlow =
+      viewName === "upload" || viewName === "converting" || viewName === "download";
+    if (els.stepperBar) {
+      els.stepperBar.hidden = !isConversionFlow;
+    }
 
     if (viewName === "upload") {
       setStepIndicator(1);
@@ -266,94 +315,142 @@
     }
   }
 
-  const MODE_META = {
-    auto: {
-      title: "Chuyển đổi PDF & Tài liệu thông minh",
-      sub: "Thả bất kỳ tệp PDF, Word, Excel, PowerPoint hoặc Ảnh scan — hệ thống tự nhận diện công cụ phù hợp nhất và tải thẳng về trình duyệt.",
-      accept: ".pdf,.docx,.xlsx,.pptx,.png,.jpg,.jpeg,.tif,.tiff,.bmp",
-      headline: "Kéo & thả mọi tệp vào đây để tự động nhận diện",
-    },
-    pdf2word: {
-      title: "Chuyển PDF sang Word (.docx) — Giữ nguyên bảng biểu",
-      sub: "Tái tạo cấu trúc bảng biểu, cột số liệu và văn bản tiếng Việt từ tệp PDF thường hoặc PDF scan.",
-      accept: ".pdf",
-      headline: "Kéo & thả tệp PDF cần chuyển sang Word (.docx)",
-    },
-    office2pdf: {
-      title: "Chuyển Word, Excel, PowerPoint sang PDF chuẩn",
-      sub: "Giữ nguyên định dạng trang in từ .docx, .xlsx, .pptx và tải xuống tức thì.",
-      accept: ".docx,.xlsx,.pptx",
-      headline: "Kéo & thả tệp Word, Excel hoặc PowerPoint vào đây",
-    },
-    ocr2pdf: {
-      title: "Nhận diện chữ OCR cho Ảnh & PDF Scan",
-      sub: "Tạo lớp văn bản tiếng Việt / tiếng Anh tìm kiếm và sao chép được trên PDF scan & hình ảnh.",
-      accept: ".pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp",
-      headline: "Kéo & thả ảnh chụp hoặc PDF scan cần nhận diện chữ OCR",
-    },
-    mergeimg: {
-      title: "Ghép nhiều Ảnh Scan thành 1 tệp PDF",
-      sub: "Gộp hàng loạt trang chụp (.png, .jpg, .tif, .bmp) thành một hồ sơ PDF nhiều trang kèm OCR.",
-      accept: ".png,.jpg,.jpeg,.tif,.tiff,.bmp",
-      headline: "Kéo & thả các ảnh cần ghép thành 1 tệp PDF",
-    },
-  };
+  function getModeMeta(modeName) {
+    const allOffice = Array.from(OFFICE_EXTS).join(",");
+    const allImages = Array.from(IMAGE_EXTS).join(",");
+    const allAccept = `.pdf,${allOffice},${allImages}`;
+    const map = {
+      auto: {
+        title: "Chuyển đổi PDF, Word & Ảnh Scan thông minh",
+        sub: "Thả bất kỳ tệp Word (.doc/.docx), Excel, PowerPoint, PDF hoặc Ảnh scan — hệ thống tự nhận diện công cụ chuẩn xác và tải thẳng về máy bạn.",
+        accept: allAccept,
+        headline: "Kéo & thả mọi tệp vào đây hoặc bấm để chọn tệp",
+        hint: "Hỗ trợ .doc, .docx, .xls, .xlsx, .ppt, .pptx, .pdf, .rtf, .odt, .png, .jpg, .webp, .jfif · Hoặc Ctrl+V dán ảnh",
+      },
+      office2pdf: {
+        title: "Chuyển Word, Excel, PowerPoint sang PDF chuẩn",
+        sub: "Hỗ trợ đầy đủ .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .rtf — giữ nguyên dàn trang in và xuất PDF tức thì.",
+        accept: allOffice,
+        headline: "Kéo & thả tệp Word (.doc/.docx), Excel hoặc PowerPoint vào đây",
+        hint: "Chấp nhận Word (.doc, .docx, .odt, .rtf), Excel (.xls, .xlsx, .ods), PowerPoint (.ppt, .pptx, .odp)",
+      },
+      pdf2word: {
+        title: "Chuyển PDF sang Word (.docx) — Giữ nguyên bố cục & bảng biểu",
+        sub: "Tự động bảo toàn thiết kế slide/ảnh, cấu trúc bảng số liệu và văn bản tiếng Việt từ PDF thường hoặc PDF scan.",
+        accept: ".pdf",
+        headline: "Kéo & thả tệp PDF cần chuyển sang Word (.docx)",
+        hint: "Chấp nhận mọi tệp .pdf — tự động chọn chế độ giữ nguyên bố cục hoặc trích chữ OCR",
+      },
+      ocr2pdf: {
+        title: "Scan / Ảnh → PDF chuẩn A4 có lớp chữ OCR",
+        sub: "Tự căn khổ giấy A4 (dọc/ngang), làm thẳng trang nghiêng và tạo lớp chữ tiếng Việt + Anh tìm kiếm, sao chép được.",
+        accept: `.pdf,${allImages}`,
+        headline: "Kéo & thả ảnh chụp điện thoại, ảnh Zalo hoặc PDF scan vào đây",
+        hint: "Hỗ trợ .png, .jpg, .jpeg, .webp, .jfif, .tif, .bmp và .pdf · Dán ảnh trực tiếp bằng Ctrl+V",
+      },
+      mergeimg: {
+        title: "Ghép nhiều Ảnh Scan thành 1 tệp PDF chuẩn A4",
+        sub: "Sắp xếp thứ tự trang bằng kéo thả, tự chuẩn hóa kích thước giấy A4 và nhận diện chữ OCR toàn bộ tài liệu.",
+        accept: allImages,
+        headline: "Kéo & thả các ảnh scan cần ghép thành 1 tệp PDF chuẩn A4",
+        hint: "Hỗ trợ .png, .jpg, .jpeg, .webp, .jfif, .tif, .bmp · Kéo thả để sắp xếp thứ tự trang",
+      },
+    };
+    return map[modeName] || map.auto;
+  }
 
   function setMode(newMode) {
     state.mode = newMode;
+    document.documentElement.dataset.mode = newMode;
     document.querySelectorAll(".tool-tab").forEach((btn) => {
       const active = btn.dataset.mode === newMode;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-selected", active ? "true" : "false");
     });
-    const meta = MODE_META[newMode] || MODE_META.auto;
+    const meta = getModeMeta(newMode);
     els.heroTitle.textContent = meta.title;
     els.heroSub.textContent = meta.sub;
     els.fileInput.setAttribute("accept", meta.accept);
     els.dropzoneHeadline.textContent = meta.headline;
+    els.dropzoneHint.textContent = meta.hint;
     inspectAndRenderStaging();
+  }
+
+  async function syncCapabilities() {
+    try {
+      const res = await fetch("/api/capabilities", { cache: "no-store" });
+      if (!res.ok) return;
+      const cap = await res.json();
+      if (typeof cap.max_files_per_batch === "number") MAX_FILES = cap.max_files_per_batch;
+      if (typeof cap.max_single_file_bytes === "number") MAX_SINGLE_BYTES = cap.max_single_file_bytes;
+      if (typeof cap.max_batch_bytes === "number") MAX_BATCH_BYTES = cap.max_batch_bytes;
+      if (Array.isArray(cap.office_extensions) && cap.office_extensions.length) {
+        OFFICE_EXTS = new Set(cap.office_extensions.map((e) => e.toLowerCase()));
+      }
+      if (Array.isArray(cap.image_extensions) && cap.image_extensions.length) {
+        IMAGE_EXTS = new Set(cap.image_extensions.map((e) => e.toLowerCase()));
+      }
+      const meta = getModeMeta(state.mode);
+      els.fileInput.setAttribute("accept", meta.accept);
+    } catch (_) {}
+  }
+
+  /**
+   * Per-file preflight check returning detailed reason for inline badge.
+   */
+  function inspectSingleFile(file) {
+    const ext = getExt(file.name);
+    if (!file || file.size === 0) {
+      return { ok: false, kind: "bad", reason: "Tệp rỗng (0 B)" };
+    }
+    if (file.size > MAX_SINGLE_BYTES) {
+      return {
+        ok: false,
+        kind: "bad",
+        reason: `Vượt quá giới hạn ${Math.round(MAX_SINGLE_BYTES / (1024 * 1024))} MB/tệp`,
+      };
+    }
+    if (REJECTED_MACRO.has(ext)) {
+      return {
+        ok: false,
+        kind: "bad",
+        reason: `Tệp chứa macro (${ext}) bị chặn để bảo mật — hãy lưu sang .docx/.xlsx/.pptx`,
+      };
+    }
+    if (REJECTED_IMAGES.has(ext)) {
+      return {
+        ok: false,
+        kind: "bad",
+        reason: `Định dạng ${ext} chưa hỗ trợ — hãy dùng .png, .jpg, .webp hoặc .bmp`,
+      };
+    }
+    if (ext === ".pdf") return { ok: true, kind: "pdf", reason: "" };
+    if (OFFICE_EXTS.has(ext)) return { ok: true, kind: "office", reason: "" };
+    if (IMAGE_EXTS.has(ext)) return { ok: true, kind: "image", reason: "" };
+    return { ok: false, kind: "bad", reason: `Định dạng "${ext || "không rõ"}" chưa hỗ trợ` };
   }
 
   /**
    * 0ms Client-Side Auto-Routing & Preflight Inspection
    */
   function computeEffectiveRoute() {
-    const validFiles = [];
-    const errors = [];
+    const inspectedItems = state.files.map((file) => ({
+      file,
+      ...inspectSingleFile(file),
+    }));
+
+    const validItems = inspectedItems.filter((it) => it.ok);
+    const errors = inspectedItems
+      .filter((it) => !it.ok)
+      .map((it) => `"${it.file.name}": ${it.reason}`);
+
     let pdfCount = 0;
     let officeCount = 0;
     let imageCount = 0;
-
-    for (const f of state.files) {
-      const ext = getExt(f.name);
-      if (f.size === 0) {
-        errors.push(`"${f.name}" là tệp rỗng (0 byte).`);
-        continue;
-      }
-      if (f.size > MAX_SINGLE_BYTES) {
-        errors.push(`"${f.name}" vượt quá giới hạn 100 MB mỗi tệp.`);
-        continue;
-      }
-      if (REJECTED_LEGACY.has(ext)) {
-        errors.push(`"${f.name}": Định dạng cũ/chứa macro (${ext}) chưa hỗ trợ. Hãy lưu sang .docx/.xlsx/.pptx.`);
-        continue;
-      }
-      if (REJECTED_IMAGES.has(ext)) {
-        errors.push(`"${f.name}": Chỉ hỗ trợ ảnh .png, .jpg, .tif, .bmp.`);
-        continue;
-      }
-      if (ext === ".pdf") {
-        pdfCount++;
-        validFiles.push(f);
-      } else if (OFFICE_EXTS.has(ext)) {
-        officeCount++;
-        validFiles.push(f);
-      } else if (IMAGE_EXTS.has(ext)) {
-        imageCount++;
-        validFiles.push(f);
-      } else {
-        errors.push(`"${f.name}": Định dạng "${ext || "không rõ"}" chưa được hỗ trợ.`);
-      }
+    for (const it of validItems) {
+      if (it.kind === "pdf") pdfCount++;
+      else if (it.kind === "office") officeCount++;
+      else if (it.kind === "image") imageCount++;
     }
 
     let targetFormat = "pdf";
@@ -375,7 +472,7 @@
             : "Tự động: OCR PDF Scan → PDF tìm kiếm";
       } else if (officeCount > 0 && pdfCount === 0 && imageCount === 0) {
         targetFormat = "pdf";
-        routeLabel = "Tự động: Tài liệu Office → PDF chuẩn";
+        routeLabel = "Tự động: Word / Office → PDF chuẩn";
       } else if (imageCount > 0 && pdfCount === 0 && officeCount === 0) {
         targetFormat = "pdf";
         showOcrLang = true;
@@ -383,12 +480,12 @@
           showImgMergeToggle = true;
           mergeImages = state.imgMergeChoice;
           routeLabel = mergeImages
-            ? `Tự động: Ghép ${imageCount} ảnh → 1 PDF (OCR)`
-            : `Tự động: ${imageCount} ảnh → ${imageCount} PDF riêng (OCR)`;
+            ? `Tự động: Ghép ${imageCount} ảnh → 1 PDF chuẩn A4 (OCR)`
+            : `Tự động: ${imageCount} ảnh → ${imageCount} PDF chuẩn A4 riêng`;
         } else {
-          routeLabel = "Tự động: Ảnh → PDF có lớp chữ OCR";
+          routeLabel = "Tự động: Ảnh Scan → PDF chuẩn A4 (OCR)";
         }
-      } else if (validFiles.length > 0) {
+      } else if (validItems.length > 0) {
         targetFormat = "pdf";
         showOcrLang = pdfCount > 0 || imageCount > 0;
         if (imageCount >= 2) {
@@ -401,25 +498,31 @@
       targetFormat = "docx";
       showOcrLang = pdfCount > 0;
       routeLabel = "Chế độ: PDF → Word (.docx) giữ bảng";
-      if (pdfCount === 0 && (officeCount > 0 || imageCount > 0)) {
+      if (pdfCount === 0 && officeCount > 0 && imageCount === 0) {
         switchSuggestion = {
-          text: "Tệp bạn vừa chọn không phải .pdf. Tự động chuyển sang chế độ Xuất PDF?",
+          text: "Bạn vừa chọn tệp Word / Office. Chuyển ngay sang chế độ Word / Office → PDF?",
+          targetMode: "office2pdf",
+          btnLabel: "Đổi sang Word / Office → PDF",
+        };
+      } else if (pdfCount === 0 && (officeCount > 0 || imageCount > 0)) {
+        switchSuggestion = {
+          text: "Tệp vừa chọn không phải .pdf. Tự động chuyển sang chế độ Xuất PDF?",
           targetMode: "auto",
-          btnLabel: "Chuyển sang Tự động nhận diện ngay",
+          btnLabel: "Chuyển sang Tự động nhận diện",
         };
       }
     } else if (state.mode === "office2pdf") {
       targetFormat = "pdf";
-      routeLabel = "Chế độ: Office → PDF";
+      routeLabel = "Chế độ: Word / Office → PDF";
       if (officeCount === 0 && pdfCount > 0) {
         switchSuggestion = {
-          text: "Bạn vừa thả tệp PDF. Bạn có muốn chuyển PDF sang Word (.docx) giữ bảng không?",
+          text: "Bạn vừa thả tệp PDF. Muốn chuyển PDF sang Word (.docx) giữ bảng không?",
           targetMode: "pdf2word",
           btnLabel: "Đổi sang PDF → Word",
         };
       } else if (officeCount === 0 && imageCount > 0) {
         switchSuggestion = {
-          text: "Bạn vừa thả ảnh. Đổi sang chế độ Scan / Ảnh → PDF OCR?",
+          text: "Bạn vừa thả ảnh. Đổi sang chế độ Scan / Ảnh → PDF chuẩn A4 (OCR)?",
           targetMode: "ocr2pdf",
           btnLabel: "Đổi sang Scan / Ảnh → PDF",
         };
@@ -431,30 +534,61 @@
         showImgMergeToggle = true;
         mergeImages = state.imgMergeChoice;
       }
-      routeLabel = "Chế độ: Scan / Ảnh → PDF OCR";
+      routeLabel = "Chế độ: Scan / Ảnh → PDF chuẩn A4 (OCR)";
       if (imageCount === 0 && pdfCount === 0 && officeCount > 0) {
         switchSuggestion = {
-          text: "Bạn vừa thả tài liệu Office. Đổi sang chế độ Office → PDF?",
+          text: "Bạn vừa thả tài liệu Word / Office. Đổi sang chế độ Word / Office → PDF?",
           targetMode: "office2pdf",
-          btnLabel: "Đổi sang Office → PDF",
+          btnLabel: "Đổi sang Word / Office → PDF",
         };
       }
     } else if (state.mode === "mergeimg") {
       targetFormat = "pdf";
       mergeImages = imageCount >= 1;
       showOcrLang = true;
-      routeLabel = "Chế độ: Ghép Ảnh → 1 PDF";
+      routeLabel = "Chế độ: Ghép Ảnh → 1 PDF chuẩn A4";
       if (imageCount === 0 && (pdfCount > 0 || officeCount > 0)) {
         switchSuggestion = {
-          text: "Chế độ Ghép Ảnh dành cho tệp hình ảnh (.png, .jpg, .tif, .bmp). Chuyển về Tự động nhận diện?",
+          text: "Chế độ Ghép Ảnh dành cho ảnh (.png, .jpg, .webp, .jfif, .tif, .bmp). Chuyển về Tự động nhận diện?",
           targetMode: "auto",
           btnLabel: "Chuyển sang Tự động nhận diện",
         };
       }
     }
 
+    // Mark mode-incompatible files cleanly so startConversion() only sends eligible files
+    const eligibleFiles = [];
+    for (const it of inspectedItems) {
+      if (!it.ok) {
+        it.eligible = false;
+        continue;
+      }
+      let compatible = true;
+      let mismatchReason = "";
+      if (targetFormat === "docx" && it.kind !== "pdf") {
+        compatible = false;
+        mismatchReason = "Chế độ PDF → Word chỉ nhận tệp .pdf";
+      } else if (state.mode === "office2pdf" && it.kind !== "office") {
+        compatible = false;
+        mismatchReason = "Không phải tệp Office — đổi tab Tự động hoặc OCR để xử lý";
+      } else if (state.mode === "ocr2pdf" && it.kind === "office") {
+        compatible = false;
+        mismatchReason = "Tệp Office không cần OCR — đổi tab Word / Office → PDF";
+      } else if (state.mode === "mergeimg" && it.kind !== "image") {
+        compatible = false;
+        mismatchReason = "Chế độ Ghép Ảnh chỉ nhận tệp hình ảnh";
+      }
+      it.eligible = compatible;
+      if (!compatible) {
+        it.reason = mismatchReason;
+      } else {
+        eligibleFiles.push(it.file);
+      }
+    }
+
     return {
-      validFiles,
+      inspectedItems,
+      eligibleFiles,
       errors,
       pdfCount,
       officeCount,
@@ -469,7 +603,23 @@
     };
   }
 
+  function moveStagedFile(fromIdx, toIdx) {
+    if (
+      fromIdx < 0 ||
+      toIdx < 0 ||
+      fromIdx >= state.files.length ||
+      toIdx >= state.files.length ||
+      fromIdx === toIdx
+    ) {
+      return;
+    }
+    const [moved] = state.files.splice(fromIdx, 1);
+    state.files.splice(toIdx, 0, moved);
+    inspectAndRenderStaging();
+  }
+
   function inspectAndRenderStaging() {
+    revokeAllThumbnails();
     if (state.files.length === 0) {
       els.stagedPanel.hidden = true;
       return null;
@@ -483,16 +633,28 @@
     els.autoRouteChip.textContent = route.routeLabel;
     els.autoRouteChip.hidden = !route.routeLabel;
 
+    const invalidCount = route.inspectedItems.filter((it) => !it.eligible).length;
+    els.btnRemoveInvalid.hidden = invalidCount === 0;
+    if (invalidCount > 0) {
+      els.btnRemoveInvalid.textContent = `Loại bỏ ${invalidCount} tệp không hợp lệ`;
+    }
+
     const batchErrors = [...route.errors];
     if (state.files.length > MAX_FILES) {
-      batchErrors.unshift(`Mỗi lô nhận tối đa ${MAX_FILES} tệp (đang chọn ${state.files.length} tệp).`);
+      batchErrors.unshift(
+        `Mỗi lô nhận tối đa ${MAX_FILES} tệp (đang chọn ${state.files.length} tệp). Hãy bớt tệp trước khi chạy.`
+      );
     }
     if (totalBytes > MAX_BATCH_BYTES) {
       batchErrors.unshift("Tổng dung lượng vượt quá 500 MB. Hãy chia nhỏ thành nhiều lô.");
     }
 
     if (batchErrors.length > 0) {
-      els.validationBanner.textContent = batchErrors[0];
+      const extraCount = batchErrors.length - 1;
+      els.validationBanner.textContent =
+        extraCount > 0
+          ? `${batchErrors[0]} (+${extraCount} cảnh báo khác — xem chi tiết từng tệp bên dưới)`
+          : batchErrors[0];
       els.validationBanner.hidden = false;
     } else {
       els.validationBanner.hidden = true;
@@ -514,8 +676,14 @@
     }
 
     const showWordMode = route.targetFormat === "docx" && route.pdfCount > 0;
-    const showOcrSelector = route.showOcrLang && (route.targetFormat !== "docx" || state.wordMode === "ocr_text");
-    const anyOptions = route.showPdfToggle || showWordMode || route.showImgMergeToggle || showOcrSelector || route.mergeImages;
+    const showOcrSelector =
+      route.showOcrLang && (route.targetFormat !== "docx" || state.wordMode === "ocr_text");
+    const anyOptions =
+      route.showPdfToggle ||
+      showWordMode ||
+      route.showImgMergeToggle ||
+      showOcrSelector ||
+      route.mergeImages;
     els.routeOptionsBar.hidden = !anyOptions;
     els.optPdfRoute.hidden = !route.showPdfToggle;
     els.optWordMode.hidden = !showWordMode;
@@ -533,62 +701,156 @@
       b.classList.toggle("active", (b.dataset.imgMerge === "true") === state.imgMergeChoice);
     });
 
+    const canReorder = route.mergeImages && route.imageCount >= 2;
+    els.reorderHint.hidden = !canReorder;
+
     els.stagedFileList.innerHTML = "";
-    state.files.forEach((file, index) => {
+    let pageSerial = 0;
+
+    route.inspectedItems.forEach((item, index) => {
+      const { file, kind, eligible, reason } = item;
       const ext = getExt(file.name);
-      const isBad =
-        file.size === 0 ||
-        file.size > MAX_SINGLE_BYTES ||
-        REJECTED_LEGACY.has(ext) ||
-        REJECTED_IMAGES.has(ext) ||
-        (!OFFICE_EXTS.has(ext) && !IMAGE_EXTS.has(ext) && ext !== ".pdf");
 
       const li = document.createElement("li");
-      li.className = isBad ? "file-row invalid" : "file-row";
+      li.className = eligible ? "file-row" : "file-row invalid";
+
+      if (canReorder) {
+        li.classList.add("draggable");
+        li.draggable = true;
+        li.addEventListener("dragstart", (ev) => {
+          state.dragSrcIndex = index;
+          li.classList.add("dragging");
+          if (ev.dataTransfer) {
+            ev.dataTransfer.effectAllowed = "move";
+            ev.dataTransfer.setData("text/plain", String(index));
+          }
+        });
+        li.addEventListener("dragend", () => {
+          state.dragSrcIndex = -1;
+          li.classList.remove("dragging");
+          els.stagedFileList
+            .querySelectorAll(".drag-over-target")
+            .forEach((n) => n.classList.remove("drag-over-target"));
+        });
+        li.addEventListener("dragover", (ev) => {
+          if (state.dragSrcIndex === -1 || state.dragSrcIndex === index) return;
+          ev.preventDefault();
+          li.classList.add("drag-over-target");
+        });
+        li.addEventListener("dragleave", () => {
+          li.classList.remove("drag-over-target");
+        });
+        li.addEventListener("drop", (ev) => {
+          if (state.dragSrcIndex === -1) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          const from = state.dragSrcIndex;
+          state.dragSrcIndex = -1;
+          moveStagedFile(from, index);
+        });
+      }
 
       const left = document.createElement("div");
       left.className = "file-row-left";
-      const badge = document.createElement("span");
-      badge.className = "file-ext-mini";
-      badge.textContent = (ext.replace(".", "") || "FILE").slice(0, 5);
+
+      if (canReorder && kind === "image" && eligible) {
+        pageSerial++;
+        const pgPill = document.createElement("span");
+        pgPill.className = "file-page-pill";
+        pgPill.textContent = `Trang ${pageSerial}`;
+        left.appendChild(pgPill);
+      }
+
+      if (kind === "image" && file.size > 0 && window.URL && URL.createObjectURL) {
+        const thumbUrl = URL.createObjectURL(file);
+        state.objectUrls.push(thumbUrl);
+        const img = document.createElement("img");
+        img.className = "file-thumb";
+        img.src = thumbUrl;
+        img.alt = "";
+        left.appendChild(img);
+      } else {
+        const badge = document.createElement("span");
+        badge.className = `file-ext-mini ${extBadgeClass(ext)}`.trim();
+        badge.textContent = (ext.replace(".", "") || "FILE").slice(0, 5);
+        left.appendChild(badge);
+      }
+
+      const nameCol = document.createElement("div");
+      nameCol.className = "file-name-col";
       const nameSpan = document.createElement("span");
       nameSpan.className = "file-name-trunc";
       nameSpan.textContent = file.name;
-      left.append(badge, nameSpan);
+      nameSpan.title = file.name;
+      nameCol.appendChild(nameSpan);
+
+      if (!eligible && reason) {
+        const errSpan = document.createElement("span");
+        errSpan.className = "file-error-pill";
+        errSpan.textContent = reason;
+        nameCol.appendChild(errSpan);
+      }
+      left.appendChild(nameCol);
 
       const right = document.createElement("div");
       right.className = "file-row-right";
+
+      if (canReorder) {
+        const reorderWrap = document.createElement("div");
+        reorderWrap.className = "reorder-btns";
+        const upBtn = document.createElement("button");
+        upBtn.type = "button";
+        upBtn.className = "btn-reorder";
+        upBtn.textContent = "↑";
+        upBtn.title = "Đưa lên trước";
+        upBtn.disabled = index === 0;
+        upBtn.addEventListener("click", () => moveStagedFile(index, index - 1));
+
+        const dnBtn = document.createElement("button");
+        dnBtn.type = "button";
+        dnBtn.className = "btn-reorder";
+        dnBtn.textContent = "↓";
+        dnBtn.title = "Đưa xuống sau";
+        dnBtn.disabled = index === state.files.length - 1;
+        dnBtn.addEventListener("click", () => moveStagedFile(index, index + 1));
+
+        reorderWrap.append(upBtn, dnBtn);
+        right.appendChild(reorderWrap);
+      }
+
       const sizeSpan = document.createElement("span");
       sizeSpan.textContent = formatBytes(file.size || 0);
       const rmBtn = document.createElement("button");
       rmBtn.type = "button";
       rmBtn.className = "btn-remove-file";
       rmBtn.title = "Bỏ tệp này";
+      rmBtn.setAttribute("aria-label", `Bỏ ${file.name}`);
       rmBtn.textContent = "×";
       rmBtn.addEventListener("click", () => {
         state.files.splice(index, 1);
         inspectAndRenderStaging();
       });
       right.append(sizeSpan, rmBtn);
+
       li.append(left, right);
       els.stagedFileList.appendChild(li);
     });
 
-    let usableCount = route.validFiles.length;
-    if (route.targetFormat === "docx") {
-      usableCount = route.pdfCount;
-    } else if (state.mode === "mergeimg") {
-      usableCount = route.imageCount;
-    }
+    const eligibleBytes = route.eligibleFiles.reduce((acc, f) => acc + (f.size || 0), 0);
     const fatalInvalid =
-      state.files.length > MAX_FILES || totalBytes > MAX_BATCH_BYTES || usableCount === 0;
+      route.eligibleFiles.length === 0 ||
+      route.eligibleFiles.length > MAX_FILES ||
+      eligibleBytes > MAX_BATCH_BYTES;
+
     els.btnStartConvert.disabled = fatalInvalid;
+    const countLabel =
+      route.eligibleFiles.length > 1 ? ` (${route.eligibleFiles.length} tệp)` : "";
     els.btnStartConvert.textContent =
       route.targetFormat === "docx"
-        ? "🚀 Chuyển sang Word (.docx) ngay"
+        ? `Chuyển sang Word (.docx)${countLabel}`
         : route.mergeImages
-          ? "🚀 Ghép ảnh & Xuất PDF ngay"
-          : "🚀 Chuyển sang PDF ngay";
+          ? `Ghép ${route.imageCount} ảnh thành 1 PDF chuẩn A4`
+          : `Chuyển sang PDF ngay${countLabel}`;
 
     return { route, fatalInvalid };
   }
@@ -596,9 +858,19 @@
   function addFiles(fileList) {
     const incoming = Array.from(fileList || []);
     if (!incoming.length) return;
+    let skippedOverflow = 0;
     for (const f of incoming) {
-      if (state.files.length >= MAX_FILES + 5) break;
+      if (state.files.length >= MAX_FILES) {
+        skippedOverflow++;
+        continue;
+      }
       state.files.push(f);
+    }
+    if (skippedOverflow > 0) {
+      showToast(
+        `Đã đạt giới hạn ${MAX_FILES} tệp/lô — bỏ qua ${skippedOverflow} tệp dư.`,
+        true
+      );
     }
     if (els.viewUpload.hidden) {
       cleanupActiveTransport();
@@ -606,7 +878,13 @@
       navigateView("upload", true);
     }
     const inspected = inspectAndRenderStaging();
-    if (els.chkAutostart.checked && inspected && !inspected.fatalInvalid) {
+    const shouldAutostart =
+      els.chkAutostart.checked &&
+      inspected &&
+      !inspected.fatalInvalid &&
+      !inspected.route.switchSuggestion &&
+      !(inspected.route.mergeImages && inspected.route.imageCount >= 2);
+    if (shouldAutostart) {
       setTimeout(() => {
         if (!els.viewUpload.hidden && state.files.length > 0) {
           startConversion();
@@ -623,6 +901,46 @@
     if (phaseLabel) els.progressPhase.textContent = phaseLabel;
     if (headline) els.progressHeadline.textContent = headline;
     if (counterText !== undefined) els.progressCounter.textContent = counterText;
+  }
+
+  function renderProgressChecklist(sources) {
+    if (!Array.isArray(sources) || !sources.length) {
+      els.progressFileList.hidden = true;
+      return;
+    }
+    els.progressFileList.hidden = false;
+    els.progressFileList.innerHTML = "";
+    const statusMap = {
+      selected: { label: "Đang chờ", cls: "pending" },
+      valid: { label: "Sẵn sàng", cls: "pending" },
+      converting: { label: "Đang xử lý…", cls: "running" },
+      converted: { label: "✓ Xong", cls: "done" },
+      failed: { label: "⚠ Lỗi", cls: "error" },
+      skipped: { label: "Bỏ qua", cls: "error" },
+    };
+    for (const s of sources) {
+      const li = document.createElement("li");
+      li.className = "progress-file-item";
+      const nm = document.createElement("span");
+      nm.className = "progress-file-name";
+      nm.textContent = s.original_name || s.name || "Tệp";
+      const meta = statusMap[s.status] || statusMap.valid;
+      const pill = document.createElement("span");
+      pill.className = `progress-status-pill ${meta.cls}`;
+      pill.textContent = meta.label;
+      li.append(nm, pill);
+      els.progressFileList.appendChild(li);
+    }
+  }
+
+  function startElapsedClock() {
+    if (state.elapsedTimer) clearInterval(state.elapsedTimer);
+    state.convertStartedAt = Date.now();
+    els.progressElapsed.textContent = "00:00";
+    state.elapsedTimer = setInterval(() => {
+      const sec = (Date.now() - state.convertStartedAt) / 1000;
+      els.progressElapsed.textContent = formatTimer(sec);
+    }, 500);
   }
 
   function cleanupActiveTransport() {
@@ -642,28 +960,43 @@
       clearTimeout(state.finishTimer);
       state.finishTimer = null;
     }
+    if (state.elapsedTimer) {
+      clearInterval(state.elapsedTimer);
+      state.elapsedTimer = null;
+    }
   }
 
   function startConversion() {
     const inspected = inspectAndRenderStaging();
     if (!inspected || inspected.fatalInvalid) return;
     const { route } = inspected;
+    const eligibleFiles = [...route.eligibleFiles];
+    if (!eligibleFiles.length) return;
 
     cleanupActiveTransport();
+    state.lastSubmittedFiles = [...eligibleFiles];
     navigateView("converting", true);
+    startElapsedClock();
+    els.progressFill.classList.add("active-shimmer");
 
-    const totalBytes = state.files.reduce((acc, f) => acc + (f.size || 0), 0);
+    const totalBytes = eligibleFiles.reduce((acc, f) => acc + (f.size || 0), 0);
+    renderProgressChecklist(
+      eligibleFiles.map((f) => ({ original_name: f.name, status: "valid" }))
+    );
+
     updateProgressUI(
       4,
       "Đang tải tệp lên…",
       route.targetFormat === "docx"
         ? "Đang chuyển PDF sang Word (.docx) giữ nguyên bảng biểu…"
-        : "Đang xử lý và chuyển đổi sang PDF…",
+        : route.mergeImages
+          ? `Đang căn trang A4 & ghép ${route.imageCount} ảnh sang PDF OCR…`
+          : "Đang xử lý và chuyển đổi sang PDF chuẩn…",
       `0 / ${formatBytes(totalBytes)}`
     );
 
     const formData = new FormData();
-    for (const f of state.files) {
+    for (const f of eligibleFiles) {
       formData.append("files", f, f.name);
     }
     formData.append("target_format", route.targetFormat);
@@ -697,8 +1030,10 @@
         state.currentJob = payload;
         state.files = [];
         inspectAndRenderStaging();
+        if (payload.sources) renderProgressChecklist(payload.sources);
         watchJobProgress(payload.job_id);
       } else {
+        cleanupActiveTransport();
         const errMsg = (payload && payload.error) || "Không thể khởi tạo lô chuyển đổi.";
         navigateView("upload", true);
         inspectAndRenderStaging();
@@ -708,6 +1043,7 @@
 
     xhr.onerror = () => {
       state.activeXhr = null;
+      cleanupActiveTransport();
       navigateView("upload", true);
       inspectAndRenderStaging();
       showToast("Mất kết nối tới máy chủ AutoSuite. Vui lòng thử lại.", true);
@@ -717,13 +1053,33 @@
   }
 
   function watchJobProgress(jobId) {
-    cleanupActiveTransport();
-    updateProgressUI(28, "Đang chuyển đổi tài liệu…", null, "Đang phân tích cấu trúc trang…");
+    if (state.activeSse) {
+      try { state.activeSse.close(); } catch (_) {}
+      state.activeSse = null;
+    }
+    if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
+    let finished = false;
+    updateProgressUI(28, "Đang chuyển đổi tài liệu…", null, "Đang phân tích & xuất tệp…");
 
     const onJobFinished = (jobSnapshot) => {
+      if (finished) return;
+      finished = true;
       cleanupActiveTransport();
+      els.progressFill.classList.remove("active-shimmer");
       state.currentJob = jobSnapshot;
-      updateProgressUI(100, "Hoàn tất 100%!", "Đang mở màn hình tải xuống…", "");
+      if (jobSnapshot.sources) renderProgressChecklist(jobSnapshot.sources);
+
+      const hasOutputs = Array.isArray(jobSnapshot.outputs) && jobSnapshot.outputs.length > 0;
+      const isErrorEnd = jobSnapshot.status === "failed" || !hasOutputs;
+      if (isErrorEnd) {
+        updateProgressUI(100, "Đã dừng xử lý", "Đang mở chi tiết báo lỗi…", "");
+      } else {
+        updateProgressUI(100, "Hoàn tất 100%!", "Đang mở màn hình tải xuống…", "");
+      }
+
       state.finishTimer = setTimeout(() => {
         state.finishTimer = null;
         renderDownloadScreen(jobSnapshot);
@@ -736,6 +1092,7 @@
       state.activeSse = sse;
 
       sse.addEventListener("progress", (ev) => {
+        if (finished) return;
         try {
           const p = JSON.parse(ev.data);
           const mappedPct = 28 + Math.round(((p.percent || 10) / 100) * 68);
@@ -744,10 +1101,14 @@
               ? `Đang xử lý ${p.completed}/${p.total}: ${p.current_file || ""}`
               : "Đang xử lý…";
           updateProgressUI(mappedPct, "Đang xử lý tài liệu…", null, counter);
+          if (Array.isArray(p.sources)) {
+            renderProgressChecklist(p.sources);
+          }
         } catch (_) {}
       });
 
       sse.addEventListener("done", (ev) => {
+        if (finished) return;
         try {
           const snap = JSON.parse(ev.data);
           onJobFinished(snap);
@@ -757,7 +1118,8 @@
       });
 
       sse.onerror = () => {
-        sse.close();
+        if (finished) return;
+        try { sse.close(); } catch (_) {}
         state.activeSse = null;
         startFallbackPolling(jobId, onJobFinished);
       };
@@ -772,15 +1134,18 @@
       const ok = await fetchJobSnapshot(jobId, (snap) => {
         if (snap.status === "review" || snap.status === "failed" || snap.status === "cancelled") {
           onDone(snap);
-        } else if (snap.progress) {
-          const p = snap.progress;
-          const mappedPct = 28 + Math.round(((p.percent || 15) / 100) * 68);
-          updateProgressUI(
-            mappedPct,
-            "Đang xử lý tài liệu…",
-            null,
-            p.total > 0 ? `Đang xử lý ${p.completed}/${p.total}: ${p.current_file || ""}` : ""
-          );
+        } else {
+          if (snap.sources) renderProgressChecklist(snap.sources);
+          if (snap.progress) {
+            const p = snap.progress;
+            const mappedPct = 28 + Math.round(((p.percent || 15) / 100) * 68);
+            updateProgressUI(
+              mappedPct,
+              "Đang xử lý tài liệu…",
+              null,
+              p.total > 0 ? `Đang xử lý ${p.completed}/${p.total}: ${p.current_file || ""}` : ""
+            );
+          }
         }
       });
       if (!ok) {
@@ -899,41 +1264,75 @@
     }
   }
 
-  function renderDownloadScreen(job) {
+  function openQuickPreview(outputId) {
+    if (outputId && els.selectPreviewOutput) {
+      els.selectPreviewOutput.value = outputId;
+      state.previewLoadedFor = "";
+    }
+    els.drawerPreview.open = true;
+    loadPreviewForSelected();
+    els.drawerPreview.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function renderDownloadScreen(job, options = {}) {
+    const preserveDrawers = Boolean(options.preserveDrawers);
+    const wasPreviewOpen = preserveDrawers && els.drawerPreview.open;
+    const wasAiOpen = preserveDrawers && els.drawerAi.open;
+
     state.currentJob = job;
-    state.previewLoadedFor = "";
-    els.drawerPreview.open = false;
-    els.drawerAi.open = false;
+    if (!wasPreviewOpen) {
+      state.previewLoadedFor = "";
+      els.drawerPreview.open = false;
+    }
+    if (!wasAiOpen) {
+      els.drawerAi.open = false;
+    }
     els.singleSaveFeedback.hidden = true;
     els.batchSaveFeedback.hidden = true;
 
     const isDocx = job.target_format === "docx";
     const ext = isDocx ? ".docx" : ".pdf";
 
-    // Render any preflight/conversion issues
+    // Render structured Diagnostics Card for any issues
     const allIssues = [];
     if (job.error_message) {
-      allIssues.push({ severity: "error", message_vi: job.error_message });
+      allIssues.push({ severity: "error", file: "Hệ thống", message_vi: job.error_message });
     }
     for (const s of job.sources || []) {
       for (const iss of s.issues || []) {
-        allIssues.push({ severity: iss.severity, message_vi: `${s.original_name}: ${iss.message_vi}` });
+        allIssues.push({ severity: iss.severity, file: s.original_name, message_vi: iss.message_vi });
       }
     }
     for (const o of job.outputs || []) {
       for (const iss of o.issues || []) {
-        allIssues.push({ severity: iss.severity, message_vi: iss.message_vi });
+        allIssues.push({ severity: iss.severity, file: o.final_name, message_vi: iss.message_vi });
       }
     }
+
     els.downloadIssues.innerHTML = "";
     if (allIssues.length > 0) {
+      const hasError = allIssues.some((i) => i.severity !== "warning");
+      const card = document.createElement("div");
+      card.className = hasError ? "diag-card" : "diag-card warn-only";
+      const title = document.createElement("div");
+      title.className = "diag-title";
+      title.textContent = hasError
+        ? `Chi tiết tệp cần lưu ý (${allIssues.length})`
+        : `Lưu ý sau khi chuyển đổi (${allIssues.length})`;
+      const ul = document.createElement("ul");
+      ul.className = "diag-list";
       for (const iss of allIssues) {
-        const div = document.createElement("div");
-        div.className = iss.severity === "warning" ? "alert alert-warn" : "alert alert-error";
-        div.style.marginTop = "0";
-        div.textContent = iss.message_vi;
-        els.downloadIssues.appendChild(div);
+        const li = document.createElement("li");
+        li.className = iss.severity === "warning" ? "diag-row warn" : "diag-row";
+        const strong = document.createElement("strong");
+        strong.textContent = `${iss.file}:`;
+        const span = document.createElement("span");
+        span.textContent = iss.message_vi;
+        li.append(strong, span);
+        ul.appendChild(li);
       }
+      card.append(title, ul);
+      els.downloadIssues.appendChild(card);
       els.downloadIssues.hidden = false;
     } else {
       els.downloadIssues.hidden = true;
@@ -942,10 +1341,12 @@
     const outputs = job.outputs || [];
     if (outputs.length === 0) {
       els.emptyCard.hidden = false;
+      els.btnRetryKeepFiles.hidden = state.lastSubmittedFiles.length === 0;
       els.singleCard.hidden = true;
       els.batchCard.hidden = true;
       els.optionalDrawers.hidden = true;
       els.footerBar.hidden = true;
+      els.guestHistoryNudge.hidden = true;
       return;
     }
 
@@ -995,9 +1396,9 @@
           addChip("✓ Văn bản Word chỉnh sửa được", true);
         }
       } else if (out.searchable_text === true) {
-        addChip("✓ Có lớp chữ OCR tìm kiếm được", true);
+        addChip("✓ Chuẩn A4 · Có lớp chữ OCR tìm kiếm", true);
       } else if (out.searchable_text === null) {
-        addChip("✓ Xuất chuẩn từ Office", true);
+        addChip("✓ Xuất chuẩn từ Word / Office", true);
       }
 
       const syncSingleLinks = () => {
@@ -1025,6 +1426,8 @@
           els.btnSingleDownload
         );
       };
+
+      els.btnSingleQuickPreview.onclick = () => openQuickPreview(out.output_id);
     } else {
       els.singleCard.hidden = true;
       els.batchCard.hidden = false;
@@ -1032,6 +1435,7 @@
 
       const namesMap = {};
       const selectedSet = new Set();
+      const rowCheckboxes = [];
       outputs.forEach((o) => {
         namesMap[o.output_id] = o.final_name;
         if (o.selected !== false) selectedSet.add(o.output_id);
@@ -1042,12 +1446,20 @@
         const sumBytes = chosen.reduce((acc, o) => acc + (o.byte_size || 0), 0);
         els.batchTitle.textContent = `${chosen.length}/${outputs.length} tệp sẵn sàng tải xuống (${formatBytes(sumBytes)})`;
 
+        els.chkBatchSelectAll.checked = chosen.length === outputs.length;
+        els.chkBatchSelectAll.indeterminate =
+          chosen.length > 0 && chosen.length < outputs.length;
+        els.batchSelectAllLabel.textContent = `Chọn tất cả (${chosen.length}/${outputs.length})`;
+
         const idsCsv = chosen.map((o) => o.output_id).join(",");
         const namesJson = JSON.stringify(namesMap);
         const zipParams = new URLSearchParams({ ids: idsCsv, names: namesJson });
         if (chosen.length > 0) {
           els.btnBatchZip.href = `/api/jobs/${job.job_id}/download-zip?${zipParams.toString()}`;
-          els.btnBatchZip.setAttribute("download", isDocx ? "AutoSuite-Word.zip" : "AutoSuite-PDF.zip");
+          els.btnBatchZip.setAttribute(
+            "download",
+            isDocx ? "AutoSuite-Word.zip" : "AutoSuite-PDF.zip"
+          );
           els.btnBatchZip.removeAttribute("aria-disabled");
           els.btnBatchZip.tabIndex = 0;
         } else {
@@ -1070,6 +1482,7 @@
         chk.checked = selectedSet.has(out.output_id);
         chk.style.width = "18px";
         chk.style.height = "18px";
+        rowCheckboxes.push({ chk, outputId: out.output_id });
 
         const mainDiv = document.createElement("div");
         mainDiv.className = "batch-item-main";
@@ -1090,12 +1503,23 @@
         const metaDiv = document.createElement("div");
         metaDiv.className = "batch-item-meta";
         const detail = isDocx
-          ? `Giữ ${out.table_count || 0} bảng`
+          ? out.conversion_mode === "visual_layout"
+            ? "Giữ nguyên bố cục"
+            : `Giữ ${out.table_count || 0} bảng`
           : out.searchable_text
-            ? "Có OCR"
+            ? "Có OCR A4"
             : "PDF chuẩn";
         metaDiv.textContent = `Nguồn: ${out.source_label} · ${out.page_count || 1} trang · ${detail} · ${formatBytes(out.byte_size || 0)}`;
         mainDiv.append(group, metaDiv);
+
+        const actWrap = document.createElement("div");
+        actWrap.className = "batch-item-actions";
+
+        const viewBtn = document.createElement("button");
+        viewBtn.type = "button";
+        viewBtn.className = "btn-mini";
+        viewBtn.textContent = "👁 Xem";
+        viewBtn.addEventListener("click", () => openQuickPreview(out.output_id));
 
         const dlA = document.createElement("a");
         dlA.className = "btn btn-emerald btn-mini-dl";
@@ -1121,9 +1545,21 @@
           schedulePatchOutputs(job.job_id, namesMap, Array.from(selectedSet));
         });
 
-        li.append(chk, mainDiv, dlA);
+        actWrap.append(viewBtn, dlA);
+        li.append(chk, mainDiv, actWrap);
         els.batchList.appendChild(li);
       });
+
+      els.chkBatchSelectAll.onchange = () => {
+        const wantAll = els.chkBatchSelectAll.checked;
+        selectedSet.clear();
+        rowCheckboxes.forEach(({ chk, outputId }) => {
+          chk.checked = wantAll;
+          if (wantAll) selectedSet.add(outputId);
+        });
+        refreshBatchTopBar();
+        schedulePatchOutputs(job.job_id, namesMap, Array.from(selectedSet));
+      };
 
       refreshBatchTopBar();
       els.btnBatchFolder.hidden = !supportsDirPicker;
@@ -1138,6 +1574,7 @@
     }
 
     // Populate Preview Selector
+    const prevSelected = els.selectPreviewOutput.value;
     els.selectPreviewOutput.innerHTML = "";
     outputs.forEach((o) => {
       const opt = document.createElement("option");
@@ -1145,8 +1582,15 @@
       opt.textContent = o.final_name;
       els.selectPreviewOutput.appendChild(opt);
     });
+    if (prevSelected && outputs.some((o) => o.output_id === prevSelected)) {
+      els.selectPreviewOutput.value = prevSelected;
+    }
     els.previewSelectorRow.hidden = outputs.length <= 1;
     renderAiSuggestions(job);
+
+    if (wasPreviewOpen) {
+      loadPreviewForSelected();
+    }
   }
 
   async function loadPreviewForSelected() {
@@ -1154,6 +1598,15 @@
     if (!job || !job.outputs || !job.outputs.length) return;
     const outId = els.selectPreviewOutput.value || job.outputs[0].output_id;
     const cacheKey = `${job.job_id}:${outId}`;
+
+    if (job.target_format !== "docx") {
+      const viewUrl = `/api/jobs/${job.job_id}/outputs/${outId}/view`;
+      els.linkPreviewNewtab.href = viewUrl;
+      els.linkPreviewNewtab.hidden = false;
+    } else {
+      els.linkPreviewNewtab.hidden = true;
+    }
+
     if (state.previewLoadedFor === cacheKey) return;
     state.previewLoadedFor = cacheKey;
 
@@ -1162,6 +1615,7 @@
       const iframe = document.createElement("iframe");
       iframe.className = "preview-iframe";
       iframe.loading = "lazy";
+      iframe.title = "Xem trước tài liệu PDF";
       iframe.src = `/api/jobs/${job.job_id}/outputs/${outId}/view`;
       els.previewContainer.appendChild(iframe);
       return;
@@ -1169,7 +1623,7 @@
 
     const loading = document.createElement("div");
     loading.className = "muted-meta";
-    loading.textContent = "Đang dựng bản xem trước bảng biểu Word…";
+    loading.textContent = "Đang dựng bản xem trước Word…";
     els.previewContainer.appendChild(loading);
 
     try {
@@ -1279,12 +1733,16 @@
     }
   }
 
-  async function resetToUpload(deleteServerJob = true) {
+  async function resetToUpload(deleteServerJob = true, restoreLastFiles = false) {
     cleanupActiveTransport();
     const oldJob = state.currentJob;
     state.currentJob = null;
-    state.files = [];
-    inspectAndRenderStaging();
+    state.files = restoreLastFiles ? [...state.lastSubmittedFiles] : [];
+    if (!restoreLastFiles && state.mode !== "auto") {
+      setMode("auto");
+    } else {
+      inspectAndRenderStaging();
+    }
     navigateView("upload", true);
     if (deleteServerJob && oldJob && oldJob.job_id) {
       try {
@@ -1357,6 +1815,13 @@
     els.fileInput.click();
   });
 
+  els.btnRemoveInvalid.addEventListener("click", () => {
+    const route = computeEffectiveRoute();
+    state.files = [...route.eligibleFiles];
+    inspectAndRenderStaging();
+    showToast("Đã loại bỏ các tệp lỗi / không tương thích.");
+  });
+
   els.btnClearFiles.addEventListener("click", () => {
     state.files = [];
     inspectAndRenderStaging();
@@ -1364,17 +1829,19 @@
 
   els.btnStartConvert.addEventListener("click", startConversion);
 
-  els.btnCancelJob.addEventListener("click", () => resetToUpload(true));
-  els.btnRetryEmpty.addEventListener("click", () => resetToUpload(true));
-  els.btnConvertAnother.addEventListener("click", () => resetToUpload(true));
+  els.btnCancelJob.addEventListener("click", () => resetToUpload(true, true));
+  els.btnRetryKeepFiles.addEventListener("click", () => resetToUpload(true, true));
+  els.btnRetryEmpty.addEventListener("click", () => resetToUpload(true, false));
+  els.btnConvertAnother.addEventListener("click", () => resetToUpload(true, false));
   els.brandHome.addEventListener("click", (ev) => {
     ev.preventDefault();
-    resetToUpload(false);
+    resetToUpload(false, false);
   });
 
   // Global Drag & Drop + Clipboard Ctrl+V Screenshot Paste
   let dragDepth = 0;
   window.addEventListener("dragenter", (ev) => {
+    if (state.dragSrcIndex !== -1) return;
     if (ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes("Files")) {
       ev.preventDefault();
       dragDepth++;
@@ -1384,12 +1851,14 @@
   });
 
   window.addEventListener("dragover", (ev) => {
+    if (state.dragSrcIndex !== -1) return;
     if (ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes("Files")) {
       ev.preventDefault();
     }
   });
 
   window.addEventListener("dragleave", () => {
+    if (state.dragSrcIndex !== -1) return;
     dragDepth = Math.max(0, dragDepth - 1);
     if (dragDepth === 0) {
       els.dragOverlay.hidden = true;
@@ -1398,6 +1867,7 @@
   });
 
   window.addEventListener("drop", (ev) => {
+    if (state.dragSrcIndex !== -1) return;
     dragDepth = 0;
     els.dragOverlay.hidden = true;
     els.dropzone.classList.remove("dragover");
@@ -1454,7 +1924,7 @@
       return;
     }
     els.btnRunAi.disabled = true;
-    els.btnRunAi.textContent = "⏳ Đang phân loại bằng AI…";
+    els.btnRunAi.textContent = "Đang phân loại bằng AI…";
     try {
       const res = await fetch(`/api/jobs/${job.job_id}/ai-classify`, {
         method: "POST",
@@ -1470,7 +1940,7 @@
       if (!res.ok) {
         showToast(data.error || "Phân loại AI thất bại.", true);
       } else {
-        renderDownloadScreen(data);
+        renderDownloadScreen(data, { preserveDrawers: true });
         els.drawerAi.open = true;
       }
     } catch (_) {
@@ -1503,7 +1973,7 @@
       });
       if (res.ok) {
         const updated = await res.json();
-        renderDownloadScreen(updated);
+        renderDownloadScreen(updated, { preserveDrawers: true });
         showToast("Đã áp dụng tên gợi ý từ AI.");
       }
     } catch (_) {}
@@ -1513,20 +1983,36 @@
   // Authentication, Account History & Admin RBAC Logic
   // -------------------------------------------------------------------------
 
+  function setFieldError(inputEl, errEl, message) {
+    if (errEl) errEl.textContent = message || "";
+    if (inputEl) inputEl.classList.toggle("input-invalid", Boolean(message));
+  }
+
   function clearAuthErrors() {
     els.authErrorBox.hidden = true;
     els.authErrorBox.textContent = "";
     [
-      els.errLoginIdentifier,
-      els.errLoginPassword,
-      els.errSignupUsername,
-      els.errSignupEmail,
-      els.errSignupPassword,
-      els.errSignupConfirm,
-    ].forEach((el) => {
-      if (el) el.textContent = "";
-    });
+      [els.loginIdentifier, els.errLoginIdentifier],
+      [els.loginPassword, els.errLoginPassword],
+      [els.signupUsername, els.errSignupUsername],
+      [els.signupEmail, els.errSignupEmail],
+      [els.signupPassword, els.errSignupPassword],
+      [els.signupConfirm, els.errSignupConfirm],
+    ].forEach(([inp, err]) => setFieldError(inp, err, ""));
   }
+
+  [
+    [els.loginIdentifier, els.errLoginIdentifier],
+    [els.loginPassword, els.errLoginPassword],
+    [els.signupUsername, els.errSignupUsername],
+    [els.signupEmail, els.errSignupEmail],
+    [els.signupPassword, els.errSignupPassword],
+    [els.signupConfirm, els.errSignupConfirm],
+  ].forEach(([inp, err]) => {
+    if (inp) {
+      inp.addEventListener("input", () => setFieldError(inp, err, ""));
+    }
+  });
 
   function switchAuthTab(tabName) {
     clearAuthErrors();
@@ -1557,7 +2043,12 @@
     const u = state.user;
     els.authGuestControls.hidden = Boolean(u);
     els.authUserControls.hidden = !u;
-    if (els.guestHistoryNudge && !els.viewDownload.hidden && state.currentJob && (state.currentJob.outputs || []).length > 0) {
+    if (
+      els.guestHistoryNudge &&
+      !els.viewDownload.hidden &&
+      state.currentJob &&
+      (state.currentJob.outputs || []).length > 0
+    ) {
       els.guestHistoryNudge.hidden = Boolean(u);
     }
     if (!u) return;
@@ -1604,8 +2095,13 @@
     els.pwChangeMsg.hidden = true;
     navigateView("account", false);
 
+    els.historyList.innerHTML = "";
+    els.historyEmpty.hidden = true;
+    els.historyLoading.hidden = false;
+
     try {
       const res = await fetch("/api/account/history", { cache: "no-store" });
+      els.historyLoading.hidden = true;
       if (res.status === 401) {
         state.user = null;
         renderAuthHeader();
@@ -1639,7 +2135,7 @@
 
         const delBtn = document.createElement("button");
         delBtn.type = "button";
-        delBtn.className = "btn-mini";
+        delBtn.className = "btn-mini danger-text";
         delBtn.textContent = "Xóa";
         delBtn.addEventListener("click", async () => {
           await fetch(`/api/account/history/${item.id}`, { method: "DELETE" });
@@ -1650,7 +2146,10 @@
         li.append(left, delBtn);
         els.historyList.appendChild(li);
       }
-    } catch (_) {}
+    } catch (_) {
+      els.historyLoading.hidden = true;
+      els.historyEmpty.hidden = false;
+    }
   }
 
   async function loadAdminScreen() {
@@ -1661,6 +2160,10 @@
       return;
     }
     navigateView("admin", false);
+    els.adminForbiddenCard.hidden = true;
+    els.adminPanelCard.hidden = false;
+    els.adminUsersTbody.innerHTML =
+      "<tr><td colspan='6' class='muted-meta'>Đang tải danh sách người dùng…</td></tr>";
 
     try {
       const res = await fetch("/api/admin/users", { cache: "no-store" });
@@ -1714,6 +2217,7 @@
         roleBtn.className = "btn-mini";
         roleBtn.textContent = nextRole === "Admin" ? "Nâng Admin" : "Hạ User";
         roleBtn.addEventListener("click", async () => {
+          if (!window.confirm(`Xác nhận đổi vai trò "${u.username}" sang ${nextRole}?`)) return;
           const r = await fetch(`/api/admin/users/${u.id}/role`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
@@ -1732,10 +2236,16 @@
         if (!state.user || u.id !== state.user.id) {
           const rmBtn = document.createElement("button");
           rmBtn.type = "button";
-          rmBtn.className = "btn-mini";
-          rmBtn.style.color = "var(--rose)";
+          rmBtn.className = "btn-mini danger-text";
           rmBtn.textContent = "Xóa";
           rmBtn.addEventListener("click", async () => {
+            if (
+              !window.confirm(
+                `Xác nhận xóa vĩnh viễn tài khoản "${u.username}" (${u.email})? Hành động này không thể hoàn tác.`
+              )
+            ) {
+              return;
+            }
             const r = await fetch(`/api/admin/users/${u.id}`, { method: "DELETE" });
             const resp = await r.json();
             if (!r.ok) showToast(resp.error || "Không xóa được người dùng.", true);
@@ -1783,15 +2293,28 @@
   els.formLogin.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     clearAuthErrors();
+    const idVal = els.loginIdentifier.value.trim();
+    const pwVal = els.loginPassword.value;
+    let clientErr = false;
+    if (!idVal) {
+      setFieldError(els.loginIdentifier, els.errLoginIdentifier, "Vui lòng nhập email hoặc tên người dùng.");
+      clientErr = true;
+    }
+    if (!pwVal) {
+      setFieldError(els.loginPassword, els.errLoginPassword, "Vui lòng nhập mật khẩu.");
+      clientErr = true;
+    }
+    if (clientErr) return;
+
     els.btnSubmitLogin.disabled = true;
-    els.btnSubmitLogin.textContent = "⏳ Đang đăng nhập…";
+    els.btnSubmitLogin.textContent = "Đang đăng nhập…";
     try {
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          identifier: els.loginIdentifier.value.trim(),
-          password: els.loginPassword.value,
+          identifier: idVal,
+          password: pwVal,
           remember_me: els.loginRemember.checked,
         }),
       });
@@ -1800,8 +2323,10 @@
         els.authErrorBox.textContent = data.error || "Đăng nhập thất bại.";
         els.authErrorBox.hidden = false;
         if (data.field_errors) {
-          if (data.field_errors.identifier) els.errLoginIdentifier.textContent = data.field_errors.identifier;
-          if (data.field_errors.password) els.errLoginPassword.textContent = data.field_errors.password;
+          if (data.field_errors.identifier)
+            setFieldError(els.loginIdentifier, els.errLoginIdentifier, data.field_errors.identifier);
+          if (data.field_errors.password)
+            setFieldError(els.loginPassword, els.errLoginPassword, data.field_errors.password);
         }
       } else {
         state.user = data.user;
@@ -1815,24 +2340,47 @@
       els.authErrorBox.hidden = false;
     } finally {
       els.btnSubmitLogin.disabled = false;
-      els.btnSubmitLogin.textContent = "🔐 Đăng nhập";
+      els.btnSubmitLogin.textContent = "Đăng nhập";
     }
   });
 
   els.formSignup.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     clearAuthErrors();
+    const uVal = els.signupUsername.value.trim();
+    const eVal = els.signupEmail.value.trim();
+    const pVal = els.signupPassword.value;
+    const cVal = els.signupConfirm.value;
+    let clientErr = false;
+    if (uVal.length < 3) {
+      setFieldError(els.signupUsername, els.errSignupUsername, "Tên người dùng cần tối thiểu 3 ký tự.");
+      clientErr = true;
+    }
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(eVal)) {
+      setFieldError(els.signupEmail, els.errSignupEmail, "Vui lòng nhập địa chỉ email hợp lệ.");
+      clientErr = true;
+    }
+    if (pVal.length < 6) {
+      setFieldError(els.signupPassword, els.errSignupPassword, "Mật khẩu cần tối thiểu 6 ký tự.");
+      clientErr = true;
+    }
+    if (pVal !== cVal) {
+      setFieldError(els.signupConfirm, els.errSignupConfirm, "Xác nhận mật khẩu chưa khớp.");
+      clientErr = true;
+    }
+    if (clientErr) return;
+
     els.btnSubmitSignup.disabled = true;
-    els.btnSubmitSignup.textContent = "⏳ Đang tạo tài khoản…";
+    els.btnSubmitSignup.textContent = "Đang tạo tài khoản…";
     try {
       const res = await fetch("/api/auth/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          username: els.signupUsername.value.trim(),
-          email: els.signupEmail.value.trim(),
-          password: els.signupPassword.value,
-          confirm_password: els.signupConfirm.value,
+          username: uVal,
+          email: eVal,
+          password: pVal,
+          confirm_password: cVal,
         }),
       });
       const data = await res.json();
@@ -1840,10 +2388,14 @@
         els.authErrorBox.textContent = data.error || "Đăng ký thất bại.";
         els.authErrorBox.hidden = false;
         if (data.field_errors) {
-          if (data.field_errors.username) els.errSignupUsername.textContent = data.field_errors.username;
-          if (data.field_errors.email) els.errSignupEmail.textContent = data.field_errors.email;
-          if (data.field_errors.password) els.errSignupPassword.textContent = data.field_errors.password;
-          if (data.field_errors.confirm_password) els.errSignupConfirm.textContent = data.field_errors.confirm_password;
+          if (data.field_errors.username)
+            setFieldError(els.signupUsername, els.errSignupUsername, data.field_errors.username);
+          if (data.field_errors.email)
+            setFieldError(els.signupEmail, els.errSignupEmail, data.field_errors.email);
+          if (data.field_errors.password)
+            setFieldError(els.signupPassword, els.errSignupPassword, data.field_errors.password);
+          if (data.field_errors.confirm_password)
+            setFieldError(els.signupConfirm, els.errSignupConfirm, data.field_errors.confirm_password);
         }
       } else {
         state.user = data.user;
@@ -1857,13 +2409,26 @@
       els.authErrorBox.hidden = false;
     } finally {
       els.btnSubmitSignup.disabled = false;
-      els.btnSubmitSignup.textContent = "✨ Đăng ký & Vào sử dụng ngay";
+      els.btnSubmitSignup.textContent = "Đăng ký & Vào sử dụng ngay";
     }
   });
 
   els.formChangePw.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     els.pwChangeMsg.hidden = true;
+    if (els.pwNew.value.length < 6) {
+      els.pwChangeMsg.hidden = false;
+      els.pwChangeMsg.className = "alert alert-error";
+      els.pwChangeMsg.textContent = "Mật khẩu mới cần tối thiểu 6 ký tự.";
+      return;
+    }
+    if (els.pwNew.value !== els.pwConfirm.value) {
+      els.pwChangeMsg.hidden = false;
+      els.pwChangeMsg.className = "alert alert-error";
+      els.pwChangeMsg.textContent = "Xác nhận mật khẩu mới chưa khớp.";
+      return;
+    }
+
     els.btnSavePw.disabled = true;
     try {
       const res = await fetch("/api/account/password", {
@@ -1916,16 +2481,23 @@
         renderDownloadScreen(snap);
         navigateView("download", false, jobId);
       });
-      if (!ok) navigateView("upload", false);
+      if (!ok) {
+        history.replaceState({ view: "upload" }, "", "#upload");
+        navigateView("upload", false);
+      }
     } else if (h === "#converting" && (state.activeXhr || state.activeSse || state.pollTimer)) {
       navigateView("converting", false);
     } else {
       cleanupActiveTransport();
+      if (h === "#converting" || (h && h !== "#upload")) {
+        history.replaceState({ view: "upload" }, "", "#upload");
+      }
       inspectAndRenderStaging();
       navigateView("upload", false);
     }
   }
 
   window.addEventListener("hashchange", syncFromLocationHash);
+  syncCapabilities();
   refreshCurrentUser().then(() => syncFromLocationHash());
 })();

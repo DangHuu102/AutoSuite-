@@ -107,16 +107,15 @@ def _convert_command(
             )
             return 1 if has_problem else 0
 
+        from .validation import IMAGE_EXTENSIONS, OFFICE_EXTENSIONS
+
         valid_office = any(
-            source.status is SourceStatus.VALID and source.extension in {".docx", ".xlsx", ".pptx"}
+            source.status is SourceStatus.VALID and source.extension in OFFICE_EXTENSIONS
             for source in job.sources
         )
         valid_ocr = any(
             source.status is SourceStatus.VALID
-            and (
-                source.extension == ".pdf"
-                or source.extension in {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
-            )
+            and (source.extension == ".pdf" or source.extension in IMAGE_EXTENSIONS)
             for source in job.sources
         )
         executable = find_libreoffice() if valid_office else None

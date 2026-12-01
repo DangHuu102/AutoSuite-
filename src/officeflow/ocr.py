@@ -10,9 +10,11 @@ import tempfile
 from pathlib import Path
 from typing import Any, Sequence
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageFile, ImageOps
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
+
+ImageFile.LOAD_TRUNCATED_IMAGES = True
 
 from .converter import ConversionError, ConversionResult
 from .models import IssueCode
@@ -20,6 +22,13 @@ from .validation import IMAGE_EXTENSIONS
 
 SUPPORTED_OCR_LANGUAGES = {"vie", "eng", "vie+eng"}
 DEFAULT_OCR_TIMEOUT_SECONDS = 600
+_A4_PORTRAIT_PT = (595.28, 841.89)
+_A4_LANDSCAPE_PT = (841.89, 595.28)
+_A4_MARGIN_PT = 18.0
+_MAX_SCAN_EDGE_PX = 2800
+_MIN_SCAN_EDGE_PX = 1200
+_MAX_UPSCALE_FACTOR = 2.5
+_SAFE_MAX_IMAGE_PIXELS = 120_000_000
 
 
 def find_ocrmypdf() -> str | None:
@@ -29,9 +38,17 @@ def find_ocrmypdf() -> str | None:
     found = shutil.which("ocrmypdf") or shutil.which("ocrmypdf.exe")
     if found:
         return found
-    sibling = Path(sys.executable).with_name("ocrmypdf.exe")
-    if sibling.is_file():
-        return str(sibling)
+    candidates = [
+        Path(sys.executable).with_name("ocrmypdf.exe"),
+        Path(sys.executable).with_name("ocrmypdf"),
+        Path(sys.prefix) / "Scripts" / "ocrmypdf.exe",
+        Path(sys.prefix) / "bin" / "ocrmypdf",
+        Path(__file__).resolve().parents[2] / ".venv" / "Scripts" / "ocrmypdf.exe",
+        Path(__file__).resolve().parents[2] / ".venv" / "bin" / "ocrmypdf",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate.resolve())
     return None
 
 
@@ -119,7 +136,7 @@ def _resolve_tessdata_dir(
     )
     if (
         not ensure_support
-        or _has_tesseract_configs(chosen)
+        or (_has_tesseract_configs(chosen) and (chosen / "osd.traineddata").is_file())
         or system_tessdata is None
         or not system_tessdata.is_dir()
     ):
@@ -202,24 +219,145 @@ def _build_ocr_env(language: str = "vie") -> dict[str, str]:
     return env
 
 
-def _normalize_image_to_png(source_path: Path, dest_png: Path) -> Path:
+def _tessdata_has_osd(env: dict[str, str]) -> bool:
+    tess_dir = env.get("TESSDATA_PREFIX")
+    if not tess_dir:
+        return False
+    base = Path(tess_dir)
+    return (base / "osd.traineddata").is_file() or (base / "tessdata" / "osd.traineddata").is_file()
+
+
+def _normalize_image_to_png(source_path: Path, dest_png: Path) -> tuple[Path, bool, bool]:
+    """Normalize any scan/phone photo/screenshot to crisp white-backed PNG.
+
+    Returns (png_path, is_landscape, needs_adaptive_threshold).
+    """
+    prev_max_pixels = Image.MAX_IMAGE_PIXELS
+    Image.MAX_IMAGE_PIXELS = 250_000_000
     try:
         with Image.open(source_path) as raw_image:
+            raw_dpi = raw_image.info.get("dpi")
             source_image = ImageOps.exif_transpose(raw_image)
             source_image.load()
-            if "A" in source_image.getbands() or "transparency" in source_image.info:
+
+            # Fix non-square DPI scans (e.g. 204x98 fax TIFF) before any sizing
+            if (
+                isinstance(raw_dpi, tuple)
+                and len(raw_dpi) == 2
+                and all(isinstance(v, (int, float)) and v > 10 for v in raw_dpi)
+            ):
+                dx, dy = float(raw_dpi[0]), float(raw_dpi[1])
+                if abs(dx - dy) / max(dx, dy) > 0.05:
+                    new_h = max(1, int(round(source_image.height * (dx / dy))))
+                    source_image = source_image.resize(
+                        (source_image.width, new_h), Image.Resampling.LANCZOS
+                    )
+
+            # Fix 16-bit/float grayscale scans (Pillow .convert('RGB') clips >=255 to all-white!)
+            if source_image.mode.startswith("I") or source_image.mode == "F":
+                try:
+                    import numpy as np
+
+                    arr = np.asarray(source_image, dtype=np.float32)
+                    lo, hi = float(arr.min()), float(arr.max())
+                    if hi > lo:
+                        arr = (arr - lo) * (255.0 / (hi - lo))
+                    else:
+                        arr = np.full_like(arr, 255.0)
+                    normalized_image = Image.fromarray(arr.astype("uint8"), mode="L").convert("RGB")
+                except Exception:
+                    normalized_image = source_image.point(lambda x: x * (1.0 / 256.0)).convert("RGB")
+            elif "A" in source_image.getbands() or "transparency" in source_image.info:
                 rgba = source_image.convert("RGBA")
                 flattened = Image.new("RGB", rgba.size, "white")
                 flattened.paste(rgba, mask=rgba.getchannel("A"))
                 normalized_image = flattened
-            elif source_image.mode in {"1", "L", "RGB"}:
+            elif source_image.mode == "RGB":
                 normalized_image = source_image
             else:
                 normalized_image = source_image.convert("RGB")
+
+            w, h = normalized_image.size
+            longest = max(w, h)
+            if longest > _MAX_SCAN_EDGE_PX:
+                scale = _MAX_SCAN_EDGE_PX / float(longest)
+                new_size = (max(1, int(round(w * scale))), max(1, int(round(h * scale))))
+                normalized_image = normalized_image.resize(new_size, Image.Resampling.LANCZOS)
+            elif longest < _MIN_SCAN_EDGE_PX and longest > 0:
+                scale = min(_MAX_UPSCALE_FACTOR, 1800.0 / float(longest))
+                if scale > 1.05:
+                    new_size = (max(1, int(round(w * scale))), max(1, int(round(h * scale))))
+                    normalized_image = normalized_image.resize(new_size, Image.Resampling.LANCZOS)
+
+            # Detect uneven/shaded camera photo background (median gray < 235) -> adaptive-otsu
+            sample_gray = normalized_image.convert("L").resize((64, 64))
+            pixels_sorted = sorted(sample_gray.tobytes())
+            p85 = pixels_sorted[int(len(pixels_sorted) * 0.85)]
+            p50 = pixels_sorted[len(pixels_sorted) // 2]
+            needs_adaptive = p50 < 235 or (p85 - p50) > 25
+
+            is_landscape = normalized_image.width > normalized_image.height * 1.12
             normalized_image.save(dest_png, format="PNG", dpi=(300, 300))
-    except (OSError, Image.DecompressionBombError, ValueError) as exc:
+    except (OSError, Image.DecompressionBombError, ValueError, SyntaxError, EOFError, AttributeError) as exc:
         raise ConversionError("Không đọc được ảnh scan.", IssueCode.UNREADABLE) from exc
-    return dest_png
+    finally:
+        Image.MAX_IMAGE_PIXELS = prev_max_pixels
+    return dest_png, is_landscape, needs_adaptive
+
+
+def _images_to_clean_a4_pdf(items: Sequence[tuple[Path, bool]], dest_pdf: Path) -> Path:
+    """Place each normalized image onto a uniform A4 Portrait/Landscape PDF page without distortion."""
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    img2pdf_mod: Any = None
+    try:
+        import img2pdf as _img2pdf
+
+        img2pdf_mod = _img2pdf
+    except Exception:
+        img2pdf_mod = None
+
+    with tempfile.TemporaryDirectory(
+        prefix="a4pg-", dir=dest_pdf.parent, ignore_cleanup_errors=True
+    ) as pg_tmp:
+        pg_dir = Path(pg_tmp)
+        for idx, (png_path, is_landscape) in enumerate(items, start=1):
+            page_pdf = pg_dir / f"p-{idx:04d}.pdf"
+            page_pt = _A4_LANDSCAPE_PT if is_landscape else _A4_PORTRAIT_PT
+            built = False
+            if img2pdf_mod is not None:
+                try:
+                    layout_fun = img2pdf_mod.get_layout_fun(
+                        pagesize=page_pt,
+                        border=(_A4_MARGIN_PT, _A4_MARGIN_PT),
+                        fit=img2pdf_mod.FitMode.into,
+                        auto_orient=False,
+                    )
+                    with page_pdf.open("wb") as out_stream:
+                        img2pdf_mod.convert(str(png_path), layout_fun=layout_fun, outputstream=out_stream)
+                    built = page_pdf.is_file() and page_pdf.stat().st_size > 0
+                except Exception:
+                    built = False
+
+            if not built:
+                # Pillow fallback: composite onto clean white A4 200-DPI canvas
+                canvas_w = 2339 if is_landscape else 1654
+                canvas_h = 1654 if is_landscape else 2339
+                pad = 50
+                with Image.open(png_path) as im:
+                    rgb = im.convert("RGB")
+                    rgb.thumbnail((canvas_w - 2 * pad, canvas_h - 2 * pad), Image.Resampling.LANCZOS)
+                    canvas = Image.new("RGB", (canvas_w, canvas_h), "white")
+                    ox = (canvas_w - rgb.width) // 2
+                    oy = (canvas_h - rgb.height) // 2
+                    canvas.paste(rgb, (ox, oy))
+                    canvas.save(page_pdf, "PDF", resolution=200.0)
+            writer.append(str(page_pdf))
+
+    with dest_pdf.open("wb") as out_handle:
+        writer.write(out_handle)
+    return dest_pdf
 
 
 class OCRProcessor:
@@ -235,30 +373,13 @@ class OCRProcessor:
         if not self.executable:
             raise FileNotFoundError("Không tìm thấy OCRmyPDF trong môi trường Python hiện tại.")
 
-    def _run_ocrmypdf(
+    def _invoke_ocrmypdf(
         self,
-        input_path: Path,
-        output_path: Path,
-        language: str,
-        *,
-        is_image_input: bool,
-    ) -> ConversionResult:
-        args = [
-            self.executable,
-            "--output-type",
-            "pdf",
-            "--skip-text",
-            "--jobs",
-            "1",
-            "-l",
-            language,
-        ]
-        if is_image_input:
-            args.extend(["--image-dpi", "300"])
-        args.extend([str(input_path), str(output_path)])
-
+        args: list[str],
+        env: dict[str, str],
+    ) -> subprocess.CompletedProcess[str]:
         try:
-            process = subprocess.run(
+            return subprocess.run(
                 args,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
@@ -268,7 +389,7 @@ class OCRProcessor:
                 timeout=self.timeout_seconds,
                 check=False,
                 shell=False,
-                env=_build_ocr_env(language),
+                env=env,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except subprocess.TimeoutExpired as exc:
@@ -281,6 +402,70 @@ class OCRProcessor:
                 "Không khởi chạy được OCRmyPDF. Kiểm tra cài đặt OCRmyPDF/Tesseract.",
                 IssueCode.OCR_FAILED,
             ) from exc
+
+    def _run_ocrmypdf(
+        self,
+        input_path: Path,
+        output_path: Path,
+        language: str,
+        *,
+        is_image_input: bool,
+        enhance_scan: bool = False,
+        adaptive_threshold: bool = False,
+    ) -> ConversionResult:
+        env = _build_ocr_env(language)
+        base_args = [
+            self.executable,
+            "--output-type",
+            "pdf",
+            "--skip-text",
+            "--jobs",
+            "1",
+            "-l",
+            language,
+        ]
+        if is_image_input:
+            base_args.extend(["--image-dpi", "300"])
+
+        enhanced_args = list(base_args)
+        if enhance_scan:
+            enhanced_args.append("--deskew")
+            if _tessdata_has_osd(env):
+                enhanced_args.extend(["--rotate-pages", "--rotate-pages-threshold", "2.5"])
+            if adaptive_threshold:
+                enhanced_args.extend(["--tesseract-thresholding", "adaptive-otsu"])
+            enhanced_args.append("--continue-on-soft-render-error")
+
+        process = self._invoke_ocrmypdf(
+            [*enhanced_args, str(input_path), str(output_path)],
+            env,
+        )
+
+        # If enhanced scan flags (--deskew/--rotate-pages) fail on an unusual image/PDF,
+        # retry cleanly with safe base OCRmyPDF flags before reporting an error.
+        if (process.returncode != 0 or not output_path.is_file()) and enhance_scan:
+            combined_first = f"{process.stderr}\n{process.stdout}".casefold()
+            fatal_known = any(
+                token in combined_first
+                for token in (
+                    "failed loading language",
+                    "traineddata",
+                    "language data",
+                    "encrypted",
+                    "password",
+                    "digital signature",
+                    "signed pdf",
+                )
+            )
+            if not fatal_known:
+                try:
+                    output_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                process = self._invoke_ocrmypdf(
+                    [*base_args, str(input_path), str(output_path)],
+                    env,
+                )
 
         if process.returncode != 0 or not output_path.is_file():
             combined = f"{process.stderr}\n{process.stdout}".casefold()
@@ -333,11 +518,32 @@ class OCRProcessor:
             raise ConversionError("OCR chỉ nhận PDF hoặc ảnh scan.", IssueCode.UNSUPPORTED_TYPE)
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        input_path = source_path
-        is_image = extension in IMAGE_EXTENSIONS
-        if is_image:
-            input_path = _normalize_image_to_png(source_path, output_path.parent / "ocr-input.png")
-        return self._run_ocrmypdf(input_path, output_path, language, is_image_input=is_image)
+        if extension in IMAGE_EXTENSIONS:
+            with tempfile.TemporaryDirectory(
+                prefix="scan-", dir=output_path.parent, ignore_cleanup_errors=True
+            ) as work_str:
+                work_dir = Path(work_str)
+                png_path, is_landscape, needs_adaptive = _normalize_image_to_png(
+                    source_path, work_dir / "page-0001.png"
+                )
+                a4_pdf = _images_to_clean_a4_pdf(
+                    [(png_path, is_landscape)], work_dir / "scan-a4.pdf"
+                )
+                return self._run_ocrmypdf(
+                    a4_pdf,
+                    output_path,
+                    language,
+                    is_image_input=False,
+                    enhance_scan=True,
+                    adaptive_threshold=needs_adaptive,
+                )
+        return self._run_ocrmypdf(
+            source_path,
+            output_path,
+            language,
+            is_image_input=False,
+            enhance_scan=True,
+        )
 
     def merge_images_to_pdf(
         self,
@@ -345,7 +551,7 @@ class OCRProcessor:
         output_path: Path,
         language: str = "vie",
     ) -> ConversionResult:
-        """Combine one or more scan images in order into one searchable PDF with OCR."""
+        """Combine one or more scan images in order into one clean A4 searchable PDF with OCR."""
         if language not in SUPPORTED_OCR_LANGUAGES:
             raise ValueError("Ngôn ngữ OCR không được hỗ trợ.")
         if not image_paths:
@@ -362,36 +568,20 @@ class OCRProcessor:
             prefix="merge-", dir=output_path.parent, ignore_cleanup_errors=True
         ) as work_str:
             work_dir = Path(work_str)
-            normalized_pngs: list[Path] = []
+            normalized_items: list[tuple[Path, bool]] = []
+            any_adaptive = False
             for index, path in enumerate(image_paths, start=1):
                 dest_png = work_dir / f"page-{index:04d}.png"
-                normalized_pngs.append(_normalize_image_to_png(path, dest_png))
+                png_path, is_landscape, needs_adaptive = _normalize_image_to_png(path, dest_png)
+                normalized_items.append((png_path, is_landscape))
+                any_adaptive = any_adaptive or needs_adaptive
 
-            raw_merged_pdf = work_dir / "merged-raw.pdf"
-            combined = False
-            try:
-                import img2pdf
-
-                with raw_merged_pdf.open("wb") as out_stream:
-                    img2pdf.convert([str(p) for p in normalized_pngs], outputstream=out_stream)
-                combined = raw_merged_pdf.is_file() and raw_merged_pdf.stat().st_size > 0
-            except Exception:
-                combined = False
-
-            if not combined:
-                opened = [Image.open(p).convert("RGB") for p in normalized_pngs]
-                try:
-                    opened[0].save(
-                        raw_merged_pdf,
-                        "PDF",
-                        resolution=300.0,
-                        save_all=True,
-                        append_images=opened[1:],
-                    )
-                finally:
-                    for im in opened:
-                        im.close()
-
+            raw_merged_pdf = _images_to_clean_a4_pdf(normalized_items, work_dir / "merged-a4.pdf")
             return self._run_ocrmypdf(
-                raw_merged_pdf, output_path, language, is_image_input=False
+                raw_merged_pdf,
+                output_path,
+                language,
+                is_image_input=False,
+                enhance_scan=True,
+                adaptive_threshold=any_adaptive,
             )

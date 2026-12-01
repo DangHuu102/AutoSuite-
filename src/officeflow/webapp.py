@@ -399,7 +399,7 @@ def _get_convert_executor() -> ThreadPoolExecutor:
     global _convert_executor
     if _convert_executor is None:
         _convert_executor = ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix="autosuite-convert"
+            max_workers=2, thread_name_prefix="autosuite-convert"
         )
     return _convert_executor
 
@@ -874,7 +874,14 @@ async def api_job_events(request: Request) -> Response:
                     payload = json.dumps(snapshot, ensure_ascii=False)
                     yield f"event: done\ndata: {payload}\n\n".encode("utf-8")
                     break
-                payload = json.dumps(snapshot["progress"], ensure_ascii=False)
+                progress_payload = {
+                    **snapshot["progress"],
+                    "sources": [
+                        {"original_name": s["original_name"], "status": s["status"]}
+                        for s in snapshot["sources"]
+                    ],
+                }
+                payload = json.dumps(progress_payload, ensure_ascii=False)
                 yield f"event: progress\ndata: {payload}\n\n".encode("utf-8")
             else:
                 ticks += 1

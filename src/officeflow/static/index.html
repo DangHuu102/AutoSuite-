@@ -1,47 +1,43 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="vi" data-mode="auto">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <title>AutoSuite — Chuyển đổi PDF, Word &amp; OCR tốc độ cao</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%232563eb'/%3E%3Cpath d='M10 11h10l6 6v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z' fill='%23fff'/%3E%3Cpath d='M20 11v6h6' fill='%2393c5fd'/%3E%3Cpath d='M12 21h10M12 17h6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=5">
+  <link rel="stylesheet" href="/static/styles.css?v=6">
 </head>
 <body>
   <div id="drag-overlay" class="drag-overlay" hidden aria-hidden="true">
     <div class="drag-overlay-box">
-      <div class="drag-overlay-icon">⬇</div>
+      <div class="drag-overlay-icon" aria-hidden="true">
+        <svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+          <polyline points="7 10 12 15 17 10"/>
+          <line x1="12" y1="15" x2="12" y2="3"/>
+        </svg>
+      </div>
       <div class="drag-overlay-title">Thả tệp vào đây để tự động nhận diện</div>
-      <div class="drag-overlay-sub">Hỗ trợ PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx) &amp; Ảnh Scan</div>
+      <div class="drag-overlay-sub">Hỗ trợ Word (.doc/.docx), Excel, PowerPoint, PDF, RTF, ODT &amp; Ảnh Scan (.png/.jpg/.webp/.jfif)</div>
     </div>
   </div>
 
   <header class="topbar">
     <div class="topbar-inner">
-      <a href="#upload" id="brand-home" class="brand" title="Quay về trang tải tệp">
-        <span class="brand-logo" aria-hidden="true">⚡</span>
+      <a href="#upload" id="brand-home" class="brand" title="Quay về trang chuyển đổi tệp">
+        <span class="brand-logo" aria-hidden="true">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+          </svg>
+        </span>
         <span class="brand-text">
           <strong>AutoSuite</strong>
-          <span class="brand-tag">Nhanh · Nhẹ RAM · Giữ nguyên bảng biểu</span>
+          <span class="brand-tag">Chuyển Word · PDF · Scan OCR chuẩn A4</span>
         </span>
       </a>
 
       <div class="topbar-right">
-        <label class="autostart-toggle" title="Tự động bắt đầu chuyển đổi ngay khi bạn chọn hoặc thả tệp">
-          <input type="checkbox" id="chk-autostart">
-          <span class="toggle-track"><span class="toggle-thumb"></span></span>
-          <span class="toggle-label">Tự chạy ngay</span>
-        </label>
-
-        <nav class="step-pills" aria-label="Tiến trình">
-          <span id="step-pill-1" class="step-pill active"><span class="step-num">1</span> Chọn tệp</span>
-          <span class="step-arrow" aria-hidden="true">›</span>
-          <span id="step-pill-2" class="step-pill"><span class="step-num">2</span> Xử lý</span>
-          <span class="step-arrow" aria-hidden="true">›</span>
-          <span id="step-pill-3" class="step-pill"><span class="step-num">3</span> Tải xuống</span>
-        </nav>
-
         <div id="auth-guest-controls" class="auth-bar">
           <a href="#login" id="nav-btn-login" class="btn-auth-ghost">Đăng nhập</a>
           <a href="#signup" id="nav-btn-signup" class="btn-auth-primary">Đăng ký</a>
@@ -53,7 +49,7 @@
             <span id="nav-user-name" class="user-name-text">User</span>
             <span id="nav-user-role" class="role-badge">User</span>
           </a>
-          <a href="#admin" id="nav-btn-admin" class="btn-auth-admin" hidden title="Quản trị người dùng">🛡️ Quản trị</a>
+          <a href="#admin" id="nav-btn-admin" class="btn-auth-admin" hidden title="Quản trị người dùng">Quản trị</a>
           <button type="button" id="nav-btn-logout" class="btn-auth-ghost" title="Đăng xuất">Thoát</button>
         </div>
       </div>
@@ -61,23 +57,37 @@
   </header>
 
   <main class="stage">
-    <!-- Tool Switcher Bar (Smart Auto-Routing + Direct Modes) -->
+    <!-- Slim Conversion Stepper (Shown only on Upload / Converting / Download) -->
+    <nav id="stepper-bar" class="step-pills-stage" aria-label="Tiến trình chuyển đổi">
+      <span id="step-pill-1" class="step-pill active"><span class="step-num">1</span> Chọn tệp</span>
+      <span class="step-line" aria-hidden="true"></span>
+      <span id="step-pill-2" class="step-pill"><span class="step-num">2</span> Xử lý</span>
+      <span class="step-line" aria-hidden="true"></span>
+      <span id="step-pill-3" class="step-pill"><span class="step-num">3</span> Tải xuống</span>
+    </nav>
+
+    <!-- Tool Switcher Bar (Color-Coded Modes like iLovePDF / Smallpdf) -->
     <section id="tool-bar-wrap" class="tool-bar-wrap" aria-label="Chế độ chuyển đổi">
       <div class="tool-tabs" role="tablist">
         <button type="button" role="tab" aria-selected="true" data-mode="auto" class="tool-tab active">
-          ✨ Tự động nhận diện
-        </button>
-        <button type="button" role="tab" aria-selected="false" data-mode="pdf2word" class="tool-tab">
-          📝 PDF → Word giữ bảng
+          <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 10.7l-5.1 3.7 1.9 5.8L12 16.5 7.2 20.2l1.9-5.8L4 10.7l6.1-1.9L12 3z"/></svg>
+          <span>Tự động nhận diện</span>
         </button>
         <button type="button" role="tab" aria-selected="false" data-mode="office2pdf" class="tool-tab">
-          📄 Office → PDF
+          <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          <span>Word / Office → PDF</span>
+        </button>
+        <button type="button" role="tab" aria-selected="false" data-mode="pdf2word" class="tool-tab">
+          <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M8 7h8M8 11h6"/></svg>
+          <span>PDF → Word giữ bảng</span>
         </button>
         <button type="button" role="tab" aria-selected="false" data-mode="ocr2pdf" class="tool-tab">
-          🔍 Scan / Ảnh → PDF OCR
+          <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
+          <span>Scan / Ảnh → PDF OCR</span>
         </button>
         <button type="button" role="tab" aria-selected="false" data-mode="mergeimg" class="tool-tab">
-          🗂️ Ghép Ảnh → 1 PDF
+          <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="2"/><path d="M7 21h12a2 2 0 0 0 2-2V7"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M17 13l-3.5-3.5L7 16"/></svg>
+          <span>Ghép Ảnh → 1 PDF</span>
         </button>
       </div>
     </section>
@@ -87,24 +97,37 @@
     <!-- VIEW 1: UPLOAD & SMART AUTO-ROUTING -->
     <section id="view-upload" class="view-panel">
       <div class="hero-compact">
-        <h1 id="hero-title">Chuyển đổi PDF &amp; Tài liệu thông minh</h1>
-        <p id="hero-subtitle">Thả bất kỳ tệp PDF, Word, Excel, PowerPoint hoặc Ảnh scan — hệ thống tự nhận diện công cụ phù hợp nhất và tải thẳng về trình duyệt của bạn.</p>
+        <h1 id="hero-title">Chuyển đổi PDF, Word &amp; Ảnh Scan thông minh</h1>
+        <p id="hero-subtitle">Thả bất kỳ tệp Word (.doc/.docx), Excel, PowerPoint, PDF hoặc Ảnh scan — hệ thống tự nhận diện công cụ chuẩn xác và tải thẳng về máy bạn.</p>
       </div>
 
       <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Kéo thả tệp vào đây hoặc bấm để chọn tệp từ máy">
-        <input type="file" id="file-input" multiple accept=".pdf,.docx,.xlsx,.pptx,.png,.jpg,.jpeg,.tif,.tiff,.bmp" hidden>
+        <input type="file" id="file-input" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.rtf,.png,.jpg,.jpeg,.jfif,.webp,.tif,.tiff,.bmp" hidden>
         <div class="dropzone-art" aria-hidden="true">
-          <svg width="52" height="52" viewBox="0 0 52 52" fill="none">
-            <rect x="4" y="6" width="44" height="40" rx="12" fill="#EFF6FF" stroke="#93C5FD" stroke-width="2"/>
-            <path d="M26 33V17M26 17L19.5 23.5M26 17L32.5 23.5" stroke="#2563EB" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
-            <path d="M16 37H36" stroke="#60A5FA" stroke-width="2.4" stroke-linecap="round"/>
+          <svg width="56" height="56" viewBox="0 0 56 56" fill="none">
+            <rect x="4" y="6" width="48" height="44" rx="14" class="dz-art-bg" stroke-width="2"/>
+            <path d="M28 35V18M28 18L21 25M28 18L35 25" class="dz-art-arrow" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M17 40H39" class="dz-art-base" stroke-width="2.5" stroke-linecap="round"/>
           </svg>
         </div>
-        <div class="dropzone-headline" id="dropzone-headline">Kéo &amp; thả tệp vào đây hoặc bấm để chọn tệp</div>
-        <div class="dropzone-hint" id="dropzone-hint">Hỗ trợ .pdf, .docx, .xlsx, .pptx, .png, .jpg, .tif, .bmp · Hoặc nhấn <kbd>Ctrl</kbd>+<kbd>V</kbd> để dán ảnh chụp màn hình</div>
-        <button type="button" id="btn-pick-files" class="btn btn-cobalt btn-pick">
-          📂 Chọn tệp từ máy tính
+        <div class="dropzone-headline" id="dropzone-headline">Kéo &amp; thả mọi tệp vào đây hoặc bấm để chọn tệp</div>
+        <div class="dropzone-hint" id="dropzone-hint">Hỗ trợ .doc, .docx, .xls, .xlsx, .ppt, .pptx, .pdf, .rtf, .odt, .png, .jpg, .webp, .jfif · Hoặc <kbd>Ctrl</kbd>+<kbd>V</kbd> để dán ảnh chụp</div>
+        <button type="button" id="btn-pick-files" class="btn btn-mode-primary btn-pick">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span>Chọn tệp từ máy tính</span>
         </button>
+      </div>
+
+      <div class="upload-subbar">
+        <span class="privacy-chip">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          Xử lý cục bộ tại máy · Không gửi tệp lên mạng
+        </span>
+        <label class="autostart-toggle" title="Tự động bắt đầu chuyển đổi ngay khi bạn chọn hoặc thả tệp (tắt khi ghép nhiều ảnh để bạn sắp xếp trang)">
+          <input type="checkbox" id="chk-autostart">
+          <span class="toggle-track"><span class="toggle-thumb"></span></span>
+          <span class="toggle-label">Tự chạy ngay khi chọn tệp</span>
+        </label>
       </div>
 
       <!-- Staged Files & Smart Route Inspector -->
@@ -115,6 +138,7 @@
             <span id="auto-route-chip" class="route-chip"></span>
           </div>
           <div class="staged-header-actions">
+            <button type="button" id="btn-remove-invalid" class="btn-link warn" hidden>Loại bỏ tệp lỗi</button>
             <button type="button" id="btn-add-more" class="btn-link">+ Thêm tệp</button>
             <button type="button" id="btn-clear-files" class="btn-link danger">Xóa hết</button>
           </div>
@@ -128,22 +152,22 @@
           <!-- PDF Route Toggle: PDF -> Word vs PDF -> OCR PDF -->
           <div id="opt-pdf-route" class="pill-group" hidden>
             <span class="pill-group-label">Đầu ra cho PDF:</span>
-            <button type="button" data-pdf-route="docx" class="choice-pill active">📝 Sang Word (.docx)</button>
-            <button type="button" data-pdf-route="pdf" class="choice-pill">🔍 OCR làm nét chữ PDF Scan</button>
+            <button type="button" data-pdf-route="docx" class="choice-pill active">Sang Word (.docx)</button>
+            <button type="button" data-pdf-route="pdf" class="choice-pill">OCR làm nét chữ PDF Scan</button>
           </div>
 
           <!-- Word Fidelity Mode: Layout+Visual vs OCR Editable Text -->
           <div id="opt-word-mode" class="pill-group" hidden>
             <span class="pill-group-label">Kiểu xuất Word:</span>
-            <button type="button" data-word-mode="layout" class="choice-pill active">✨ Giữ nguyên bố cục &amp; ảnh (Khuyên dùng)</button>
-            <button type="button" data-word-mode="ocr_text" class="choice-pill">📝 Chỉ trích chữ &amp; bảng (OCR)</button>
+            <button type="button" data-word-mode="layout" class="choice-pill active">Giữ nguyên bố cục &amp; ảnh (Khuyên dùng)</button>
+            <button type="button" data-word-mode="ocr_text" class="choice-pill">Chỉ trích chữ &amp; bảng (OCR)</button>
           </div>
 
           <!-- Multi-image Toggle: Merge vs Separate -->
           <div id="opt-image-merge" class="pill-group" hidden>
             <span class="pill-group-label">Xử lý nhiều ảnh:</span>
-            <button type="button" data-img-merge="true" class="choice-pill active">🗂️ Ghép thành 1 PDF nhiều trang</button>
-            <button type="button" data-img-merge="false" class="choice-pill">📄 Tách từng PDF riêng</button>
+            <button type="button" data-img-merge="true" class="choice-pill active">Ghép thành 1 PDF chuẩn A4</button>
+            <button type="button" data-img-merge="false" class="choice-pill">Tách từng PDF riêng</button>
           </div>
 
           <!-- Merged PDF Filename Input -->
@@ -163,11 +187,15 @@
           </div>
         </div>
 
+        <div id="reorder-hint" class="reorder-hint" hidden>
+          Mẹo: Kéo thả hoặc bấm nút ↑ ↓ để sắp xếp đúng thứ tự trang trước khi ghép thành PDF chuẩn A4.
+        </div>
+
         <ul id="staged-file-list" class="file-list" aria-label="Danh sách tệp đã chọn"></ul>
 
         <div class="cta-row">
           <button type="button" id="btn-start-convert" class="btn btn-emerald btn-hero">
-            🚀 Bắt đầu chuyển đổi ngay
+            Bắt đầu chuyển đổi ngay
           </button>
         </div>
       </div>
@@ -179,15 +207,18 @@
         <div class="progress-badge-row">
           <span class="pulse-dot" aria-hidden="true"></span>
           <span id="progress-phase-label" class="progress-phase">Đang tải tệp lên và xử lý…</span>
+          <span id="progress-elapsed" class="progress-elapsed">00:00</span>
           <span id="progress-percent" class="progress-pct">0%</span>
         </div>
 
         <h2 id="progress-headline" class="progress-title">Đang chuẩn bị chuyển đổi…</h2>
-        <p id="progress-subtext" class="progress-sub">Vui lòng giữ tab này trong giây lát — hệ thống tự chuyển sang màn hình tải xuống ngay khi xong.</p>
+        <p id="progress-subtext" class="progress-sub">Vui lòng giữ tab này trong giây lát — hệ thống tự mở màn hình tải xuống ngay khi xong.</p>
 
         <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-bar-outer">
-          <div id="progress-bar-fill" class="progress-fill"></div>
+          <div id="progress-bar-fill" class="progress-fill active-shimmer"></div>
         </div>
+
+        <ul id="progress-file-list" class="progress-file-list" hidden aria-label="Tiến độ từng tệp"></ul>
 
         <div class="progress-footer">
           <span id="progress-counter" class="muted-meta">Đang khởi tạo…</span>
@@ -202,12 +233,16 @@
 
       <!-- Empty / All-Failed State -->
       <div id="download-empty-card" class="card empty-result-card" hidden>
+        <div class="empty-icon" aria-hidden="true">!</div>
         <h2>Không tạo được tệp đầu ra hợp lệ</h2>
-        <p>Vui lòng kiểm tra thông báo lỗi phía trên và thử lại với tệp khác.</p>
-        <button type="button" id="btn-retry-from-empty" class="btn btn-cobalt">↻ Quay lại chọn tệp khác</button>
+        <p>Vui lòng xem chi tiết nguyên nhân phía trên. Bạn có thể giữ lại tệp vừa chọn để đổi chế độ hoặc thử lại ngay.</p>
+        <div class="empty-actions-row">
+          <button type="button" id="btn-retry-keep-files" class="btn btn-cobalt" hidden>↻ Giữ tệp &amp; Thử lại</button>
+          <button type="button" id="btn-retry-from-empty" class="btn btn-reset">Chọn tệp khác</button>
+        </div>
       </div>
 
-      <!-- Single-File Hero Download Card (MP4 / Y2Mate / iLovePDF Style) -->
+      <!-- Single-File Hero Download Card -->
       <div id="single-download-card" class="card hero-download-card" hidden>
         <div class="ready-banner">
           <span class="ready-pill">✓ Sẵn sàng tải xuống</span>
@@ -231,7 +266,10 @@
             ⬇ Tải xuống máy
           </a>
           <button type="button" id="btn-single-save-as" class="btn btn-outline-cobalt btn-save-picker">
-            📁 Chọn vị trí lưu (Save As…)
+            Chọn vị trí lưu (Save As…)
+          </button>
+          <button type="button" id="btn-single-quick-preview" class="btn btn-reset btn-quick-preview">
+            👁 Xem trước
           </button>
         </div>
         <div id="single-save-feedback" class="save-feedback" hidden></div>
@@ -254,11 +292,18 @@
               ⬇ Tải tất cả (.ZIP)
             </a>
             <button type="button" id="btn-batch-folder-picker" class="btn btn-outline-cobalt btn-save-picker">
-              📁 Chọn thư mục lưu tất cả…
+              Chọn thư mục lưu tất cả…
             </button>
           </div>
         </div>
         <div id="batch-save-feedback" class="save-feedback" hidden></div>
+
+        <div class="batch-select-bar">
+          <label class="checkbox-row">
+            <input type="checkbox" id="chk-batch-select-all" checked>
+            <span id="batch-select-all-label">Chọn tất cả</span>
+          </label>
+        </div>
 
         <ul id="batch-output-list" class="batch-output-list" aria-label="Danh sách tệp kết quả"></ul>
       </div>
@@ -271,9 +316,14 @@
             <span class="drawer-chevron" aria-hidden="true">▾</span>
           </summary>
           <div class="drawer-body">
-            <div id="preview-selector-row" class="preview-selector-row" hidden>
-              <label for="select-preview-output">Chọn tệp xem trước:</label>
-              <select id="select-preview-output"></select>
+            <div class="preview-toolbar">
+              <div id="preview-selector-row" class="preview-selector-row" hidden>
+                <label for="select-preview-output">Chọn tệp xem trước:</label>
+                <select id="select-preview-output"></select>
+              </div>
+              <a id="link-preview-newtab" href="#" target="_blank" rel="noopener" class="btn-mini preview-newtab-link" hidden>
+                Mở PDF trong tab mới ↗
+              </a>
             </div>
             <div id="preview-container" class="preview-container">
               <div class="muted-meta">Đang tải bản xem trước…</div>
@@ -316,7 +366,7 @@
               </label>
             </div>
 
-            <div class="ai-field" style="margin-top:.65rem;">
+            <div class="ai-field ai-prompt-field">
               <label for="ai-filter-prompt">Tiêu chí phân loại &amp; đặt tên</label>
               <input type="text" id="ai-filter-prompt" value="Giữ giấy tờ hành chính, hóa đơn và hồ sơ quan trọng; gợi ý tên tệp gọn rõ.">
             </div>
@@ -331,7 +381,7 @@
       </div>
 
       <div id="guest-history-nudge" class="guest-nudge" hidden>
-        <span>💡 Muốn lưu lại lịch sử chuyển đổi trên tài khoản của bạn?</span>
+        <span>Muốn lưu lại lịch sử chuyển đổi trên tài khoản của bạn?</span>
         <div class="guest-nudge-links">
           <a href="#login" class="btn-link">Đăng nhập</a>
           <span>·</span>
@@ -352,8 +402,11 @@
       </div>
     </section>
 
-    <!-- VIEW 4: LOGIN & SIGN UP (Cookie Auth + Sliding Expiration) -->
+    <!-- VIEW 4: LOGIN & SIGN UP -->
     <section id="view-auth" class="view-panel" hidden>
+      <div class="subview-back-bar">
+        <a href="#upload" class="back-pill">← Quay lại công cụ chuyển đổi</a>
+      </div>
       <div class="card auth-card">
         <div class="auth-tabs" role="tablist">
           <button type="button" role="tab" id="tab-auth-login" class="auth-tab active">Đăng nhập</button>
@@ -390,7 +443,7 @@
           </label>
 
           <button type="submit" id="btn-submit-login" class="btn btn-cobalt btn-hero">
-            🔐 Đăng nhập
+            Đăng nhập
           </button>
 
           <div class="auth-footer-switch">
@@ -398,7 +451,7 @@
           </div>
         </form>
 
-        <!-- Sign Up Form (RegisterInputModel) -->
+        <!-- Sign Up Form -->
         <form id="form-signup" class="auth-form" hidden novalidate>
           <div class="auth-head">
             <h2>Tạo tài khoản AutoSuite</h2>
@@ -436,22 +489,22 @@
           </div>
 
           <button type="submit" id="btn-submit-signup" class="btn btn-emerald btn-hero">
-            ✨ Đăng ký &amp; Vào sử dụng ngay
+            Đăng ký &amp; Vào sử dụng ngay
           </button>
 
           <div class="auth-footer-switch">
             Đã có tài khoản? <a href="#login" class="btn-link">Đăng nhập ngay</a>
           </div>
         </form>
-
-        <div class="auth-back-row">
-          <a href="#upload" class="muted-link">← Quay lại công cụ chuyển đổi tệp</a>
-        </div>
       </div>
     </section>
 
-    <!-- VIEW 5: ACCOUNT PROFILE & PERSONAL HISTORY ([Authorize]) -->
+    <!-- VIEW 5: ACCOUNT PROFILE & PERSONAL HISTORY -->
     <section id="view-account" class="view-panel" hidden>
+      <div class="subview-back-bar">
+        <a href="#upload" class="back-pill">← Quay lại công cụ chuyển đổi</a>
+      </div>
+
       <div class="card account-header-card">
         <div class="account-profile-row">
           <div id="account-avatar-lg" class="avatar-lg">U</div>
@@ -464,40 +517,50 @@
             <div id="account-created" class="muted-meta"></div>
           </div>
           <div class="account-header-actions">
-            <a href="#upload" class="btn btn-cobalt">⚡ Chuyển đổi tệp mới</a>
+            <a href="#upload" class="btn btn-cobalt">Chuyển đổi tệp mới</a>
             <button type="button" id="btn-account-logout" class="btn btn-reset">Đăng xuất</button>
           </div>
         </div>
       </div>
 
-      <div class="card" style="margin-top:1rem;">
+      <div class="card section-gap">
         <div class="section-head-row">
-          <h3>📜 Lịch sử chuyển đổi của bạn</h3>
+          <h3>Lịch sử chuyển đổi của bạn</h3>
           <button type="button" id="btn-refresh-history" class="btn-mini">Làm mới</button>
         </div>
-        <div id="history-empty" class="muted-meta" style="padding:1rem 0;">Chưa có lượt chuyển đổi nào được lưu. Hãy chuyển đổi một tệp để bắt đầu!</div>
+        <div id="history-loading" class="muted-meta empty-pad" hidden>Đang tải lịch sử chuyển đổi…</div>
+        <div id="history-empty" class="muted-meta empty-pad" hidden>Chưa có lượt chuyển đổi nào được lưu. Hãy chuyển đổi một tệp để bắt đầu!</div>
         <ul id="history-list" class="history-list"></ul>
       </div>
 
-      <details id="drawer-change-pw" class="drawer" style="margin-top:1rem;">
+      <details id="drawer-change-pw" class="drawer section-gap">
         <summary class="drawer-summary">
-          <span>🔑 Đổi mật khẩu tài khoản</span>
+          <span>Đổi mật khẩu tài khoản</span>
           <span class="drawer-chevron" aria-hidden="true">▾</span>
         </summary>
         <div class="drawer-body">
           <div id="pw-change-msg" class="alert" hidden></div>
-          <form id="form-change-pw" class="auth-form" style="max-width:440px;">
+          <form id="form-change-pw" class="auth-form pw-change-form" novalidate>
             <div class="form-field">
               <label for="pw-current">Mật khẩu hiện tại</label>
-              <input type="password" id="pw-current" required autocomplete="current-password">
+              <div class="pw-input-wrap">
+                <input type="password" id="pw-current" required autocomplete="current-password">
+                <button type="button" class="btn-pw-toggle" data-pw-target="pw-current" aria-label="Hiện/ẩn mật khẩu">👁</button>
+              </div>
             </div>
             <div class="form-field">
               <label for="pw-new">Mật khẩu mới (≥ 6 ký tự)</label>
-              <input type="password" id="pw-new" minlength="6" required autocomplete="new-password">
+              <div class="pw-input-wrap">
+                <input type="password" id="pw-new" minlength="6" required autocomplete="new-password">
+                <button type="button" class="btn-pw-toggle" data-pw-target="pw-new" aria-label="Hiện/ẩn mật khẩu">👁</button>
+              </div>
             </div>
             <div class="form-field">
               <label for="pw-confirm">Xác nhận mật khẩu mới</label>
-              <input type="password" id="pw-confirm" minlength="6" required autocomplete="new-password">
+              <div class="pw-input-wrap">
+                <input type="password" id="pw-confirm" minlength="6" required autocomplete="new-password">
+                <button type="button" class="btn-pw-toggle" data-pw-target="pw-confirm" aria-label="Hiện/ẩn mật khẩu">👁</button>
+              </div>
             </div>
             <button type="submit" id="btn-save-pw" class="btn btn-cobalt">Cập nhật mật khẩu</button>
           </form>
@@ -505,10 +568,14 @@
       </details>
     </section>
 
-    <!-- VIEW 6: ADMIN USER & ROLE MANAGEMENT ([Authorize(Roles="Admin")]) -->
+    <!-- VIEW 6: ADMIN USER & ROLE MANAGEMENT -->
     <section id="view-admin" class="view-panel" hidden>
+      <div class="subview-back-bar">
+        <a href="#upload" class="back-pill">← Quay lại công cụ chuyển đổi</a>
+      </div>
+
       <div id="admin-forbidden-card" class="card empty-result-card" hidden>
-        <h2>🛡️ 403 — Không có quyền truy cập</h2>
+        <h2>403 — Không có quyền truy cập</h2>
         <p>Khu vực này được bảo vệ bởi cơ chế Phân quyền theo Vai trò (<code>Role = "Admin"</code>). Tài khoản hiện tại của bạn chỉ có quyền <strong>User</strong>.</p>
         <a href="#upload" class="btn btn-cobalt">← Quay lại trang chính</a>
       </div>
@@ -516,12 +583,11 @@
       <div id="admin-panel-card" class="card" hidden>
         <div class="section-head-row">
           <div>
-            <h2 style="margin:0;">🛡️ Quản trị người dùng &amp; Phân quyền</h2>
-            <p class="muted-meta" style="margin:.2rem 0 0;">Quản lý tài khoản đã đăng ký và phân quyền Admin / User.</p>
+            <h2 class="admin-panel-title">Quản trị người dùng &amp; Phân quyền</h2>
+            <p class="muted-meta admin-panel-sub">Quản lý tài khoản đã đăng ký và phân quyền Admin / User.</p>
           </div>
-          <div style="display:flex;gap:.5rem;">
+          <div class="admin-head-actions">
             <button type="button" id="btn-refresh-admin" class="btn-mini">Làm mới</button>
-            <a href="#upload" class="btn-mini" style="text-decoration:none;color:inherit;">← Trang chính</a>
           </div>
         </div>
 
@@ -544,6 +610,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=5" defer></script>
+  <script src="/static/app.js?v=6" defer></script>
 </body>
 </html>

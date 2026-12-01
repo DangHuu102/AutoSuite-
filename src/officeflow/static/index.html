@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>AutoSuite — Chuyển đổi PDF, Word &amp; OCR tốc độ cao</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%232563eb'/%3E%3Cpath d='M10 11h10l6 6v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z' fill='%23fff'/%3E%3Cpath d='M20 11v6h6' fill='%2393c5fd'/%3E%3Cpath d='M12 21h10M12 17h6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=6">
+  <link rel="stylesheet" href="/static/styles.css?v=7">
 </head>
 <body>
   <div id="drag-overlay" class="drag-overlay" hidden aria-hidden="true">
@@ -308,7 +308,7 @@
         <ul id="batch-output-list" class="batch-output-list" aria-label="Danh sách tệp kết quả"></ul>
       </div>
 
-      <!-- Optional Lazy Drawers: Preview & AI Classification -->
+      <!-- Optional Lazy Drawer: Preview -->
       <div id="optional-drawers" class="drawers-stack" hidden>
         <details id="drawer-preview" class="drawer">
           <summary class="drawer-summary">
@@ -328,54 +328,6 @@
             <div id="preview-container" class="preview-container">
               <div class="muted-meta">Đang tải bản xem trước…</div>
             </div>
-          </div>
-        </details>
-
-        <details id="drawer-ai" class="drawer" hidden>
-          <summary class="drawer-summary">
-            <span>✨ AI Phân loại &amp; Gợi ý đặt tên PDF (Ollama / OpenAI)</span>
-            <span class="drawer-chevron" aria-hidden="true">▾</span>
-          </summary>
-          <div class="drawer-body">
-            <p class="drawer-note">Chỉ đọc tối đa 8 trang đầu (12.000 ký tự). AI chỉ đề xuất — bạn toàn quyền giữ hoặc sửa tên trước khi tải.</p>
-            <div class="ai-form-grid">
-              <div class="ai-field">
-                <label for="ai-provider">Nguồn AI</label>
-                <select id="ai-provider">
-                  <option value="ollama" selected>Ollama chạy cục bộ (Riêng tư 100%)</option>
-                  <option value="openai">OpenAI API (Cloud)</option>
-                </select>
-              </div>
-              <div class="ai-field" id="ai-ollama-model-wrap">
-                <label for="ai-ollama-model">Model Ollama</label>
-                <div class="inline-row">
-                  <select id="ai-ollama-model"><option value="">Đang kiểm tra…</option></select>
-                  <button type="button" id="btn-refresh-ollama" class="btn-mini">Làm mới</button>
-                </div>
-              </div>
-              <div class="ai-field" id="ai-openai-model-wrap" hidden>
-                <label for="ai-openai-model">Model OpenAI</label>
-                <input type="text" id="ai-openai-model" value="gpt-4o-mini">
-              </div>
-            </div>
-
-            <div id="ai-cloud-consent-wrap" class="consent-row" hidden>
-              <label>
-                <input type="checkbox" id="ai-cloud-consent">
-                Tôi đồng ý gửi tối đa 8 trang đầu (≤ 12.000 ký tự) tới OpenAI API.
-              </label>
-            </div>
-
-            <div class="ai-field ai-prompt-field">
-              <label for="ai-filter-prompt">Tiêu chí phân loại &amp; đặt tên</label>
-              <input type="text" id="ai-filter-prompt" value="Giữ giấy tờ hành chính, hóa đơn và hồ sơ quan trọng; gợi ý tên tệp gọn rõ.">
-            </div>
-
-            <div class="ai-action-bar">
-              <button type="button" id="btn-run-ai" class="btn btn-cobalt">✨ Chạy AI gợi ý tên tệp</button>
-              <button type="button" id="btn-apply-ai-names" class="btn btn-outline-cobalt" hidden>✓ Áp dụng tất cả tên gợi ý</button>
-            </div>
-            <div id="ai-results-list" class="ai-results-list"></div>
           </div>
         </details>
       </div>
@@ -610,6 +562,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=6" defer></script>
+  <script src="/static/app.js?v=7" defer></script>
 </body>
 </html>

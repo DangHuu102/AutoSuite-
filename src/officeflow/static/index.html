@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>AutoSuite — Chuyển đổi PDF, Word &amp; OCR tốc độ cao</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%232563eb'/%3E%3Cpath d='M10 11h10l6 6v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z' fill='%23fff'/%3E%3Cpath d='M20 11v6h6' fill='%2393c5fd'/%3E%3Cpath d='M12 21h10M12 17h6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=4">
+  <link rel="stylesheet" href="/static/styles.css?v=5">
 </head>
 <body>
   <div id="drag-overlay" class="drag-overlay" hidden aria-hidden="true">
@@ -128,8 +128,15 @@
           <!-- PDF Route Toggle: PDF -> Word vs PDF -> OCR PDF -->
           <div id="opt-pdf-route" class="pill-group" hidden>
             <span class="pill-group-label">Đầu ra cho PDF:</span>
-            <button type="button" data-pdf-route="docx" class="choice-pill active">📝 Sang Word (.docx) giữ bảng</button>
+            <button type="button" data-pdf-route="docx" class="choice-pill active">📝 Sang Word (.docx)</button>
             <button type="button" data-pdf-route="pdf" class="choice-pill">🔍 OCR làm nét chữ PDF Scan</button>
+          </div>
+
+          <!-- Word Fidelity Mode: Layout+Visual vs OCR Editable Text -->
+          <div id="opt-word-mode" class="pill-group" hidden>
+            <span class="pill-group-label">Kiểu xuất Word:</span>
+            <button type="button" data-word-mode="layout" class="choice-pill active">✨ Giữ nguyên bố cục &amp; ảnh (Khuyên dùng)</button>
+            <button type="button" data-word-mode="ocr_text" class="choice-pill">📝 Chỉ trích chữ &amp; bảng (OCR)</button>
           </div>
 
           <!-- Multi-image Toggle: Merge vs Separate -->
@@ -149,9 +156,9 @@
           <div id="opt-ocr-lang" class="inline-field" hidden>
             <label for="select-ocr-lang">Ngôn ngữ OCR:</label>
             <select id="select-ocr-lang">
-              <option value="vie" selected>Tiếng Việt</option>
-              <option value="vie+eng">Tiếng Việt + Anh</option>
-              <option value="eng">Tiếng Anh</option>
+              <option value="vie+eng" selected>Tiếng Việt + Anh (Khuyên dùng)</option>
+              <option value="vie">Chỉ Tiếng Việt</option>
+              <option value="eng">Chỉ Tiếng Anh</option>
             </select>
           </div>
         </div>
@@ -537,6 +544,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=4" defer></script>
+  <script src="/static/app.js?v=5" defer></script>
 </body>
 </html>

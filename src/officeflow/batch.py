@@ -108,6 +108,7 @@ def create_batch_job(
     merge_images: bool = False,
     merged_pdf_name: str = "Anh-gop.pdf",
     target_format: str = "pdf",
+    word_mode: str = "layout",
 ) -> BatchJob:
     """Copy selected uploads into isolated staging and run preflight checks."""
     if len(uploads) > MAX_FILES_PER_BATCH:
@@ -118,6 +119,8 @@ def create_batch_job(
         raise ValueError("Ngôn ngữ OCR không được hỗ trợ.")
     if target_format not in {"pdf", "docx"}:
         raise ValueError("Định dạng đầu ra không hợp lệ.")
+    if word_mode not in {"layout", "ocr_text"}:
+        word_mode = "layout"
     normalized_merged_name = (
         normalize_pdf_name(merged_pdf_name) if merge_images and target_format == "pdf" else "Anh-gop.pdf"
     )
@@ -142,6 +145,7 @@ def create_batch_job(
         merge_images=merge_images if target_format == "pdf" else False,
         merged_pdf_name=normalized_merged_name,
         target_format=target_format,
+        word_mode=word_mode,
     )
     job.staging_dir = create_batch_staging(job.batch_id)
     job.state = BatchState.PREFLIGHT
@@ -326,6 +330,7 @@ def convert_batch(
                     output_dir / "result.docx",
                     ocr_processor=ocr_processor,
                     ocr_language=job.ocr_language,
+                    word_mode=job.word_mode,
                 )
                 output = OutputPdf(
                     output_id=uuid4().hex,
@@ -339,6 +344,7 @@ def convert_batch(
                     status=OutputStatus.STAGED,
                     table_count=word_res.table_count,
                     preview_blocks=word_res.preview_blocks,
+                    conversion_mode=word_res.conversion_mode,
                 )
                 job.outputs.append(output)
                 source.status = SourceStatus.CONVERTED

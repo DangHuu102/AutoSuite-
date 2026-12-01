@@ -389,6 +389,56 @@ class TestAutoSuiteWebApp(unittest.TestCase):
                     )
                 self.assertEqual(list((batch_dir / "input").iterdir()), [])
 
+    def test_visual_image_slide_pdf_preserves_widescreen_layout_and_serves_preview_media(self) -> None:
+        from PIL import Image, ImageDraw
+
+        # Create a 2-page 16:9 rasterized slide PDF (zero embedded text, like NotebookLM/Canva exports)
+        s1 = Image.new("RGB", (1280, 720), "#102a43")
+        ImageDraw.Draw(s1).rectangle([80, 80, 1200, 640], fill="#f8fafc")
+        s2 = Image.new("RGB", (1280, 720), "#eff6ff")
+        ImageDraw.Draw(s2).rectangle([100, 100, 500, 600], fill="#2563eb")
+        pdf_buf = io.BytesIO()
+        s1.save(pdf_buf, format="PDF", save_all=True, append_images=[s2])
+
+        body, ctype = _encode_multipart(
+            fields={"target_format": "docx", "word_mode": "layout", "ocr_language": "vie+eng"},
+            files=[("files", "Slide-bao-cao.pdf", pdf_buf.getvalue(), "application/pdf")],
+        )
+        res = _asgi_request(
+            "POST",
+            "/api/jobs",
+            headers={"Content-Type": ctype, "Origin": "http://autosuite.localhost:8501"},
+            body=body,
+        )
+        self.assertEqual(res.status_code, 202)
+        job_id = res.json()["job_id"]
+
+        snap = None
+        for _ in range(80):
+            snap = _asgi_request("GET", f"/api/jobs/{job_id}").json()
+            if snap["status"] in {"review", "failed"}:
+                break
+            time.sleep(0.05)
+
+        assert snap is not None
+        self.assertEqual(snap["status"], "review")
+        out = snap["outputs"][0]
+        self.assertEqual(out["conversion_mode"], "visual_layout")
+        self.assertEqual(out["page_count"], 2)
+
+        prev = _asgi_request(
+            "GET", f"/api/jobs/{job_id}/outputs/{out['output_id']}/preview-blocks"
+        ).json()
+        self.assertEqual(len(prev["blocks"]), 2)
+        self.assertEqual(prev["blocks"][0]["type"], "image_page")
+        media_name = prev["blocks"][0]["media"]
+
+        img_res = _asgi_request(
+            "GET", f"/api/jobs/{job_id}/outputs/{out['output_id']}/media/{media_name}"
+        )
+        self.assertEqual(img_res.status_code, 200)
+        self.assertTrue(img_res.content.startswith(b"\xff\xd8"))
+
 
 if __name__ == "__main__":
     unittest.main()

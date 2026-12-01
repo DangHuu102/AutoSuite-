@@ -1620,3 +1620,14 @@ body {
 @media (max-width: 780px) {
   .step-pills, .brand-tag, .autostart-toggle .toggle-label { display: none; }
 }
+
+.preview-slide-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+  border: 1px solid #dbe4f0;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+  margin-bottom: 0.9rem;
+  background: #fff;
+}

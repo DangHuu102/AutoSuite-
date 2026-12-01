@@ -16,8 +16,9 @@
   const state = {
     mode: "auto", // auto | pdf2word | office2pdf | ocr2pdf | mergeimg
     pdfRouteChoice: "docx", // docx | pdf
+    wordMode: "layout", // layout | ocr_text
     imgMergeChoice: true,
-    ocrLanguage: "vie",
+    ocrLanguage: "vie+eng",
     mergedPdfName: "Anh-gop.pdf",
     files: [],
     activeXhr: null,
@@ -111,6 +112,7 @@
     smartSwitchBanner: $("smart-switch-banner"),
     routeOptionsBar: $("route-options-bar"),
     optPdfRoute: $("opt-pdf-route"),
+    optWordMode: $("opt-word-mode"),
     optImageMerge: $("opt-image-merge"),
     optMergedNameWrap: $("opt-merged-name-wrap"),
     inputMergedName: $("input-merged-name"),
@@ -511,15 +513,21 @@
       els.smartSwitchBanner.hidden = true;
     }
 
-    const anyOptions = route.showPdfToggle || route.showImgMergeToggle || route.showOcrLang || route.mergeImages;
+    const showWordMode = route.targetFormat === "docx" && route.pdfCount > 0;
+    const showOcrSelector = route.showOcrLang && (route.targetFormat !== "docx" || state.wordMode === "ocr_text");
+    const anyOptions = route.showPdfToggle || showWordMode || route.showImgMergeToggle || showOcrSelector || route.mergeImages;
     els.routeOptionsBar.hidden = !anyOptions;
     els.optPdfRoute.hidden = !route.showPdfToggle;
+    els.optWordMode.hidden = !showWordMode;
     els.optImageMerge.hidden = !route.showImgMergeToggle;
     els.optMergedNameWrap.hidden = !route.mergeImages;
-    els.optOcrLang.hidden = !route.showOcrLang;
+    els.optOcrLang.hidden = !showOcrSelector;
 
     document.querySelectorAll("[data-pdf-route]").forEach((b) => {
       b.classList.toggle("active", b.dataset.pdfRoute === state.pdfRouteChoice);
+    });
+    document.querySelectorAll("[data-word-mode]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.wordMode === state.wordMode);
     });
     document.querySelectorAll("[data-img-merge]").forEach((b) => {
       b.classList.toggle("active", (b.dataset.imgMerge === "true") === state.imgMergeChoice);
@@ -659,7 +667,8 @@
       formData.append("files", f, f.name);
     }
     formData.append("target_format", route.targetFormat);
-    formData.append("ocr_language", els.selectOcrLang.value || "vie");
+    formData.append("word_mode", state.wordMode || "layout");
+    formData.append("ocr_language", els.selectOcrLang.value || "vie+eng");
     formData.append("merge_images", route.mergeImages ? "true" : "false");
     formData.append("merged_pdf_name", els.inputMergedName.value || "Anh-gop.pdf");
 
@@ -976,7 +985,15 @@
       addChip(formatBytes(out.byte_size || 0));
       addChip(`${out.page_count || 1} trang`);
       if (isDocx) {
-        addChip(`✓ Giữ nguyên ${out.table_count || 0} bảng biểu`, true);
+        if (out.conversion_mode === "visual_layout") {
+          addChip("✓ Giữ nguyên 100% bố cục & hình ảnh", true);
+        } else if (out.table_count > 0) {
+          addChip(`✓ Giữ nguyên ${out.table_count} bảng biểu`, true);
+        } else if (out.conversion_mode === "pdf2docx_layout") {
+          addChip("✓ Giữ nguyên bố cục & định dạng Word", true);
+        } else {
+          addChip("✓ Văn bản Word chỉnh sửa được", true);
+        }
       } else if (out.searchable_text === true) {
         addChip("✓ Có lớp chữ OCR tìm kiếm được", true);
       } else if (out.searchable_text === null) {
@@ -1176,7 +1193,14 @@
           pg.textContent = `— Trang ${curPage} —`;
           els.previewContainer.appendChild(pg);
         }
-        if (blk.type === "table" && Array.isArray(blk.rows)) {
+        if (blk.type === "image_page" && blk.media) {
+          const img = document.createElement("img");
+          img.className = "preview-slide-img";
+          img.loading = "lazy";
+          img.alt = `Trang ${blk.page}`;
+          img.src = `/api/jobs/${job.job_id}/outputs/${outId}/media/${encodeURIComponent(blk.media)}`;
+          els.previewContainer.appendChild(img);
+        } else if (blk.type === "table" && Array.isArray(blk.rows)) {
           const tbl = document.createElement("table");
           tbl.className = "preview-table";
           for (const row of blk.rows) {
@@ -1277,6 +1301,13 @@
   document.querySelectorAll("[data-pdf-route]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.pdfRouteChoice = btn.dataset.pdfRoute;
+      inspectAndRenderStaging();
+    });
+  });
+
+  document.querySelectorAll("[data-word-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.wordMode = btn.dataset.wordMode;
       inspectAndRenderStaging();
     });
   });

@@ -16,6 +16,8 @@ dependencies = [
     "Pillow>=10,<13",
     "ocrmypdf>=17,<18",
     "pypdfium2>=4",
+    "pdf2docx>=0.5.8,<1",
+    "python-docx>=1.1,<2",
 ]
 
 [project.optional-dependencies]

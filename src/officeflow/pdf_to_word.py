@@ -5,12 +5,15 @@ from __future__ import annotations
 import ctypes
 from dataclasses import dataclass, field
 import html
+import io
+import logging
 import math
 import re
 from statistics import median
 import tempfile
 from typing import Iterable, Sequence
 import unicodedata
+import warnings
 import zipfile
 from pathlib import Path
 
@@ -106,6 +109,7 @@ class WordConversionResult:
     table_count: int
     paragraph_count: int
     preview_blocks: list[dict[str, object]] = field(default_factory=list)
+    conversion_mode: str = "table_layout"
 
 
 def _est_span_x1(span: _TextSpan) -> float:
@@ -914,6 +918,7 @@ def _write_ooxml_docx(
     pages_blocks: Iterable[Sequence[_PageBlock]],
     *,
     total_pages: int | None = None,
+    landscape: bool = False,
 ) -> None:
     """Stream OOXML package directly to disk so multi-page PDFs use O(1 page) RAM."""
     content_types = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -991,9 +996,12 @@ def _write_ooxml_docx(
             if not wrote_any_page:
                 doc_stream.write(_xml_paragraph("").encode("utf-8"))
 
+            pg_w = _A4_HEIGHT_DXA if landscape else _A4_WIDTH_DXA
+            pg_h = _A4_WIDTH_DXA if landscape else _A4_HEIGHT_DXA
+            orient_attr = ' w:orient="landscape"' if landscape else ""
             sect_pr = (
                 "<w:sectPr>"
-                f'<w:pgSz w:w="{_A4_WIDTH_DXA}" w:h="{_A4_HEIGHT_DXA}"/>'
+                f'<w:pgSz w:w="{pg_w}" w:h="{pg_h}"{orient_attr}/>'
                 f'<w:pgMar w:top="{_PAGE_MARGIN_DXA}" w:right="{_PAGE_MARGIN_DXA}" '
                 f'w:bottom="{_PAGE_MARGIN_DXA}" w:left="{_PAGE_MARGIN_DXA}"/>'
                 "</w:sectPr>"
@@ -1002,8 +1010,67 @@ def _write_ooxml_docx(
             doc_stream.write(sect_pr.encode("utf-8"))
 
 
-def _pdf_has_extractable_text(pdf_path: Path, reader: PdfReader) -> bool:
-    """Short-circuit check on first page containing text characters."""
+def _is_ocr_noise_span(text: str) -> bool:
+    """Reject stray symbols and icon-hallucination fragments produced by OCR over graphics."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return True
+    # Pure punctuation / vertical bar / stray quote / backtick
+    alnum_chars = [c for c in cleaned if c.isalnum()]
+    if not alnum_chars:
+        return True
+    if len(cleaned) <= 2 and not any(c.isdigit() for c in cleaned) and len(alnum_chars) <= 1:
+        return True
+    non_space = [c for c in cleaned if not c.isspace()]
+    if not non_space:
+        return True
+    if len(cleaned) <= 3 and any(c in "`~^|¬<>_\\/@#$%*=+[]{}" for c in cleaned):
+        return True
+    noise_symbols = sum(1 for c in non_space if c in "`~^|¬<>_\\/@#$%*=+[]{}")
+    if noise_symbols >= 2 and (noise_symbols / len(non_space)) >= 0.20:
+        return True
+    alnum_ratio = len(alnum_chars) / len(non_space)
+    if len(non_space) >= 4 and alnum_ratio < 0.52:
+        return True
+    # Fragmented single-letter soup like "z Ị \" ¬" or "a _ b ^ c"
+    tokens = cleaned.split()
+    if len(tokens) >= 3:
+        single_char_tokens = sum(1 for t in tokens if len(t) == 1)
+        if single_char_tokens / len(tokens) >= 0.72:
+            return True
+    return False
+
+
+def _filter_ocr_spans(spans: Sequence[_TextSpan]) -> list[_TextSpan]:
+    cleaned: list[_TextSpan] = []
+    for sp in spans:
+        txt = sp.text.strip().strip("|").strip()
+        if not txt or _is_ocr_noise_span(txt):
+            continue
+        cleaned.append(
+            _TextSpan(
+                x=sp.x,
+                y=sp.y,
+                text=txt,
+                font_size=sp.font_size,
+                x1=sp.x1,
+                y1=sp.y1,
+                bold=sp.bold,
+                italic=sp.italic,
+                font_family=sp.font_family,
+                hard_break_before=sp.hard_break_before,
+            )
+        )
+    return cleaned
+
+
+def _inspect_pdf_characteristics(
+    pdf_path: Path, reader: PdfReader
+) -> tuple[bool, bool, list[tuple[float, float]]]:
+    """Inspect whether PDF has extractable text, embedded images, and page dimensions."""
+    has_text = False
+    has_images = False
+    page_sizes: list[tuple[float, float]] = []
     doc = None
     try:
         doc = pdfium.PdfDocument(str(pdf_path))
@@ -1011,19 +1078,25 @@ def _pdf_has_extractable_text(pdf_path: Path, reader: PdfReader) -> bool:
             page = doc[idx]
             tp = None
             try:
-                tp = page.get_textpage()
-                n = tp.count_chars()
-                if n > 0:
-                    txt = tp.get_text_bounded().strip()
-                    if txt:
-                        return True
+                w, h = page.get_size()
+                page_sizes.append((float(w), float(h)))
+                if not has_text:
+                    tp = page.get_textpage()
+                    if tp.count_chars() > 0 and tp.get_text_bounded().strip():
+                        has_text = True
+                if not has_images and idx < 8:
+                    for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE]):
+                        _ = obj
+                        has_images = True
+                        break
             finally:
                 if tp is not None:
                     tp.close()
                 page.close()
-        return False
+        return has_text, has_images, page_sizes
     except Exception:
-        return any(bool((p.extract_text() or "").strip()) for p in reader.pages)
+        has_text = any(bool((p.extract_text() or "").strip()) for p in reader.pages)
+        return has_text, False, page_sizes
     finally:
         if doc is not None:
             try:
@@ -1032,14 +1105,223 @@ def _pdf_has_extractable_text(pdf_path: Path, reader: PdfReader) -> bool:
                 pass
 
 
+def _build_visual_image_docx(
+    pdf_path: Path, output_docx_path: Path, page_count: int
+) -> WordConversionResult:
+    """Convert image-only / slide / infographic PDFs to crisp aspect-matched Word pages."""
+    import docx
+    from docx.enum.section import WD_ORIENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Inches, Pt
+
+    doc_word = docx.Document()
+    pdf_doc = pdfium.PdfDocument(str(pdf_path))
+    preview_blocks: list[dict[str, object]] = []
+    try:
+        total = len(pdf_doc)
+        first_w, first_h = (595.0, 842.0)
+        if total > 0:
+            p0 = pdf_doc[0]
+            try:
+                first_w, first_h = p0.get_size()
+            finally:
+                p0.close()
+
+        is_landscape = first_w > first_h
+        margin_in = 0.25 if is_landscape else 0.30
+        if is_landscape:
+            target_w_in = 13.33
+            target_h_in = max(5.5, min(11.69, target_w_in * (first_h / max(first_w, 1.0))))
+        else:
+            target_w_in = 8.27
+            target_h_in = max(8.27, min(14.0, target_w_in * (first_h / max(first_w, 1.0))))
+
+        section = doc_word.sections[0]
+        section.orientation = WD_ORIENT.LANDSCAPE if is_landscape else WD_ORIENT.PORTRAIT
+        section.page_width = Inches(target_w_in)
+        section.page_height = Inches(target_h_in)
+        section.top_margin = Inches(margin_in)
+        section.bottom_margin = Inches(margin_in)
+        section.left_margin = Inches(margin_in)
+        section.right_margin = Inches(margin_in)
+
+        printable_w = target_w_in - 2 * margin_in
+        printable_h = target_h_in - 2 * margin_in
+
+        for idx in range(total):
+            page = pdf_doc[idx]
+            try:
+                w_pt, h_pt = page.get_size()
+                max_edge = max(w_pt, h_pt, 1.0)
+                scale = min(2.2, max(1.15, 1680.0 / max_edge))
+                bitmap = page.render(scale=scale)
+                pil_img = bitmap.to_pil().convert("RGB")
+                img_w, img_h = pil_img.size
+            finally:
+                page.close()
+
+            img_buf = io.BytesIO()
+            pil_img.save(img_buf, format="JPEG", quality=90, optimize=True)
+            img_buf.seek(0)
+
+            ratio_w = (printable_w - 0.04) / max(img_w, 1)
+            ratio_h = (printable_h - 0.18) / max(img_h, 1)
+            fit_scale = min(ratio_w, ratio_h)
+            disp_w = img_w * fit_scale
+
+            p = doc_word.add_paragraph()
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            p.paragraph_format.space_before = Pt(0)
+            p.paragraph_format.space_after = Pt(0)
+            p.paragraph_format.line_spacing = 1.0
+            if idx > 0:
+                p.paragraph_format.page_break_before = True
+            run = p.add_run()
+            run.add_picture(img_buf, width=Inches(disp_w))
+
+            if len(preview_blocks) < _MAX_PREVIEW_BLOCKS:
+                preview_blocks.append(
+                    {
+                        "page": idx + 1,
+                        "type": "image_page",
+                        "media": f"image{idx + 1}.jpeg",
+                        "width": img_w,
+                        "height": img_h,
+                    }
+                )
+
+        output_docx_path.parent.mkdir(parents=True, exist_ok=True)
+        doc_word.save(str(output_docx_path))
+
+        # Match actual media filenames written inside word/media/ by python-docx
+        try:
+            with zipfile.ZipFile(output_docx_path, "r") as zf:
+                media_files = sorted(
+                    [n.split("/")[-1] for n in zf.namelist() if n.startswith("word/media/")],
+                    key=lambda name: int(m.group(1)) if (m := re.search(r"(\d+)", name)) else 0,
+                )
+            for idx_blk, blk in enumerate(preview_blocks):
+                if idx_blk < len(media_files):
+                    blk["media"] = media_files[idx_blk]
+        except Exception:
+            pass
+
+        return WordConversionResult(
+            docx_path=output_docx_path,
+            page_count=total or page_count,
+            table_count=0,
+            paragraph_count=total or page_count,
+            preview_blocks=preview_blocks,
+            conversion_mode="visual_layout",
+        )
+    finally:
+        try:
+            pdf_doc.close()
+        except Exception:
+            pass
+
+
+def _try_convert_with_pdf2docx(
+    pdf_path: Path,
+    output_docx_path: Path,
+    page_count: int,
+    *,
+    has_images: bool,
+) -> WordConversionResult | None:
+    """Use pdf2docx (PyMuPDF) for rich native PDFs with colors, images, and lattice tables."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            from pdf2docx import Converter as Pdf2DocxConverter
+        import docx
+    except ImportError:
+        return None
+
+    logging.getLogger("pdf2docx").setLevel(logging.ERROR)
+    output_docx_path.parent.mkdir(parents=True, exist_ok=True)
+    cv = None
+    try:
+        cv = Pdf2DocxConverter(str(pdf_path))
+        cv.convert(str(output_docx_path))
+    except Exception:
+        return None
+    finally:
+        if cv is not None:
+            try:
+                cv.close()
+            except Exception:
+                pass
+
+    if not output_docx_path.is_file() or output_docx_path.stat().st_size < 1000:
+        return None
+
+    try:
+        d = docx.Document(str(output_docx_path))
+        table_count = len(d.tables)
+        para_texts = [p.text.strip() for p in d.paragraphs if p.text.strip()]
+        # If no images and no lattice tables were found by pdf2docx, let caller check if
+        # borderless Excel/financial tables exist via our PDFium table engine!
+        if table_count == 0 and not has_images and len(d.inline_shapes) == 0:
+            return None
+
+        preview_blocks: list[dict[str, object]] = []
+        # Walk body children in reading order to build clean preview blocks
+        for child in d.element.body:
+            if len(preview_blocks) >= _MAX_PREVIEW_BLOCKS:
+                break
+            tag = child.tag.rsplit("}", 1)[-1]
+            if tag == "tbl":
+                rows_data: list[list[str]] = []
+                for tr in child.findall(".//{http://schemas.openxmlformats.org/wordprocessingml/2006/main}tr"):
+                    cells = []
+                    for tc in tr.findall("./{http://schemas.openxmlformats.org/wordprocessingml/2006/main}tc"):
+                        txt = " ".join(
+                            t.text or ""
+                            for t in tc.findall(".//{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t")
+                        ).strip()
+                        cells.append(txt)
+                    if any(cells):
+                        rows_data.append(cells)
+                if rows_data:
+                    preview_blocks.append({"page": 1, "type": "table", "rows": rows_data})
+            elif tag == "p":
+                txt = "".join(
+                    t.text or ""
+                    for t in child.findall(".//{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t")
+                ).strip()
+                if txt:
+                    preview_blocks.append(
+                        {"page": 1, "type": "paragraph", "text": txt, "heading": False}
+                    )
+
+        return WordConversionResult(
+            docx_path=output_docx_path,
+            page_count=page_count,
+            table_count=table_count,
+            paragraph_count=len(para_texts),
+            preview_blocks=preview_blocks,
+            conversion_mode="pdf2docx_layout",
+        )
+    except Exception:
+        return None
+
+
 def convert_pdf_to_docx(
     pdf_path: Path,
     output_docx_path: Path,
     *,
     ocr_processor: OCRProcessor | None = None,
-    ocr_language: str = "vie",
+    ocr_language: str = "vie+eng",
+    word_mode: str = "layout",
 ) -> WordConversionResult:
-    """Convert a PDF file to an editable Word (.docx) file while preserving tables and text."""
+    """Convert a PDF file to Word (.docx) using a 3-path hybrid fidelity engine.
+
+    - Visual / image-only PDFs (e.g. NotebookLM / Canva slides, graphic scans) in `layout` mode
+      produce crisp aspect-ratio-matched Word pages preserving 100% of graphics & layout.
+    - Rich native PDFs (text + colors + images + bordered tables) use `pdf2docx` (PyMuPDF).
+    - Borderless tabular native PDFs & `ocr_text` mode use our PDFium proportional table engine
+      with Vietnamese `<w:rFonts>` and OCR artifact filtering.
+    """
     if not pdf_path.is_file() or pdf_path.suffix.casefold() != ".pdf":
         raise ConversionError("Chế độ PDF sang Word chỉ nhận tệp .pdf.", IssueCode.UNSUPPORTED_TYPE)
 
@@ -1053,13 +1335,33 @@ def convert_pdf_to_docx(
         page_count = len(reader.pages)
         if page_count < 1:
             raise ConversionError("PDF không có trang để chuyển sang Word.", IssueCode.UNREADABLE)
-        has_text = _pdf_has_extractable_text(pdf_path, reader)
+        has_text, has_images, page_sizes = _inspect_pdf_characteristics(pdf_path, reader)
     except ConversionError:
         raise
     except (OSError, PdfReadError, ValueError) as exc:
         raise ConversionError("Không đọc được tệp PDF nguồn.", IssueCode.UNREADABLE) from exc
 
+    is_landscape = bool(page_sizes) and page_sizes[0][0] > page_sizes[0][1]
+
+    # Path 1: Image-only / Slide / Scanned PDF in Layout Fidelity mode (DEFAULT)
+    if not has_text and word_mode != "ocr_text":
+        try:
+            return _build_visual_image_docx(pdf_path, output_docx_path, page_count)
+        except Exception:
+            # Fall back to OCR editable pipeline if python-docx/PIL unavailable
+            pass
+
+    # Path 2: Native PDF with images or lattice tables -> pdf2docx high-fidelity layout
+    if has_text and word_mode == "layout":
+        pdf2docx_res = _try_convert_with_pdf2docx(
+            pdf_path, output_docx_path, page_count, has_images=has_images
+        )
+        if pdf2docx_res is not None:
+            return pdf2docx_res
+
+    # Path 3: Borderless Tabular Native PDF OR Explicit OCR Editable Text/Table Mode
     working_pdf = pdf_path
+    used_ocr = False
     temp_dir_obj: tempfile.TemporaryDirectory | None = None
     pdfium_doc = None
     try:
@@ -1068,6 +1370,7 @@ def convert_pdf_to_docx(
             ocr_out = Path(temp_dir_obj.name) / "ocr.pdf"
             ocr_res = ocr_processor.process(pdf_path, ocr_out, language=ocr_language)
             working_pdf = ocr_res.pdf_path
+            used_ocr = True
             reader = PdfReader(str(working_pdf), strict=False)
             page_count = len(reader.pages)
 
@@ -1088,6 +1391,8 @@ def convert_pdf_to_docx(
                 else:
                     spans = _extract_page_spans(reader.pages[page_idx])
                     rules = None
+                if used_ocr:
+                    spans = _filter_ocr_spans(spans)
                 blocks = _analyze_page_blocks(spans, rules=rules)
                 for block in blocks:
                     if block.is_table:
@@ -1109,13 +1414,19 @@ def convert_pdf_to_docx(
                             )
                 yield blocks
 
-        _write_ooxml_docx(output_docx_path, _iter_page_blocks(), total_pages=page_count)
+        _write_ooxml_docx(
+            output_docx_path,
+            _iter_page_blocks(),
+            total_pages=page_count,
+            landscape=is_landscape,
+        )
         return WordConversionResult(
             docx_path=output_docx_path,
             page_count=page_count,
             table_count=table_count,
             paragraph_count=paragraph_count,
             preview_blocks=preview_blocks,
+            conversion_mode="ocr_editable" if used_ocr else "table_layout",
         )
     finally:
         if pdfium_doc is not None:

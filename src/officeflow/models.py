@@ -84,6 +84,7 @@ class OutputPdf:
     source_ids: list[str] = field(default_factory=list)
     table_count: int | None = None
     preview_blocks: list[dict[str, Any]] = field(default_factory=list)
+    conversion_mode: str = ""
 
     @property
     def related_source_ids(self) -> list[str]:
@@ -96,7 +97,7 @@ class BatchJob:
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     destination: Path = Path()
     state: BatchState = BatchState.SELECTED
-    ocr_language: str = "vie"
+    ocr_language: str = "vie+eng"
     sources: list[SourceFile] = field(default_factory=list)
     outputs: list[OutputPdf] = field(default_factory=list)
     staging_dir: Path | None = None
@@ -105,6 +106,7 @@ class BatchJob:
     merge_images: bool = False
     merged_pdf_name: str = "Anh-gop.pdf"
     target_format: str = "pdf"
+    word_mode: str = "layout"
 
     @property
     def source_count(self) -> int:

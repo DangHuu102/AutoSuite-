@@ -417,6 +417,21 @@ def _get_ai_executor() -> ThreadPoolExecutor:
 async def _lifespan(_app: Starlette) -> AsyncIterator[None]:
     from .staging import cleanup_orphaned_staging_once
 
+    if os.name == "nt":
+        loop = asyncio.get_running_loop()
+        orig_handler = loop.get_exception_handler()
+
+        def _quiet_win_disconnect(lp, ctx):
+            exc = ctx.get("exception")
+            if isinstance(exc, ConnectionResetError) and getattr(exc, "winerror", None) == 10054:
+                return
+            if orig_handler is not None:
+                orig_handler(lp, ctx)
+            else:
+                lp.default_exception_handler(ctx)
+
+        loop.set_exception_handler(_quiet_win_disconnect)
+
     await run_in_threadpool(cleanup_orphaned_staging_once)
 
     async def _sweeper() -> None:
@@ -548,6 +563,7 @@ def _serialize_job(record: JobRecord) -> dict[str, Any]:
                     "page_count": out.page_count or 1,
                     "searchable_text": out.searchable_text,
                     "table_count": out.table_count or 0,
+                    "conversion_mode": getattr(out, "conversion_mode", "") or "",
                     "has_preview_blocks": bool(out.preview_blocks),
                     "issues": [
                         {
@@ -764,7 +780,8 @@ async def api_create_job(request: Request) -> Response:
                 return JSONResponse({"error": "Hãy chọn ít nhất một tệp."}, status_code=400)
 
             target_format = str(form.get("target_format") or "pdf").strip().lower()
-            ocr_language = str(form.get("ocr_language") or "vie").strip()
+            ocr_language = str(form.get("ocr_language") or "vie+eng").strip()
+            word_mode = str(form.get("word_mode") or "layout").strip().lower()
             merge_raw = str(form.get("merge_images") or "false").strip().lower()
             merge_images = merge_raw in {"1", "true", "yes", "on"}
             merged_pdf_name = str(form.get("merged_pdf_name") or "Anh-gop.pdf").strip() or "Anh-gop.pdf"
@@ -777,6 +794,7 @@ async def api_create_job(request: Request) -> Response:
                     merge_images=merge_images,
                     merged_pdf_name=merged_pdf_name,
                     target_format=target_format,
+                    word_mode=word_mode,
                 )
 
             try:
@@ -1123,9 +1141,56 @@ async def api_preview_blocks(request: Request) -> Response:
             "final_name": record.edited_names.get(output_id, output.final_name),
             "page_count": output.page_count or 1,
             "table_count": output.table_count or 0,
+            "conversion_mode": getattr(output, "conversion_mode", "") or "",
             "blocks": output.preview_blocks or [],
         },
         headers={"Cache-Control": "no-store"},
+    )
+
+
+_SAFE_MEDIA_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,64}$")
+
+
+async def api_docx_media(request: Request) -> Response:
+    """Serve embedded image previews directly from a staged .docx archive."""
+    job_id = request.path_params.get("job_id", "")
+    output_id = request.path_params.get("output_id", "")
+    media_name = request.path_params.get("media_name", "")
+    record = _store.get(job_id)
+    if (
+        record is None
+        or not _HEX_ID_RE.match(output_id)
+        or not _SAFE_MEDIA_RE.match(media_name)
+        or ".." in media_name
+    ):
+        return Response(status_code=404)
+
+    output = next((o for o in record.job.outputs if o.output_id == output_id), None)
+    if output is None:
+        return Response(status_code=404)
+    staged_file = _safe_staged_output_path(record.job, output)
+    if staged_file is None:
+        return Response(status_code=404)
+
+    def _read_media() -> bytes | None:
+        try:
+            with zipfile.ZipFile(staged_file, "r") as zf:
+                return zf.read(f"word/media/{media_name}")
+        except (OSError, KeyError, zipfile.BadZipFile):
+            return None
+
+    data = await run_in_threadpool(_read_media)
+    if data is None:
+        return Response(status_code=404)
+    low = media_name.lower()
+    mime = "image/png" if low.endswith(".png") else "image/jpeg"
+    return Response(
+        content=data,
+        media_type=mime,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -1526,6 +1591,11 @@ routes = [
     Route(
         "/api/jobs/{job_id}/outputs/{output_id}/preview-blocks",
         endpoint=api_preview_blocks,
+        methods=["GET"],
+    ),
+    Route(
+        "/api/jobs/{job_id}/outputs/{output_id}/media/{media_name}",
+        endpoint=api_docx_media,
         methods=["GET"],
     ),
     Route("/api/jobs/{job_id}/report.{fmt}", endpoint=api_job_report, methods=["GET"]),

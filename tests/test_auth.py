@@ -330,6 +330,33 @@ class TestAuthAndRBAC(unittest.TestCase):
         self.assertTrue(del_h.json()["deleted"])
         self.assertEqual(len(_req("GET", "/api/account/history", cookie_token=token).json()["items"]), 0)
 
+    def test_ensure_default_admin_seeds_once_and_allows_login(self) -> None:
+        svc = webapp._get_auth_service()
+        seeded = svc.ensure_default_admin()
+        self.assertIsNotNone(seeded)
+        assert seeded is not None
+        self.assertEqual(seeded.username, "admin")
+        self.assertEqual(seeded.role, "Admin")
+
+        # Idempotent: calling again returns None and does not duplicate
+        self.assertIsNone(svc.ensure_default_admin())
+        self.assertEqual(svc.repo.count_admins(), 1)
+
+        # Login with seeded Admin credentials works via HTTP endpoint
+        res = _req(
+            "POST",
+            "/api/auth/login",
+            json_body={"identifier": "admin", "password": "Admin@123", "remember_me": True},
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["user"]["role"], "Admin")
+        admin_tok = res.cookie_value(auth.COOKIE_NAME)
+        self.assertIsNotNone(admin_tok)
+
+        users_res = _req("GET", "/api/admin/users", cookie_token=admin_tok)
+        self.assertEqual(users_res.status_code, 200)
+        self.assertEqual(len(users_res.json()["users"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

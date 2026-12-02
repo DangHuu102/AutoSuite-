@@ -633,6 +633,37 @@ class AuthService:
         with self._rate_lock:
             self._failed_attempts.pop(key, None)
 
+    def ensure_default_admin(
+        self,
+        username: str | None = None,
+        email: str | None = None,
+        password: str | None = None,
+    ) -> UserViewModel | None:
+        """Seed a default Admin account if the database currently has no Admin."""
+        if os.environ.get("OFFICEFLOW_SEED_ADMIN", "1").strip().lower() in {"0", "false", "no"}:
+            return None
+        if self.repo.count_admins() > 0:
+            return None
+
+        admin_user = (username or os.environ.get("OFFICEFLOW_ADMIN_USERNAME") or "admin").strip()
+        admin_email = (
+            email or os.environ.get("OFFICEFLOW_ADMIN_EMAIL") or "admin@autosuite.local"
+        ).strip().lower()
+        admin_pw = password or os.environ.get("OFFICEFLOW_ADMIN_PASSWORD") or "Admin@123"
+
+        existing = self.repo.get_user_by_identifier(admin_email) or self.repo.get_user_by_identifier(
+            admin_user
+        )
+        if existing is not None:
+            promoted = self.repo.update_user_role(existing.id, "Admin")
+            return UserViewModel.from_entity(promoted) if promoted else None
+
+        try:
+            created = self.repo.create_user(admin_user, admin_email, hash_password(admin_pw), "Admin")
+            return UserViewModel.from_entity(created)
+        except sqlite3.IntegrityError:
+            return None
+
     def register(self, dto: RegisterInputModel) -> tuple[UserViewModel, str, int]:
         # First registered account automatically becomes Admin for out-of-the-box RBAC testing
         assigned_role = "Admin" if self.repo.count_users() == 0 else "User"

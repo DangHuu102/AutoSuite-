@@ -433,6 +433,7 @@ async def _lifespan(_app: Starlette) -> AsyncIterator[None]:
         loop.set_exception_handler(_quiet_win_disconnect)
 
     await run_in_threadpool(cleanup_orphaned_staging_once)
+    await run_in_threadpool(lambda: _get_auth_service().ensure_default_admin())
 
     async def _sweeper() -> None:
         while True:

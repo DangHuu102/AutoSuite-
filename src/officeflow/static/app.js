@@ -36,6 +36,7 @@
     convertStartedAt: 0,
     currentJob: null,
     previewLoadedFor: "",
+    aiModelsLoaded: false,
     patchDebounce: null,
     user: null,
     authChecked: false,
@@ -172,7 +173,22 @@
     selectPreviewOutput: $("select-preview-output"),
     linkPreviewNewtab: $("link-preview-newtab"),
     previewContainer: $("preview-container"),
+    drawerAi: $("drawer-ai"),
+    aiProvider: $("ai-provider"),
+    aiOllamaWrap: $("ai-ollama-model-wrap"),
+    aiOllamaModel: $("ai-ollama-model"),
+    btnRefreshOllama: $("btn-refresh-ollama"),
+    aiOpenaiWrap: $("ai-openai-model-wrap"),
+    aiOpenaiModel: $("ai-openai-model"),
+    aiConsentWrap: $("ai-cloud-consent-wrap"),
+    aiConsent: $("ai-cloud-consent"),
+    aiPrompt: $("ai-filter-prompt"),
+    btnRunAi: $("btn-run-ai"),
+    btnApplyAiNames: $("btn-apply-ai-names"),
+    aiResultsList: $("ai-results-list"),
     footerBar: $("download-footer-bar"),
+    downloadReportLinks: $("download-report-links"),
+    chkAdminAdvancedTools: $("chk-admin-advanced-tools"),
     btnConvertAnother: $("btn-convert-another"),
     linkReportCsv: $("link-report-csv"),
     linkReportJson: $("link-report-json"),
@@ -1260,14 +1276,29 @@
     els.drawerPreview.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
+  function isAdvancedToolsEnabled() {
+    try {
+      return (
+        Boolean(state.user && state.user.role === "Admin") &&
+        localStorage.getItem("autosuite_show_advanced_tools") === "1"
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
   function renderDownloadScreen(job, options = {}) {
     const preserveDrawers = Boolean(options.preserveDrawers);
     const wasPreviewOpen = preserveDrawers && els.drawerPreview.open;
+    const wasAiOpen = preserveDrawers && els.drawerAi && els.drawerAi.open;
 
     state.currentJob = job;
     if (!wasPreviewOpen) {
       state.previewLoadedFor = "";
       els.drawerPreview.open = false;
+    }
+    if (els.drawerAi && !wasAiOpen) {
+      els.drawerAi.open = false;
     }
     els.singleSaveFeedback.hidden = true;
     els.batchSaveFeedback.hidden = true;
@@ -1332,9 +1363,12 @@
       return;
     }
 
+    const showAdvanced = isAdvancedToolsEnabled();
     els.emptyCard.hidden = true;
     els.optionalDrawers.hidden = false;
     els.footerBar.hidden = false;
+    if (els.drawerAi) els.drawerAi.hidden = !showAdvanced || isDocx;
+    if (els.downloadReportLinks) els.downloadReportLinks.hidden = !showAdvanced;
     els.guestHistoryNudge.hidden = Boolean(state.user);
 
     els.linkReportCsv.href = `/api/jobs/${job.job_id}/report.csv`;
@@ -1567,6 +1601,7 @@
       els.selectPreviewOutput.value = prevSelected;
     }
     els.previewSelectorRow.hidden = outputs.length <= 1;
+    renderAiSuggestions(job);
 
     if (wasPreviewOpen) {
       loadPreviewForSelected();
@@ -1656,6 +1691,62 @@
       }
     } catch (_) {
       els.previewContainer.textContent = "Không tải được bản xem trước.";
+    }
+  }
+
+  async function refreshAiModels() {
+    if (!els.aiOllamaModel) return;
+    els.aiOllamaModel.innerHTML = "<option value=''>Đang kiểm tra Ollama…</option>";
+    try {
+      const res = await fetch("/api/ai/models", { cache: "no-store" });
+      const data = await res.json();
+      state.aiModelsLoaded = true;
+      if (data.default_openai_model && els.aiOpenaiModel) {
+        els.aiOpenaiModel.value = data.default_openai_model;
+      }
+      els.aiOllamaModel.innerHTML = "";
+      if (data.models && data.models.length > 0) {
+        for (const m of data.models) {
+          const opt = document.createElement("option");
+          opt.value = m;
+          opt.textContent = m;
+          els.aiOllamaModel.appendChild(opt);
+        }
+      } else {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = data.ollama_running
+          ? "Chưa cài model trong Ollama"
+          : "Ollama chưa bật (127.0.0.1:11434)";
+        els.aiOllamaModel.appendChild(opt);
+      }
+    } catch (_) {
+      els.aiOllamaModel.innerHTML = "<option value=''>Không kết nối được Ollama</option>";
+    }
+  }
+
+  function renderAiSuggestions(job) {
+    if (!els.aiResultsList || !els.btnApplyAiNames) return;
+    els.aiResultsList.innerHTML = "";
+    const withSug = (job.outputs || []).filter((o) => o.ai_suggestion || o.ai_error);
+    els.btnApplyAiNames.hidden = !withSug.some((o) => o.ai_suggestion);
+    for (const o of withSug) {
+      const div = document.createElement("div");
+      div.className = "ai-res-item";
+      if (o.ai_suggestion) {
+        const s = o.ai_suggestion;
+        const badge =
+          s.decision === "keep" ? "✓ Giữ" : s.decision === "skip" ? "⊘ Bỏ qua" : "👁 Xem lại";
+        const strong = document.createElement("strong");
+        strong.textContent = `${badge} · ${s.suggested_basename}.pdf`;
+        const sub = document.createElement("div");
+        sub.className = "muted-meta";
+        sub.textContent = `${s.category} — ${s.reason}`;
+        div.append(strong, sub);
+      } else if (o.ai_error) {
+        div.textContent = `⚠ ${o.final_name}: ${o.ai_error}`;
+      }
+      els.aiResultsList.appendChild(div);
     }
   }
 
@@ -1814,7 +1905,7 @@
     }
   });
 
-  // Lazy Preview Drawer
+  // Lazy Preview Drawer (+ Hidden Advanced AI Drawer)
   els.drawerPreview.addEventListener("toggle", () => {
     if (els.drawerPreview.open) loadPreviewForSelected();
   });
@@ -1823,6 +1914,104 @@
     state.previewLoadedFor = "";
     if (els.drawerPreview.open) loadPreviewForSelected();
   });
+
+  if (els.chkAdminAdvancedTools) {
+    try {
+      els.chkAdminAdvancedTools.checked =
+        localStorage.getItem("autosuite_show_advanced_tools") === "1";
+      els.chkAdminAdvancedTools.addEventListener("change", () => {
+        localStorage.setItem(
+          "autosuite_show_advanced_tools",
+          els.chkAdminAdvancedTools.checked ? "1" : "0"
+        );
+        showToast(
+          els.chkAdminAdvancedTools.checked
+            ? "Đã bật hiển thị công cụ nâng cao (AI & Báo cáo) cho tài khoản Admin."
+            : "Đã ẩn công cụ nâng cao khỏi màn hình tải xuống."
+        );
+      });
+    } catch (_) {}
+  }
+
+  if (els.drawerAi) {
+    els.drawerAi.addEventListener("toggle", () => {
+      if (els.drawerAi.open && !state.aiModelsLoaded) {
+        refreshAiModels();
+      }
+    });
+    els.aiProvider.addEventListener("change", () => {
+      const isCloud = els.aiProvider.value === "openai";
+      els.aiOllamaWrap.hidden = isCloud;
+      els.aiOpenaiWrap.hidden = !isCloud;
+      els.aiConsentWrap.hidden = !isCloud;
+    });
+    els.btnRefreshOllama.addEventListener("click", refreshAiModels);
+    els.btnRunAi.addEventListener("click", async () => {
+      const job = state.currentJob;
+      if (!job) return;
+      const provider = els.aiProvider.value;
+      const model =
+        provider === "ollama" ? els.aiOllamaModel.value : els.aiOpenaiModel.value.trim();
+      const filterRequest = els.aiPrompt.value.trim();
+      if (!model) {
+        showToast("Hãy chọn hoặc nhập tên model AI trước khi chạy.", true);
+        return;
+      }
+      els.btnRunAi.disabled = true;
+      els.btnRunAi.textContent = "Đang phân loại bằng AI…";
+      try {
+        const res = await fetch(`/api/jobs/${job.job_id}/ai-classify`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            provider,
+            model,
+            filter_request: filterRequest,
+            cloud_consent: els.aiConsent.checked,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast(data.error || "Phân loại AI thất bại.", true);
+        } else {
+          renderDownloadScreen(data, { preserveDrawers: true });
+          els.drawerAi.open = true;
+        }
+      } catch (_) {
+        showToast("Lỗi kết nối khi gọi AI.", true);
+      } finally {
+        els.btnRunAi.disabled = false;
+        els.btnRunAi.textContent = "✨ Chạy AI gợi ý tên tệp";
+      }
+    });
+    els.btnApplyAiNames.addEventListener("click", async () => {
+      const job = state.currentJob;
+      if (!job) return;
+      const names = {};
+      const selected = [];
+      for (const o of job.outputs || []) {
+        if (o.ai_suggestion) {
+          names[o.output_id] = `${o.ai_suggestion.suggested_basename}.pdf`;
+          if (o.ai_suggestion.decision !== "skip") selected.push(o.output_id);
+        } else {
+          names[o.output_id] = o.final_name;
+          selected.push(o.output_id);
+        }
+      }
+      try {
+        const res = await fetch(`/api/jobs/${job.job_id}/outputs`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ names, selected_ids: selected }),
+        });
+        if (res.ok) {
+          const updated = await res.json();
+          renderDownloadScreen(updated, { preserveDrawers: true });
+          showToast("Đã áp dụng tên gợi ý từ AI.");
+        }
+      } catch (_) {}
+    });
+  }
 
   // -------------------------------------------------------------------------
   // Authentication, Account History & Admin RBAC Logic

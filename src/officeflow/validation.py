@@ -18,10 +18,26 @@ _OOXML_EXTENSIONS = {".docx", ".xlsx", ".pptx"}
 _ODF_EXTENSIONS = {".odt", ".ods", ".odp"}
 _LEGACY_OFFICE_EXTENSIONS = {".doc", ".xls", ".ppt", ".rtf"}
 OFFICE_EXTENSIONS = _OOXML_EXTENSIONS | _ODF_EXTENSIONS | _LEGACY_OFFICE_EXTENSIONS
-IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".jfif", ".webp", ".tif", ".tiff", ".bmp"}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".jfif", ".webp", ".heic", ".heif", ".tif", ".tiff", ".bmp"}
 OCR_EXTENSIONS = IMAGE_EXTENSIONS | {".pdf"}
 SUPPORTED_EXTENSIONS = OFFICE_EXTENSIONS | OCR_EXTENSIONS
-REJECTED_EXTENSIONS = {".docm", ".xlsm", ".pptm", ".gif", ".heic"}
+REJECTED_EXTENSIONS = {".docm", ".xlsm", ".pptm", ".gif"}
+_HEIF_REGISTERED = False
+
+
+def ensure_heif_support() -> bool:
+    """Register pillow-heif opener lazily so iPhone .heic/.heif images open seamlessly."""
+    global _HEIF_REGISTERED
+    if _HEIF_REGISTERED:
+        return True
+    try:
+        import pillow_heif
+
+        pillow_heif.register_heif_opener()
+        _HEIF_REGISTERED = True
+        return True
+    except Exception:
+        return False
 MAX_FILES_PER_BATCH = 20
 MAX_SINGLE_FILE_BYTES = 100 * 1024 * 1024
 MAX_BATCH_BYTES = 500 * 1024 * 1024
@@ -89,18 +105,12 @@ def validate_source(source: SourceFile) -> list[ConversionIssue]:
                 return [_issue(IssueCode.UNREADABLE, source.source_id)]
             return []
         if extension in IMAGE_EXTENSIONS:
+            if extension in {".heic", ".heif"}:
+                ensure_heif_support()
             prev_max_pixels = Image.MAX_IMAGE_PIXELS
             Image.MAX_IMAGE_PIXELS = 250_000_000
             try:
                 with Image.open(path) as image:
-                    if extension in {".tif", ".tiff"} and getattr(image, "n_frames", 1) > 1:
-                        return [
-                            _issue(
-                                IssueCode.UNSUPPORTED_TYPE,
-                                source.source_id,
-                                "Chưa nhận TIFF nhiều khung. Hãy lưu từng ảnh hoặc gộp trang thành PDF.",
-                            )
-                        ]
                     image.verify()
             finally:
                 Image.MAX_IMAGE_PIXELS = prev_max_pixels

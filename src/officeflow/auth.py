@@ -744,6 +744,31 @@ class AuthService:
             raise LookupError("Không tìm thấy người dùng.")
         return UserViewModel.from_entity(updated)
 
+    def is_using_default_admin_password(self, user_id: int) -> bool:
+        """Return True if an Admin user still has the factory default 'Admin@123' password."""
+        user = self.repo.get_user_by_id(user_id)
+        if user is None or user.role != "Admin":
+            return False
+        default_pw = os.environ.get("OFFICEFLOW_ADMIN_PASSWORD") or "Admin@123"
+        return default_pw == "Admin@123" and verify_password("Admin@123", user.password_hash)
+
+    def admin_reset_password(
+        self, actor_id: int, target_user_id: int, new_password: str | None = None
+    ) -> str:
+        """Allow Admin to reset a user's forgotten password and return the temporary password."""
+        target = self.repo.get_user_by_id(target_user_id)
+        if target is None:
+            raise LookupError("Không tìm thấy người dùng.")
+        if new_password is not None and new_password.strip():
+            pw = new_password.strip()
+            if len(pw) < 6 or len(pw) > 100:
+                raise ValidationError("Mật khẩu mới phải từ 6 đến 100 ký tự.")
+        else:
+            # Generate readable 10-char temporary password
+            pw = f"As@{secrets.token_hex(4)}"
+        self.repo.update_password_hash(target.id, hash_password(pw))
+        return pw
+
     def delete_user(self, actor_id: int, target_user_id: int) -> bool:
         if actor_id == target_user_id:
             raise ValidationError("Bạn không thể tự xóa tài khoản đang đăng nhập.")

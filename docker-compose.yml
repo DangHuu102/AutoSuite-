@@ -4,9 +4,38 @@ services:
     container_name: autosuite-web
     restart: unless-stopped
     ports:
-      - "80:8501"
+      - "8501:8501"
+    volumes:
+      - autosuite-data:/data
     environment:
-      - OFFICEFLOW_ALLOWED_HOSTS=*
+      - OFFICEFLOW_ALLOWED_HOSTS=${OFFICEFLOW_ALLOWED_HOSTS:-*}
+      - OFFICEFLOW_DB_PATH=/data/autosuite.db
+      - OFFICEFLOW_MAX_JOBS=${OFFICEFLOW_MAX_JOBS:-32}
+      - OFFICEFLOW_ADMIN_USERNAME=${OFFICEFLOW_ADMIN_USERNAME:-admin}
+      - OFFICEFLOW_ADMIN_EMAIL=${OFFICEFLOW_ADMIN_EMAIL:-admin@autosuite.local}
+      - OFFICEFLOW_ADMIN_PASSWORD=${OFFICEFLOW_ADMIN_PASSWORD:-Admin@123}
       - OFFICEFLOW_AI_TIMEOUT_SECONDS=90
-      # Nếu muốn bật OpenAI API trên server, bỏ comment dòng dưới:
+      # Nếu muốn bật OpenAI API trên server, đặt OPENAI_API_KEY trong file .env:
       # - OPENAI_API_KEY=${OPENAI_API_KEY}
+
+  # Reverse Proxy HTTPS tự động (Let's Encrypt) khi triển khai VPS có tên miền thật.
+  # Chạy bằng: docker compose --profile https up -d
+  caddy:
+    image: caddy:2-alpine
+    container_name: autosuite-https
+    profiles: ["https"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - autosuite
+
+volumes:
+  autosuite-data:
+  caddy-data:
+  caddy-config:

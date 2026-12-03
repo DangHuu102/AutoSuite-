@@ -60,6 +60,8 @@ _DEFAULT_LOCAL_HOSTS = frozenset(
 
 _MIME_PDF = "application/pdf"
 _MIME_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+_MIME_PNG = "image/png"
+_MIME_JPEG = "image/jpeg"
 
 
 def _trim_process_memory() -> None:
@@ -255,6 +257,7 @@ class JobRecord:
     finished_mono: float = 0.0
     status: str = "queued"  # queued | converting | review | failed | cancelled
     cancelled: bool = False
+    cancel_event: threading.Event = field(default_factory=threading.Event)
     progress_completed: int = 0
     progress_total: int = 0
     progress_current_file: str = ""
@@ -345,9 +348,11 @@ class BoundedJobStore:
             with record.lock:
                 if record.status in {"queued", "converting"}:
                     record.cancelled = True
+                    record.cancel_event.set()
                     record.status = "cancelled"
                     record.version += 1
                     return True
+            record.cancel_event.set()
             record_to_evict = self._jobs.pop(job_id, None)
         if record_to_evict is not None:
             self._finalize_eviction([record_to_evict])
@@ -390,7 +395,14 @@ class BoundedJobStore:
         _trim_process_memory()
 
 
-_store = BoundedJobStore(max_jobs=8, ttl_seconds=1800.0)
+def _default_max_jobs() -> int:
+    try:
+        return max(8, min(128, int(os.environ.get("OFFICEFLOW_MAX_JOBS", "32"))))
+    except ValueError:
+        return 32
+
+
+_store = BoundedJobStore(max_jobs=_default_max_jobs(), ttl_seconds=1800.0)
 _convert_executor: ThreadPoolExecutor | None = None
 _ai_executor: ThreadPoolExecutor | None = None
 
@@ -459,11 +471,36 @@ async def _lifespan(_app: Starlette) -> AsyncIterator[None]:
         await run_in_threadpool(_store.clear_all)
 
 
+def _normalize_image_name(raw_name: str, default_ext: str = ".png") -> str:
+    from .naming import _clean_stem
+
+    value = (raw_name or "").strip()
+    if "/" in value or "\\" in value:
+        raise ValueError("Nhập tên tệp, không nhập đường dẫn thư mục.")
+    ext = default_ext if default_ext in {".png", ".jpg"} else ".png"
+    low = value.casefold()
+    if low.endswith(".png"):
+        ext = ".png"
+        stem = value[:-4]
+    elif low.endswith(".jpg"):
+        ext = ".jpg"
+        stem = value[:-4]
+    elif low.endswith(".jpeg"):
+        ext = ".jpg"
+        stem = value[:-5]
+    else:
+        stem = value
+    return f"{_clean_stem(stem)}{ext}"
+
+
 def _normalize_for_job(job: Any, raw_name: str) -> str:
     from .naming import normalize_docx_name, normalize_pdf_name
 
     if job.target_format == "docx":
         return normalize_docx_name(raw_name)
+    if job.target_format == "img":
+        default_ext = ".jpg" if getattr(job, "image_format", "png") == "jpg" else ".png"
+        return _normalize_image_name(raw_name, default_ext)
     return normalize_pdf_name(raw_name)
 
 
@@ -472,6 +509,22 @@ def _resolve_unique_names(job: Any, names: list[str]) -> list[str]:
 
     if job.target_format == "docx":
         return resolve_unique_docx_names(names, None)
+    if job.target_format == "img":
+        default_ext = ".jpg" if getattr(job, "image_format", "png") == "jpg" else ".png"
+        reserved_img: set[str] = set()
+        img_results: list[str] = []
+        for raw in names:
+            normalized = _normalize_image_name(raw, default_ext)
+            ext = Path(normalized).suffix
+            stem = normalized[: -len(ext)]
+            candidate = normalized
+            serial = 1
+            while candidate.casefold() in reserved_img:
+                candidate = f"{stem} ({serial}){ext}"
+                serial += 1
+            reserved_img.add(candidate.casefold())
+            img_results.append(candidate)
+        return img_results
     reserved: set[str] = set()
     results: list[str] = []
     for raw in names:
@@ -485,6 +538,27 @@ def _resolve_unique_names(job: Any, names: list[str]) -> list[str]:
         reserved.add(candidate.casefold())
         results.append(candidate)
     return results
+
+
+def _get_authorized_job(request: Request, job_id: str) -> tuple[JobRecord | None, Response | None]:
+    """Fetch a job and enforce per-account ownership when the job belongs to a signed-in user."""
+    record = _store.get(job_id)
+    if record is None:
+        return None, JSONResponse(
+            {"error": "Lô chuyển đổi không tồn tại hoặc đã hết hạn dọn dẹp."}, status_code=404
+        )
+    if record.user_id is not None:
+        current_user = getattr(request.state, "user", None)
+        if current_user is None:
+            return None, JSONResponse(
+                {"error": "Vui lòng đăng nhập đúng tài khoản sở hữu lô tệp này."}, status_code=401
+            )
+        if current_user.id != record.user_id and current_user.role != "Admin":
+            return None, JSONResponse(
+                {"error": "Bạn không có quyền truy cập lô chuyển đổi của tài khoản khác."},
+                status_code=403,
+            )
+    return record, None
 
 
 def _safe_staged_output_path(job: Any, output: Any) -> Path | None:
@@ -565,6 +639,7 @@ def _serialize_job(record: JobRecord) -> dict[str, Any]:
                     "searchable_text": out.searchable_text,
                     "table_count": out.table_count or 0,
                     "conversion_mode": getattr(out, "conversion_mode", "") or "",
+                    "detail_label": getattr(out, "detail_label", "") or "",
                     "has_preview_blocks": bool(out.preview_blocks),
                     "issues": [
                         {
@@ -601,6 +676,7 @@ def _serialize_job(record: JobRecord) -> dict[str, Any]:
             "job_id": job.batch_id,
             "status": record.status,
             "target_format": job.target_format,
+            "pdf_operation": getattr(job, "pdf_operation", "auto"),
             "ocr_language": job.ocr_language,
             "merge_images": job.merge_images,
             "merged_pdf_name": job.merged_pdf_name,
@@ -645,10 +721,15 @@ def _run_conversion_worker(record: JobRecord) -> None:
             record.progress_current_file = valid_sources[0].original_name
             record.version += 1
 
+        pdf_op = getattr(job, "pdf_operation", "auto")
         is_docx = job.target_format == "docx"
-        need_office = not is_docx and any(s.extension in OFFICE_EXTENSIONS for s in valid_sources)
-        need_ocr = is_docx or any(
-            s.extension == ".pdf" or s.extension in IMAGE_EXTENSIONS for s in valid_sources
+        is_pdf_tool = pdf_op in {"merge_pdf", "compress_pdf", "split_pdf", "pdf_to_img"}
+        need_office = (not is_docx and not is_pdf_tool) and any(
+            s.extension in OFFICE_EXTENSIONS for s in valid_sources
+        )
+        need_ocr = (not is_pdf_tool) and (
+            is_docx
+            or any(s.extension == ".pdf" or s.extension in IMAGE_EXTENSIONS for s in valid_sources)
         )
         lo_exe = find_libreoffice() if need_office else None
         ocr_exe = find_ocrmypdf() if need_ocr else None
@@ -664,7 +745,7 @@ def _run_conversion_worker(record: JobRecord) -> None:
                 record.last_accessed = now
                 record.version += 1
 
-        convert_batch(job, converter, ocr_proc, _on_progress)
+        convert_batch(job, converter, ocr_proc, _on_progress, cancel_event=record.cancel_event)
 
         with record.lock:
             if not record.cancelled:
@@ -728,8 +809,9 @@ async def health_check(_request: Request) -> Response:
 
 
 async def api_capabilities(_request: Request) -> Response:
-    from .ocr import SUPPORTED_OCR_LANGUAGES
-    from .validation import IMAGE_EXTENSIONS, OFFICE_EXTENSIONS, REJECTED_EXTENSIONS
+    from .converter import find_libreoffice
+    from .ocr import SUPPORTED_OCR_LANGUAGES, find_ocrmypdf, find_tesseract
+    from .validation import IMAGE_EXTENSIONS, OFFICE_EXTENSIONS, REJECTED_EXTENSIONS, ensure_heif_support
 
     return JSONResponse(
         {
@@ -740,6 +822,9 @@ async def api_capabilities(_request: Request) -> Response:
             "image_extensions": sorted(IMAGE_EXTENSIONS),
             "rejected_extensions": sorted(REJECTED_EXTENSIONS),
             "ocr_languages": list(SUPPORTED_OCR_LANGUAGES),
+            "libreoffice_ready": bool(find_libreoffice()),
+            "ocr_ready": bool(find_ocrmypdf() and find_tesseract()),
+            "heic_ready": bool(ensure_heif_support()),
             "openai_key_configured": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
         },
         headers={"Cache-Control": "no-store"},
@@ -786,6 +871,16 @@ async def api_create_job(request: Request) -> Response:
             merge_raw = str(form.get("merge_images") or "false").strip().lower()
             merge_images = merge_raw in {"1", "true", "yes", "on"}
             merged_pdf_name = str(form.get("merged_pdf_name") or "Anh-gop.pdf").strip() or "Anh-gop.pdf"
+            pdf_operation = str(form.get("pdf_operation") or "auto").strip().lower()
+            compress_level = str(form.get("compress_level") or "balanced").strip().lower()
+            page_ranges = str(form.get("page_ranges") or "").strip()
+            try:
+                rotation = int(str(form.get("rotation") or "0").strip() or "0")
+            except ValueError:
+                rotation = 0
+            split_each_raw = str(form.get("split_each_page") or "false").strip().lower()
+            split_each_page = split_each_raw in {"1", "true", "yes", "on"}
+            image_format = str(form.get("image_format") or "png").strip().lower()
 
             def _stage_sync():
                 return create_batch_job(
@@ -796,6 +891,12 @@ async def api_create_job(request: Request) -> Response:
                     merged_pdf_name=merged_pdf_name,
                     target_format=target_format,
                     word_mode=word_mode,
+                    pdf_operation=pdf_operation,
+                    compress_level=compress_level,
+                    page_ranges=page_ranges,
+                    rotation=rotation,
+                    split_each_page=split_each_page,
+                    image_format=image_format,
                 )
 
             try:
@@ -846,19 +947,17 @@ async def api_create_job(request: Request) -> Response:
 
 async def api_get_job(request: Request) -> Response:
     job_id = request.path_params.get("job_id", "")
-    record = _store.get(job_id)
-    if record is None:
-        return JSONResponse(
-            {"error": "Lô chuyển đổi không tồn tại hoặc đã hết hạn dọn dẹp."}, status_code=404
-        )
+    record, err = _get_authorized_job(request, job_id)
+    if err is not None or record is None:
+        return err or JSONResponse({"error": "Không tìm thấy lô chuyển đổi."}, status_code=404)
     return JSONResponse(_serialize_job(record), headers={"Cache-Control": "no-store"})
 
 
 async def api_job_events(request: Request) -> Response:
     job_id = request.path_params.get("job_id", "")
-    record = _store.get(job_id)
-    if record is None:
-        return JSONResponse({"error": "Không tìm thấy lô chuyển đổi."}, status_code=404)
+    record, err = _get_authorized_job(request, job_id)
+    if err is not None or record is None:
+        return err or JSONResponse({"error": "Không tìm thấy lô chuyển đổi."}, status_code=404)
 
     async def _event_stream() -> AsyncIterator[bytes]:
         last_ver = -1
@@ -903,9 +1002,9 @@ async def api_job_events(request: Request) -> Response:
 
 async def api_update_outputs(request: Request) -> Response:
     job_id = request.path_params.get("job_id", "")
-    record = _store.get(job_id)
-    if record is None:
-        return JSONResponse({"error": "Không tìm thấy lô chuyển đổi."}, status_code=404)
+    record, err = _get_authorized_job(request, job_id)
+    if err is not None or record is None:
+        return err or JSONResponse({"error": "Không tìm thấy lô chuyển đổi."}, status_code=404)
 
     try:
         body = await request.json()
@@ -939,11 +1038,22 @@ async def api_update_outputs(request: Request) -> Response:
     return JSONResponse(_serialize_job(record), headers={"Cache-Control": "no-store"})
 
 
+def _media_type_for_output(job: Any, staged_file: Path) -> str:
+    ext = staged_file.suffix.casefold()
+    if job.target_format == "docx" or ext == ".docx":
+        return _MIME_DOCX
+    if ext == ".png":
+        return _MIME_PNG
+    if ext in {".jpg", ".jpeg"}:
+        return _MIME_JPEG
+    return _MIME_PDF
+
+
 async def api_download_single(request: Request) -> Response:
     job_id = request.path_params.get("job_id", "")
-    record = _store.get(job_id)
-    if record is None:
-        return JSONResponse({"error": "Tệp tải xuống đã hết hạn hoặc không tồn tại."}, status_code=404)
+    record, err = _get_authorized_job(request, job_id)
+    if err is not None or record is None:
+        return err or JSONResponse({"error": "Tệp tải xuống đã hết hạn hoặc không tồn tại."}, status_code=404)
 
     output_id = (
         request.path_params.get("output_id")
@@ -977,8 +1087,7 @@ async def api_download_single(request: Request) -> Response:
     with record.lock:
         record.last_accessed = time.monotonic()
 
-    is_docx = record.job.target_format == "docx" or staged_file.suffix.casefold() == ".docx"
-    mime = _MIME_DOCX if is_docx else _MIME_PDF
+    mime = _media_type_for_output(record.job, staged_file)
     stat_res = staged_file.stat()
 
     return FileResponse(
@@ -1016,9 +1125,9 @@ def _build_temp_zip(job: Any, items: list[tuple[Path, str]]) -> Path:
 
 async def api_download_zip(request: Request) -> Response:
     job_id = request.path_params.get("job_id", "")
-    record = _store.get(job_id)
-    if record is None:
-        return JSONResponse({"error": "Lô tải xuống không tồn tại hoặc đã hết hạn."}, status_code=404)
+    record, err = _get_authorized_job(request, job_id)
+    if err is not None or record is None:
+        return err or JSONResponse({"error": "Lô tải xuống không tồn tại hoặc đã hết hạn."}, status_code=404)
 
     has_ids_param = "ids" in request.query_params
     ids_param = request.query_params.get("ids", "").strip()
@@ -1068,7 +1177,12 @@ async def api_download_zip(request: Request) -> Response:
         stat_res = zip_path.stat()
     except OSError:
         return JSONResponse({"error": "Tệp tạm không còn khả dụng."}, status_code=404)
-    zip_label = "AutoSuite-Word.zip" if record.job.target_format == "docx" else "AutoSuite-PDF.zip"
+    if record.job.target_format == "docx":
+        zip_label = "AutoSuite-Word.zip"
+    elif record.job.target_format == "img":
+        zip_label = "AutoSuite-Images.zip"
+    else:
+        zip_label = "AutoSuite-PDF.zip"
 
     return FileResponse(
         path=zip_path,
@@ -1089,9 +1203,9 @@ async def api_download_zip(request: Request) -> Response:
 async def api_view_output_inline(request: Request) -> Response:
     job_id = request.path_params.get("job_id", "")
     output_id = request.path_params.get("output_id", "")
-    record = _store.get(job_id)
-    if record is None or not _HEX_ID_RE.match(output_id):
-        return JSONResponse({"error": "Không tìm thấy tệp xem trước."}, status_code=404)
+    record, err = _get_authorized_job(request, job_id)
+    if err is not None or record is None or not _HEX_ID_RE.match(output_id):
+        return err or JSONResponse({"error": "Không tìm thấy tệp xem trước."}, status_code=404)
 
     output = next((o for o in record.job.outputs if o.output_id == output_id), None)
     if output is None:
@@ -1115,11 +1229,12 @@ async def api_view_output_inline(request: Request) -> Response:
             headers={"Cache-Control": "no-store"},
         )
 
+    mime = _media_type_for_output(record.job, staged_file)
     stat_res = staged_file.stat()
     return FileResponse(
         path=staged_file,
         status_code=200,
-        media_type=_MIME_PDF,
+        media_type=mime,
         stat_result=stat_res,
         filename=None,
         headers={
@@ -1135,9 +1250,9 @@ async def api_view_output_inline(request: Request) -> Response:
 async def api_preview_blocks(request: Request) -> Response:
     job_id = request.path_params.get("job_id", "")
     output_id = request.path_params.get("output_id", "")
-    record = _store.get(job_id)
-    if record is None or not _HEX_ID_RE.match(output_id):
-        return JSONResponse({"error": "Không tìm thấy nội dung xem trước."}, status_code=404)
+    record, err = _get_authorized_job(request, job_id)
+    if err is not None or record is None or not _HEX_ID_RE.match(output_id):
+        return err or JSONResponse({"error": "Không tìm thấy nội dung xem trước."}, status_code=404)
 
     output = next((o for o in record.job.outputs if o.output_id == output_id), None)
     if output is None:
@@ -1164,7 +1279,9 @@ async def api_docx_media(request: Request) -> Response:
     job_id = request.path_params.get("job_id", "")
     output_id = request.path_params.get("output_id", "")
     media_name = request.path_params.get("media_name", "")
-    record = _store.get(job_id)
+    record, err = _get_authorized_job(request, job_id)
+    if err is not None:
+        return err
     if (
         record is None
         or not _HEX_ID_RE.match(output_id)
@@ -1205,9 +1322,9 @@ async def api_docx_media(request: Request) -> Response:
 async def api_job_report(request: Request) -> Response:
     job_id = request.path_params.get("job_id", "")
     fmt = request.path_params.get("fmt", "json").lower()
-    record = _store.get(job_id)
-    if record is None:
-        return JSONResponse({"error": "Không tìm thấy lô báo cáo."}, status_code=404)
+    record, err = _get_authorized_job(request, job_id)
+    if err is not None or record is None:
+        return err or JSONResponse({"error": "Không tìm thấy lô báo cáo."}, status_code=404)
 
     from .reporting import build_batch_report, format_report_csv, format_report_json
 
@@ -1270,9 +1387,9 @@ async def api_ai_models(_request: Request) -> Response:
 
 async def api_ai_classify(request: Request) -> Response:
     job_id = request.path_params.get("job_id", "")
-    record = _store.get(job_id)
-    if record is None:
-        return JSONResponse({"error": "Không tìm thấy lô chuyển đổi."}, status_code=404)
+    record, err = _get_authorized_job(request, job_id)
+    if err is not None or record is None:
+        return err or JSONResponse({"error": "Không tìm thấy lô chuyển đổi."}, status_code=404)
     if record.job.target_format == "docx":
         return JSONResponse(
             {"error": "Tính năng phân loại PDF chỉ áp dụng cho đầu ra PDF."}, status_code=400
@@ -1343,6 +1460,11 @@ async def api_ai_classify(request: Request) -> Response:
 
 async def api_delete_job(request: Request) -> Response:
     job_id = request.path_params.get("job_id", "")
+    record, err = _get_authorized_job(request, job_id)
+    if err is not None:
+        if err.status_code == 404:
+            return JSONResponse({"ok": True, "removed": False}, headers={"Cache-Control": "no-store"})
+        return err
     removed = await run_in_threadpool(_store.cancel_or_pop, job_id)
     return JSONResponse({"ok": True, "removed": bool(removed)}, headers={"Cache-Control": "no-store"})
 
@@ -1499,15 +1621,55 @@ async def api_account_delete_history(request: Request) -> Response:
 
 
 async def api_admin_list_users(request: Request) -> Response:
-    _admin, err = _require_role(request, "Admin")
-    if err is not None:
-        return err
+    admin, err = _require_role(request, "Admin")
+    if err is not None or admin is None:
+        return err or JSONResponse({"error": "Không có quyền truy cập."}, status_code=403)
     from .auth import UserViewModel
 
     auth_svc = _get_auth_service()
     users = await run_in_threadpool(auth_svc.repo.list_users)
+    default_pw = await run_in_threadpool(auth_svc.is_using_default_admin_password, admin.id)
     return JSONResponse(
-        {"users": [UserViewModel.from_entity(u).to_dict() for u in users]},
+        {
+            "users": [UserViewModel.from_entity(u).to_dict() for u in users],
+            "using_default_password": bool(default_pw),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def api_admin_reset_password(request: Request) -> Response:
+    admin, err = _require_role(request, "Admin")
+    if err is not None or admin is None:
+        return err or JSONResponse({"error": "Không có quyền truy cập."}, status_code=403)
+    try:
+        target_id = int(request.path_params.get("user_id", "0"))
+    except ValueError:
+        return JSONResponse({"error": "Mã người dùng không hợp lệ."}, status_code=400)
+    custom_pw: str | None = None
+    try:
+        raw = await request.body()
+        if raw:
+            parsed = json.loads(raw.decode("utf-8"))
+            if isinstance(parsed, dict) and parsed.get("new_password"):
+                custom_pw = str(parsed["new_password"])
+    except Exception:
+        pass
+
+    from .auth import ValidationError
+
+    auth_svc = _get_auth_service()
+    try:
+        temp_pw = await run_in_threadpool(
+            auth_svc.admin_reset_password, admin.id, target_id, custom_pw
+        )
+    except ValidationError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except LookupError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+
+    return JSONResponse(
+        {"ok": True, "temporary_password": temp_pw},
         headers={"Cache-Control": "no-store"},
     )
 
@@ -1572,6 +1734,11 @@ routes = [
     Route("/api/account/history/{history_id}", endpoint=api_account_delete_history, methods=["DELETE"]),
     Route("/api/admin/users", endpoint=api_admin_list_users, methods=["GET"]),
     Route("/api/admin/users/{user_id}/role", endpoint=api_admin_update_role, methods=["PATCH"]),
+    Route(
+        "/api/admin/users/{user_id}/reset-password",
+        endpoint=api_admin_reset_password,
+        methods=["POST"],
+    ),
     Route("/api/admin/users/{user_id}", endpoint=api_admin_delete_user, methods=["DELETE"]),
     Route("/api/jobs", endpoint=api_create_job, methods=["POST"]),
     Route("/api/jobs/{job_id}", endpoint=api_get_job, methods=["GET"]),

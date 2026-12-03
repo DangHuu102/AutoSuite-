@@ -37,7 +37,7 @@ OUTPUT_STATUS_LABELS = {
 ISSUE_MESSAGES = {
     IssueCode.UNSUPPORTED_TYPE: (
         "Định dạng này chưa được hỗ trợ. Chọn Word/Excel/PowerPoint (.doc/.docx/.xls/.xlsx/.ppt/.pptx/.odt/.rtf), "
-        "PDF hoặc ảnh (.png/.jpg/.jpeg/.jfif/.webp/.tif/.bmp)."
+        "PDF hoặc ảnh (.png/.jpg/.jpeg/.jfif/.webp/.heic/.tif/.bmp)."
     ),
     IssueCode.UNREADABLE: "Không đọc được tệp. Tệp có thể bị hỏng hoặc không đúng định dạng.",
     IssueCode.PASSWORD_PROTECTED: "Tệp có thể được mã hóa bằng mật khẩu; hãy mở và lưu bản không khóa.",

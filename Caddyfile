@@ -1,0 +1,8 @@
+# Thay {$AUTOSUITE_DOMAIN} bằng tên miền thật trỏ về VPS (vd: pdf.tenmien.vn)
+# Caddy tự cấp và gia hạn chứng chỉ HTTPS Let's Encrypt miễn phí 24/24.
+{$AUTOSUITE_DOMAIN::80} {
+    encode zstd gzip
+    reverse_proxy autosuite:8501 {
+        flush_interval -1
+    }
+}

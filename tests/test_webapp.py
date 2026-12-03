@@ -201,7 +201,8 @@ class TestAutoSuiteWebApp(unittest.TestCase):
         r_index = _asgi_request("GET", "/")
         self.assertEqual(r_index.status_code, 200)
         self.assertIn("AutoSuite", r_index.text)
-        self.assertIn("Tự động nhận diện", r_index.text)
+        self.assertIn("Nén PDF", r_index.text)
+        self.assertIn("Ghép PDF / Ảnh", r_index.text)
         self.assertNotIn("stAppDeployButton", r_index.text)
         self.assertNotIn("Số tệp tối đa", r_index.text)
 

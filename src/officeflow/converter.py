@@ -7,6 +7,8 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -87,6 +89,26 @@ def _locate_converted_pdf(output_dir: Path, expected_pdf: Path) -> Path | None:
     return pdfs[0] if pdfs else None
 
 
+def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=10,
+                check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            return
+        except Exception:
+            pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
+
+
 class LibreOfficeConverter:
     def __init__(self, executable: str | None = None, timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS):
         self.executable = executable or find_libreoffice()
@@ -95,13 +117,21 @@ class LibreOfficeConverter:
             raise FileNotFoundError("Không tìm thấy LibreOffice (soffice).")
 
     def _run_soffice(
-        self, source_path: Path, output_dir: Path, convert_arg: str
+        self,
+        source_path: Path,
+        output_dir: Path,
+        convert_arg: str,
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[int, str, str, Path | None]:
         profile_dir = Path(tempfile.mkdtemp(prefix="lo-p-"))
         expected_pdf = output_dir / f"{source_path.stem}.pdf"
         env = os.environ.copy()
         env["SAL_DISABLE_OPENCL"] = "1"
         try:
+            if cancel_event is not None and cancel_event.is_set():
+                raise ConversionError("Tác vụ đã bị hủy theo yêu cầu.")
+
             args = [
                 self.executable,
                 "--headless",
@@ -134,37 +164,44 @@ class LibreOfficeConverter:
             except OSError as exc:
                 raise ConversionError("Không khởi chạy được LibreOffice để chuyển tệp.") from exc
 
-            try:
-                stdout, stderr = proc.communicate(timeout=self.timeout_seconds)
-            except subprocess.TimeoutExpired as exc:
-                if os.name == "nt":
+            deadline = time.monotonic() + float(self.timeout_seconds)
+            stdout, stderr = "", ""
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    _kill_process_tree(proc)
                     try:
-                        subprocess.run(
-                            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                            stdin=subprocess.DEVNULL,
-                            capture_output=True,
-                            timeout=10,
-                            check=False,
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                        )
+                        proc.communicate(timeout=3)
                     except Exception:
-                        proc.kill()
-                else:
-                    proc.kill()
+                        pass
+                    raise ConversionError("Tác vụ đã bị hủy theo yêu cầu.")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    _kill_process_tree(proc)
+                    try:
+                        proc.communicate(timeout=3)
+                    except Exception:
+                        pass
+                    raise ConversionError(
+                        f"Quá thời gian chờ {self.timeout_seconds} giây; hãy thử chuyển riêng tệp này."
+                    )
                 try:
-                    proc.communicate(timeout=5)
-                except Exception:
-                    pass
-                raise ConversionError(
-                    f"Quá thời gian chờ {self.timeout_seconds} giây; hãy thử chuyển riêng tệp này."
-                ) from exc
+                    stdout, stderr = proc.communicate(timeout=min(0.2, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
 
             found_pdf = _locate_converted_pdf(output_dir, expected_pdf)
             return proc.returncode or 0, stdout or "", stderr or "", found_pdf
         finally:
             _rmtree_force(profile_dir)
 
-    def convert_to_pdf(self, source_path: Path, output_dir: Path) -> ConversionResult:
+    def convert_to_pdf(
+        self,
+        source_path: Path,
+        output_dir: Path,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> ConversionResult:
         extension = source_path.suffix.casefold()
         if extension not in _FILTERS:
             raise ConversionError("Định dạng này chưa được hỗ trợ.", IssueCode.UNSUPPORTED_TYPE)
@@ -176,7 +213,7 @@ class LibreOfficeConverter:
 
         output_dir.mkdir(parents=True, exist_ok=True)
         returncode, stdout, stderr, found_pdf = self._run_soffice(
-            source_path, output_dir, filter_argument
+            source_path, output_dir, filter_argument, cancel_event=cancel_event
         )
 
         # Fallback: retry with auto-detected "pdf" filter (handles HTML-as-.doc, cold-start quirks,
@@ -184,7 +221,7 @@ class LibreOfficeConverter:
         if returncode != 0 or found_pdf is None:
             fallback_arg = "pdf" if filter_argument != "pdf" else filter_argument
             returncode, stdout, stderr, found_pdf = self._run_soffice(
-                source_path, output_dir, fallback_arg
+                source_path, output_dir, fallback_arg, cancel_event=cancel_event
             )
 
         if returncode != 0 or found_pdf is None:

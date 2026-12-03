@@ -40,6 +40,7 @@ _KNOWN_SOURCE_EXTENSIONS = {
     ".pptm",
     ".gif",
     ".heic",
+    ".heif",
 }
 
 

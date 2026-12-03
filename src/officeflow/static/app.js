@@ -9,21 +9,26 @@
     ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf",
   ]);
   let IMAGE_EXTS = new Set([
-    ".png", ".jpg", ".jpeg", ".jfif", ".webp", ".tif", ".tiff", ".bmp",
+    ".png", ".jpg", ".jpeg", ".jfif", ".webp", ".heic", ".heif", ".tif", ".tiff", ".bmp",
   ]);
   const REJECTED_MACRO = new Set([".docm", ".xlsm", ".pptm"]);
-  const REJECTED_IMAGES = new Set([".gif", ".heic"]);
+  const REJECTED_IMAGES = new Set([".gif"]);
 
   const MIME_PDF = "application/pdf";
   const MIME_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  const MIME_PNG = "image/png";
+  const MIME_JPEG = "image/jpeg";
 
   const state = {
-    mode: "auto", // auto | office2pdf | pdf2word | ocr2pdf | mergeimg
+    mode: "auto", // auto | office2pdf | pdf2word | ocr2pdf | merge | compresspdf | splitpdf | pdf2img
     pdfRouteChoice: "docx", // docx | pdf
     wordMode: "layout", // layout | ocr_text
+    compressLevel: "balanced", // balanced | strong
+    imageFormat: "png", // png | jpg
     imgMergeChoice: true,
     ocrLanguage: "vie+eng",
     mergedPdfName: "Anh-gop.pdf",
+    capabilities: { libreoffice_ready: true, ocr_ready: true, heic_ready: true },
     files: [],
     lastSubmittedFiles: [],
     objectUrls: [],
@@ -52,6 +57,7 @@
     step2: $("step-pill-2"),
     step3: $("step-pill-3"),
     toolBarWrap: $("tool-bar-wrap"),
+    capabilityBanner: $("capability-banner"),
     toast: $("global-toast"),
     viewUpload: $("view-upload"),
     viewConverting: $("view-converting"),
@@ -105,6 +111,7 @@
     btnSavePw: $("btn-save-pw"),
     adminForbiddenCard: $("admin-forbidden-card"),
     adminPanelCard: $("admin-panel-card"),
+    adminDefaultPwAlert: $("admin-default-pw-alert"),
     btnRefreshAdmin: $("btn-refresh-admin"),
     adminUsersTbody: $("admin-users-tbody"),
     heroTitle: $("hero-title"),
@@ -125,6 +132,13 @@
     routeOptionsBar: $("route-options-bar"),
     optPdfRoute: $("opt-pdf-route"),
     optWordMode: $("opt-word-mode"),
+    wordModeNote: $("word-mode-note"),
+    optCompressLevel: $("opt-compress-level"),
+    optSplitControls: $("opt-split-controls"),
+    inputPageRanges: $("input-page-ranges"),
+    selectRotation: $("select-rotation"),
+    chkSplitEach: $("chk-split-each"),
+    optImgFormat: $("opt-img-format"),
     optImageMerge: $("opt-image-merge"),
     optMergedNameWrap: $("opt-merged-name-wrap"),
     inputMergedName: $("input-merged-name"),
@@ -350,15 +364,52 @@
         headline: "Kéo & thả ảnh chụp điện thoại, ảnh Zalo hoặc PDF scan vào đây",
         hint: "Hỗ trợ .png, .jpg, .jpeg, .webp, .jfif, .tif, .bmp và .pdf · Dán ảnh trực tiếp bằng Ctrl+V",
       },
-      mergeimg: {
-        title: "Ghép nhiều Ảnh Scan thành 1 tệp PDF chuẩn A4",
-        sub: "Sắp xếp thứ tự trang bằng kéo thả, tự chuẩn hóa kích thước giấy A4 và nhận diện chữ OCR toàn bộ tài liệu.",
-        accept: allImages,
-        headline: "Kéo & thả các ảnh scan cần ghép thành 1 tệp PDF chuẩn A4",
-        hint: "Hỗ trợ .png, .jpg, .jpeg, .webp, .jfif, .tif, .bmp · Kéo thả để sắp xếp thứ tự trang",
+      merge: {
+        title: "Ghép nhiều PDF hoặc nhiều Ảnh Scan thành 1 PDF",
+        sub: "Kéo thả để sắp xếp đúng thứ tự — ghép nhiều tệp PDF tức thì hoặc ghép nhiều ảnh scan thành 1 PDF chuẩn A4 có OCR.",
+        accept: `.pdf,${allImages}`,
+        headline: "Kéo & thả các tệp PDF hoặc Ảnh cần ghép thành 1 PDF",
+        hint: "Hỗ trợ ghép nhiều .pdf hoặc nhiều ảnh (.png, .jpg, .webp, .heic, .tif) · Sắp xếp thứ tự bằng kéo thả",
+      },
+      compresspdf: {
+        title: "Nén PDF giảm dung lượng nhanh gọn",
+        sub: "Thu nhỏ dung lượng PDF để nộp hồ sơ trực tuyến (2–5 MB) với tùy chọn Cân bằng giữ nét hoặc Nén mạnh tối đa.",
+        accept: ".pdf",
+        headline: "Kéo & thả tệp PDF cần nén giảm dung lượng",
+        hint: "Chấp nhận tệp .pdf — hiển thị ngay % dung lượng đã giảm sau khi nén",
+      },
+      splitpdf: {
+        title: "Tách trang & Xoay chiều PDF theo ý muốn",
+        sub: "Trích xuất đúng khoảng trang cần dùng (vd: 1-3, 5), tách rời từng trang hoặc xoay ngang/dọc 90°/180°/270°.",
+        accept: ".pdf",
+        headline: "Kéo & thả tệp PDF cần tách trang hoặc xoay chiều",
+        hint: "Nhập khoảng trang ví dụ 1-3, 5 hoặc để trống để xoay toàn bộ tài liệu",
+      },
+      pdf2img: {
+        title: "Chuyển PDF sang Ảnh PNG / JPG sắc nét",
+        sub: "Xuất từng trang PDF thành ảnh chất lượng cao (200 DPI), tải từng ảnh hoặc tải trọn bộ dạng .ZIP.",
+        accept: ".pdf",
+        headline: "Kéo & thả tệp PDF cần xuất sang ảnh PNG hoặc JPG",
+        hint: "Hỗ trợ xuất PNG sắc nét hoặc JPG nhẹ dung lượng · Xem trước ảnh ngay trên trình duyệt",
       },
     };
     return map[modeName] || map.auto;
+  }
+
+  function updateCapabilityBanner() {
+    if (!els.capabilityBanner) return;
+    const cap = state.capabilities || {};
+    if (state.mode === "office2pdf" && cap.libreoffice_ready === false) {
+      els.capabilityBanner.textContent =
+        "⚠ Máy chủ chưa cài LibreOffice — chức năng chuyển Word/Excel/PowerPoint sang PDF tạm thời chưa sẵn sàng.";
+      els.capabilityBanner.hidden = false;
+    } else if (state.mode === "ocr2pdf" && cap.ocr_ready === false) {
+      els.capabilityBanner.textContent =
+        "⚠ Máy chủ chưa cài đủ OCRmyPDF/Tesseract — chức năng nhận diện chữ OCR tạm thời chưa sẵn sàng.";
+      els.capabilityBanner.hidden = false;
+    } else {
+      els.capabilityBanner.hidden = true;
+    }
   }
 
   function setMode(newMode) {
@@ -375,6 +426,7 @@
     els.fileInput.setAttribute("accept", meta.accept);
     els.dropzoneHeadline.textContent = meta.headline;
     els.dropzoneHint.textContent = meta.hint;
+    updateCapabilityBanner();
     inspectAndRenderStaging();
   }
 
@@ -383,6 +435,7 @@
       const res = await fetch("/api/capabilities", { cache: "no-store" });
       if (!res.ok) return;
       const cap = await res.json();
+      state.capabilities = cap;
       if (typeof cap.max_files_per_batch === "number") MAX_FILES = cap.max_files_per_batch;
       if (typeof cap.max_single_file_bytes === "number") MAX_SINGLE_BYTES = cap.max_single_file_bytes;
       if (typeof cap.max_batch_bytes === "number") MAX_BATCH_BYTES = cap.max_batch_bytes;
@@ -394,6 +447,7 @@
       }
       const meta = getModeMeta(state.mode);
       els.fileInput.setAttribute("accept", meta.accept);
+      updateCapabilityBanner();
     } catch (_) {}
   }
 
@@ -456,11 +510,16 @@
     }
 
     let targetFormat = "pdf";
+    let pdfOperation = "auto";
     let mergeImages = false;
     let routeLabel = "";
     let showPdfToggle = false;
     let showImgMergeToggle = false;
     let showOcrLang = false;
+    let showCompressOpts = false;
+    let showSplitOpts = false;
+    let showImgFmtOpts = false;
+    let allowReorder = false;
     let switchSuggestion = null;
 
     if (state.mode === "auto") {
@@ -544,18 +603,72 @@
           btnLabel: "Đổi sang Word / Office → PDF",
         };
       }
-    } else if (state.mode === "mergeimg") {
+    } else if (state.mode === "merge") {
       targetFormat = "pdf";
-      mergeImages = imageCount >= 1;
-      showOcrLang = true;
-      routeLabel = "Chế độ: Ghép Ảnh → 1 PDF chuẩn A4";
-      if (imageCount === 0 && (pdfCount > 0 || officeCount > 0)) {
+      if (pdfCount > 0 && imageCount === 0) {
+        pdfOperation = "merge_pdf";
+        mergeImages = false;
+        allowReorder = pdfCount >= 2;
+        routeLabel = `Chế độ: Ghép ${pdfCount} tệp PDF → 1 PDF`;
+      } else if (imageCount > 0 && pdfCount === 0) {
+        mergeImages = true;
+        showOcrLang = true;
+        allowReorder = imageCount >= 2;
+        routeLabel = `Chế độ: Ghép ${imageCount} Ảnh → 1 PDF chuẩn A4`;
+      } else if (pdfCount > 0 && imageCount > 0) {
+        pdfOperation = "merge_pdf";
+        allowReorder = pdfCount >= 2;
+        routeLabel = "Chế độ: Ghép tệp PDF (bỏ chọn ảnh nếu ghép PDF)";
+      } else {
+        routeLabel = "Chế độ: Ghép nhiều PDF hoặc Ảnh → 1 PDF";
+        if (officeCount > 0) {
+          switchSuggestion = {
+            text: "Tài liệu Word / Office cần chuyển sang PDF trước khi ghép. Đổi sang Word / Office → PDF?",
+            targetMode: "office2pdf",
+            btnLabel: "Đổi sang Word / Office → PDF",
+          };
+        }
+      }
+    } else if (state.mode === "compresspdf") {
+      targetFormat = "pdf";
+      pdfOperation = "compress_pdf";
+      showCompressOpts = true;
+      routeLabel = "Chế độ: Nén giảm dung lượng PDF";
+      if (pdfCount === 0 && (officeCount > 0 || imageCount > 0)) {
         switchSuggestion = {
-          text: "Chế độ Ghép Ảnh dành cho ảnh (.png, .jpg, .webp, .jfif, .tif, .bmp). Chuyển về Tự động nhận diện?",
+          text: "Chế độ Nén PDF chỉ nhận tệp .pdf. Đổi sang Tự động nhận diện?",
           targetMode: "auto",
-          btnLabel: "Chuyển sang Tự động nhận diện",
+          btnLabel: "Đổi sang Tự động",
         };
       }
+    } else if (state.mode === "splitpdf") {
+      targetFormat = "pdf";
+      pdfOperation = "split_pdf";
+      showSplitOpts = true;
+      routeLabel = "Chế độ: Tách trang & Xoay chiều PDF";
+      if (pdfCount === 0 && (officeCount > 0 || imageCount > 0)) {
+        switchSuggestion = {
+          text: "Chế độ Tách / Xoay chỉ nhận tệp .pdf. Đổi sang Tự động nhận diện?",
+          targetMode: "auto",
+          btnLabel: "Đổi sang Tự động",
+        };
+      }
+    } else if (state.mode === "pdf2img") {
+      targetFormat = "img";
+      pdfOperation = "pdf_to_img";
+      showImgFmtOpts = true;
+      routeLabel = `Chế độ: Xuất PDF → Ảnh ${state.imageFormat.toUpperCase()}`;
+      if (pdfCount === 0 && (officeCount > 0 || imageCount > 0)) {
+        switchSuggestion = {
+          text: "Chế độ PDF → Ảnh chỉ nhận tệp .pdf. Đổi sang Tự động nhận diện?",
+          targetMode: "auto",
+          btnLabel: "Đổi sang Tự động",
+        };
+      }
+    }
+
+    if (mergeImages && imageCount >= 2) {
+      allowReorder = true;
     }
 
     // Mark mode-incompatible files cleanly so startConversion() only sends eligible files
@@ -570,15 +683,26 @@
       if (targetFormat === "docx" && it.kind !== "pdf") {
         compatible = false;
         mismatchReason = "Chế độ PDF → Word chỉ nhận tệp .pdf";
+      } else if (
+        ["compress_pdf", "split_pdf", "pdf_to_img"].includes(pdfOperation) &&
+        it.kind !== "pdf"
+      ) {
+        compatible = false;
+        mismatchReason = "Chế độ này chỉ nhận tệp .pdf";
+      } else if (state.mode === "merge") {
+        if (pdfOperation === "merge_pdf" && it.kind !== "pdf") {
+          compatible = false;
+          mismatchReason = "Đang ở chế độ ghép PDF — chỉ nhận tệp .pdf";
+        } else if (pdfOperation !== "merge_pdf" && it.kind !== "image") {
+          compatible = false;
+          mismatchReason = "Đang ở chế độ ghép ảnh — chỉ nhận tệp hình ảnh";
+        }
       } else if (state.mode === "office2pdf" && it.kind !== "office") {
         compatible = false;
         mismatchReason = "Không phải tệp Office — đổi tab Tự động hoặc OCR để xử lý";
       } else if (state.mode === "ocr2pdf" && it.kind === "office") {
         compatible = false;
         mismatchReason = "Tệp Office không cần OCR — đổi tab Word / Office → PDF";
-      } else if (state.mode === "mergeimg" && it.kind !== "image") {
-        compatible = false;
-        mismatchReason = "Chế độ Ghép Ảnh chỉ nhận tệp hình ảnh";
       }
       it.eligible = compatible;
       if (!compatible) {
@@ -596,11 +720,16 @@
       officeCount,
       imageCount,
       targetFormat,
+      pdfOperation,
       mergeImages,
+      allowReorder,
       routeLabel,
       showPdfToggle,
       showImgMergeToggle,
       showOcrLang,
+      showCompressOpts,
+      showSplitOpts,
+      showImgFmtOpts,
       switchSuggestion,
     };
   }
@@ -680,17 +809,30 @@
     const showWordMode = route.targetFormat === "docx" && route.pdfCount > 0;
     const showOcrSelector =
       route.showOcrLang && (route.targetFormat !== "docx" || state.wordMode === "ocr_text");
+    const showMergedName = route.mergeImages || route.pdfOperation === "merge_pdf";
     const anyOptions =
       route.showPdfToggle ||
       showWordMode ||
       route.showImgMergeToggle ||
       showOcrSelector ||
-      route.mergeImages;
+      showMergedName ||
+      route.showCompressOpts ||
+      route.showSplitOpts ||
+      route.showImgFmtOpts;
     els.routeOptionsBar.hidden = !anyOptions;
     els.optPdfRoute.hidden = !route.showPdfToggle;
     els.optWordMode.hidden = !showWordMode;
+    if (els.wordModeNote) els.wordModeNote.hidden = !showWordMode;
+    if (els.optCompressLevel) els.optCompressLevel.hidden = !route.showCompressOpts;
+    if (els.optSplitControls) els.optSplitControls.hidden = !route.showSplitOpts;
+    if (els.optImgFormat) els.optImgFormat.hidden = !route.showImgFmtOpts;
     els.optImageMerge.hidden = !route.showImgMergeToggle;
-    els.optMergedNameWrap.hidden = !route.mergeImages;
+    els.optMergedNameWrap.hidden = !showMergedName;
+    if (route.pdfOperation === "merge_pdf" && els.inputMergedName.value === "Anh-gop.pdf") {
+      els.inputMergedName.value = "PDF-gop.pdf";
+    } else if (route.mergeImages && els.inputMergedName.value === "PDF-gop.pdf") {
+      els.inputMergedName.value = "Anh-gop.pdf";
+    }
     els.optOcrLang.hidden = !showOcrSelector;
 
     document.querySelectorAll("[data-pdf-route]").forEach((b) => {
@@ -699,12 +841,24 @@
     document.querySelectorAll("[data-word-mode]").forEach((b) => {
       b.classList.toggle("active", b.dataset.wordMode === state.wordMode);
     });
+    document.querySelectorAll("[data-compress-level]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.compressLevel === state.compressLevel);
+    });
+    document.querySelectorAll("[data-img-format]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.imgFormat === state.imageFormat);
+    });
     document.querySelectorAll("[data-img-merge]").forEach((b) => {
       b.classList.toggle("active", (b.dataset.imgMerge === "true") === state.imgMergeChoice);
     });
 
-    const canReorder = route.mergeImages && route.imageCount >= 2;
+    const canReorder = Boolean(route.allowReorder);
     els.reorderHint.hidden = !canReorder;
+    if (canReorder) {
+      els.reorderHint.textContent =
+        route.pdfOperation === "merge_pdf"
+          ? "Mẹo: Kéo thả hoặc bấm nút ↑ ↓ để sắp xếp đúng thứ tự các tệp PDF trước khi ghép."
+          : "Mẹo: Kéo thả hoặc bấm nút ↑ ↓ để sắp xếp đúng thứ tự trang trước khi ghép thành PDF chuẩn A4.";
+    }
 
     els.stagedFileList.innerHTML = "";
     let pageSerial = 0;
@@ -755,11 +909,11 @@
       const left = document.createElement("div");
       left.className = "file-row-left";
 
-      if (canReorder && kind === "image" && eligible) {
+      if (canReorder && eligible) {
         pageSerial++;
         const pgPill = document.createElement("span");
         pgPill.className = "file-page-pill";
-        pgPill.textContent = `Trang ${pageSerial}`;
+        pgPill.textContent = route.pdfOperation === "merge_pdf" ? `Tệp ${pageSerial}` : `Trang ${pageSerial}`;
         left.appendChild(pgPill);
       }
 
@@ -847,12 +1001,21 @@
     els.btnStartConvert.disabled = fatalInvalid;
     const countLabel =
       route.eligibleFiles.length > 1 ? ` (${route.eligibleFiles.length} tệp)` : "";
-    els.btnStartConvert.textContent =
-      route.targetFormat === "docx"
-        ? `Chuyển sang Word (.docx)${countLabel}`
-        : route.mergeImages
-          ? `Ghép ${route.imageCount} ảnh thành 1 PDF chuẩn A4`
-          : `Chuyển sang PDF ngay${countLabel}`;
+    if (route.targetFormat === "docx") {
+      els.btnStartConvert.textContent = `Chuyển sang Word (.docx)${countLabel}`;
+    } else if (route.pdfOperation === "merge_pdf") {
+      els.btnStartConvert.textContent = `Ghép ${route.pdfCount} tệp PDF thành 1 PDF`;
+    } else if (route.pdfOperation === "compress_pdf") {
+      els.btnStartConvert.textContent = `Nén giảm dung lượng PDF${countLabel}`;
+    } else if (route.pdfOperation === "split_pdf") {
+      els.btnStartConvert.textContent = `Tách / Xoay PDF ngay${countLabel}`;
+    } else if (route.pdfOperation === "pdf_to_img") {
+      els.btnStartConvert.textContent = `Xuất PDF sang ảnh ${state.imageFormat.toUpperCase()}${countLabel}`;
+    } else if (route.mergeImages) {
+      els.btnStartConvert.textContent = `Ghép ${route.imageCount} ảnh thành 1 PDF chuẩn A4`;
+    } else {
+      els.btnStartConvert.textContent = `Chuyển sang PDF ngay${countLabel}`;
+    }
 
     return { route, fatalInvalid };
   }
@@ -885,7 +1048,8 @@
       inspected &&
       !inspected.fatalInvalid &&
       !inspected.route.switchSuggestion &&
-      !(inspected.route.mergeImages && inspected.route.imageCount >= 2);
+      !inspected.route.allowReorder &&
+      inspected.route.pdfOperation !== "split_pdf";
     if (shouldAutostart) {
       setTimeout(() => {
         if (!els.viewUpload.hidden && state.files.length > 0) {
@@ -1002,7 +1166,16 @@
       formData.append("files", f, f.name);
     }
     formData.append("target_format", route.targetFormat);
+    formData.append("pdf_operation", route.pdfOperation || "auto");
     formData.append("word_mode", state.wordMode || "layout");
+    formData.append("compress_level", state.compressLevel || "balanced");
+    formData.append("page_ranges", (els.inputPageRanges && els.inputPageRanges.value) || "");
+    formData.append("rotation", (els.selectRotation && els.selectRotation.value) || "0");
+    formData.append(
+      "split_each_page",
+      els.chkSplitEach && els.chkSplitEach.checked ? "true" : "false"
+    );
+    formData.append("image_format", state.imageFormat || "png");
     formData.append("ocr_language", els.selectOcrLang.value || "vie+eng");
     formData.append("merge_images", route.mergeImages ? "true" : "false");
     formData.append("merged_pdf_name", els.inputMergedName.value || "Anh-gop.pdf");
@@ -1194,14 +1367,24 @@
   /**
    * Stream directly from HTTP response body to disk via File System Access API (0 MB RAM buffering)
    */
-  async function saveSingleWithPicker(url, suggestedName, isDocx, feedbackEl, fallbackLink) {
+  async function saveSingleWithPicker(url, suggestedName, targetFmt, feedbackEl, fallbackLink) {
     if (!window.showSaveFilePicker) {
       fallbackLink.click();
       return;
     }
-    const mime = isDocx ? MIME_DOCX : MIME_PDF;
-    const ext = isDocx ? ".docx" : ".pdf";
-    const desc = isDocx ? "Microsoft Word (.docx)" : "Tài liệu PDF (.pdf)";
+    const ext = getExt(suggestedName) || (targetFmt === "docx" ? ".docx" : targetFmt === "img" ? ".png" : ".pdf");
+    let mime = MIME_PDF;
+    let desc = "Tài liệu PDF (.pdf)";
+    if (ext === ".docx") {
+      mime = MIME_DOCX;
+      desc = "Microsoft Word (.docx)";
+    } else if (ext === ".png") {
+      mime = MIME_PNG;
+      desc = "Ảnh PNG (.png)";
+    } else if (ext === ".jpg" || ext === ".jpeg") {
+      mime = MIME_JPEG;
+      desc = "Ảnh JPEG (.jpg)";
+    }
     try {
       feedbackEl.hidden = false;
       feedbackEl.textContent = "Đang mở hộp thoại chọn ổ đĩa / thư mục lưu tệp…";
@@ -1304,7 +1487,8 @@
     els.batchSaveFeedback.hidden = true;
 
     const isDocx = job.target_format === "docx";
-    const ext = isDocx ? ".docx" : ".pdf";
+    const isImg = job.target_format === "img";
+    const defaultExt = isDocx ? ".docx" : isImg ? ".png" : ".pdf";
 
     // Render structured Diagnostics Card for any issues
     const allIssues = [];
@@ -1383,12 +1567,13 @@
       els.batchCard.hidden = true;
 
       const out = outputs[0];
+      const outExt = getExt(out.final_name) || defaultExt;
       els.singleElapsed.textContent = elapsedStr;
-      els.singleExtBadge.textContent = isDocx ? "DOCX" : "PDF";
-      els.singleExtBadge.className = `ext-icon-badge ${isDocx ? "docx" : "pdf"}`;
-      els.singleExtLocked.textContent = ext;
+      els.singleExtBadge.textContent = isDocx ? "DOCX" : isImg ? outExt.replace(".", "").toUpperCase() : "PDF";
+      els.singleExtBadge.className = `ext-icon-badge ${isDocx ? "docx" : isImg ? "img" : "pdf"}`;
+      els.singleExtLocked.textContent = outExt;
 
-      const initialStem = stripExt(out.final_name, ext);
+      const initialStem = stripExt(out.final_name, outExt);
       els.singleNameStem.value = initialStem;
 
       els.singleMetaChips.innerHTML = "";
@@ -1399,8 +1584,10 @@
         els.singleMetaChips.appendChild(s);
       };
       addChip(formatBytes(out.byte_size || 0));
-      addChip(`${out.page_count || 1} trang`);
-      if (isDocx) {
+      if (!isImg) addChip(`${out.page_count || 1} trang`);
+      if (out.detail_label) {
+        addChip(`✓ ${out.detail_label}`, true);
+      } else if (isDocx) {
         if (out.conversion_mode === "visual_layout") {
           addChip("✓ Giữ nguyên 100% bố cục & hình ảnh", true);
         } else if (out.table_count > 0) {
@@ -1417,7 +1604,7 @@
       }
 
       const syncSingleLinks = () => {
-        const safeFull = `${cleanStemClient(els.singleNameStem.value)}${ext}`;
+        const safeFull = `${cleanStemClient(els.singleNameStem.value)}${outExt}`;
         const dlUrl = buildSingleDownloadUrl(job.job_id, out.output_id, safeFull);
         els.btnSingleDownload.href = dlUrl;
         els.btnSingleDownload.setAttribute("download", safeFull);
@@ -1436,7 +1623,7 @@
         saveSingleWithPicker(
           els.btnSingleDownload.href,
           out.final_name,
-          isDocx,
+          job.target_format,
           els.singleSaveFeedback,
           els.btnSingleDownload
         );
@@ -1473,7 +1660,7 @@
           els.btnBatchZip.href = `/api/jobs/${job.job_id}/download-zip?${zipParams.toString()}`;
           els.btnBatchZip.setAttribute(
             "download",
-            isDocx ? "AutoSuite-Word.zip" : "AutoSuite-PDF.zip"
+            isDocx ? "AutoSuite-Word.zip" : isImg ? "AutoSuite-Images.zip" : "AutoSuite-PDF.zip"
           );
           els.btnBatchZip.removeAttribute("aria-disabled");
           els.btnBatchZip.tabIndex = 0;
@@ -1489,6 +1676,7 @@
 
       els.batchList.innerHTML = "";
       outputs.forEach((out) => {
+        const outExt = getExt(out.final_name) || defaultExt;
         const li = document.createElement("li");
         li.className = "batch-item";
 
@@ -1509,22 +1697,24 @@
         stemInput.className = "name-stem-input";
         stemInput.style.fontSize = "0.9rem";
         stemInput.style.padding = "0.38rem 0.6rem";
-        stemInput.value = stripExt(out.final_name, ext);
+        stemInput.value = stripExt(out.final_name, outExt);
         const extSpan = document.createElement("span");
         extSpan.className = "ext-locked-pill";
-        extSpan.textContent = ext;
+        extSpan.textContent = outExt;
         group.append(stemInput, extSpan);
 
         const metaDiv = document.createElement("div");
         metaDiv.className = "batch-item-meta";
-        const detail = isDocx
-          ? out.conversion_mode === "visual_layout"
-            ? "Giữ nguyên bố cục"
-            : `Giữ ${out.table_count || 0} bảng`
-          : out.searchable_text
-            ? "Có OCR A4"
-            : "PDF chuẩn";
-        metaDiv.textContent = `Nguồn: ${out.source_label} · ${out.page_count || 1} trang · ${detail} · ${formatBytes(out.byte_size || 0)}`;
+        const detail = out.detail_label
+          ? out.detail_label
+          : isDocx
+            ? out.conversion_mode === "visual_layout"
+              ? "Giữ nguyên bố cục"
+              : `Giữ ${out.table_count || 0} bảng`
+            : out.searchable_text
+              ? "Có OCR A4"
+              : "PDF chuẩn";
+        metaDiv.textContent = `Nguồn: ${out.source_label} · ${isImg ? "" : `${out.page_count || 1} trang · `}${detail} · ${formatBytes(out.byte_size || 0)}`;
         mainDiv.append(group, metaDiv);
 
         const actWrap = document.createElement("div");
@@ -1540,7 +1730,7 @@
         dlA.className = "btn btn-emerald btn-mini-dl";
         dlA.textContent = "⬇ Tải";
         const updateRowLink = () => {
-          const full = `${cleanStemClient(stemInput.value)}${ext}`;
+          const full = `${cleanStemClient(stemInput.value)}${outExt}`;
           namesMap[out.output_id] = full;
           out.final_name = full;
           dlA.href = buildSingleDownloadUrl(job.job_id, out.output_id, full);
@@ -1626,6 +1816,14 @@
     state.previewLoadedFor = cacheKey;
 
     els.previewContainer.innerHTML = "";
+    if (job.target_format === "img") {
+      const img = document.createElement("img");
+      img.className = "preview-slide-img";
+      img.alt = "Xem trước ảnh xuất từ PDF";
+      img.src = `/api/jobs/${job.job_id}/outputs/${outId}/view`;
+      els.previewContainer.appendChild(img);
+      return;
+    }
     if (job.target_format !== "docx") {
       const iframe = document.createElement("iframe");
       iframe.className = "preview-iframe";
@@ -1783,6 +1981,20 @@
   document.querySelectorAll("[data-word-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.wordMode = btn.dataset.wordMode;
+      inspectAndRenderStaging();
+    });
+  });
+
+  document.querySelectorAll("[data-compress-level]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.compressLevel = btn.dataset.compressLevel;
+      inspectAndRenderStaging();
+    });
+  });
+
+  document.querySelectorAll("[data-img-format]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.imageFormat = btn.dataset.imgFormat;
       inspectAndRenderStaging();
     });
   });
@@ -2215,6 +2427,9 @@
       const data = await res.json();
       els.adminForbiddenCard.hidden = true;
       els.adminPanelCard.hidden = false;
+      if (els.adminDefaultPwAlert) {
+        els.adminDefaultPwAlert.hidden = !Boolean(data.using_default_password);
+      }
       els.adminUsersTbody.innerHTML = "";
 
       for (const u of data.users || []) {
@@ -2268,6 +2483,29 @@
         tdAct.appendChild(roleBtn);
 
         if (!state.user || u.id !== state.user.id) {
+          const resetPwBtn = document.createElement("button");
+          resetPwBtn.type = "button";
+          resetPwBtn.className = "btn-mini";
+          resetPwBtn.textContent = "Đặt lại MK";
+          resetPwBtn.addEventListener("click", async () => {
+            if (!window.confirm(`Tạo mật khẩu tạm mới cho tài khoản "${u.username}"?`)) return;
+            const r = await fetch(`/api/admin/users/${u.id}/reset-password`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: "{}",
+            });
+            const resp = await r.json();
+            if (!r.ok) {
+              showToast(resp.error || "Không đặt lại được mật khẩu.", true);
+            } else {
+              window.alert(
+                `Đã đặt lại mật khẩu cho "${u.username}".\n\nMật khẩu tạm mới: ${resp.temporary_password}\n\nHãy gửi cho người dùng để đăng nhập và đổi lại.`
+              );
+              showToast(`Đã cấp mật khẩu tạm mới cho ${u.username}.`);
+            }
+          });
+          tdAct.appendChild(resetPwBtn);
+
           const rmBtn = document.createElement("button");
           rmBtn.type = "button";
           rmBtn.className = "btn-mini danger-text";

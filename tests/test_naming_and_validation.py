@@ -89,7 +89,7 @@ class TestValidation(unittest.TestCase):
 
     def test_unsupported_macro_and_unsupported_image_extensions_skipped(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            for ext in (".docm", ".xlsm", ".pptm", ".gif", ".heic"):
+            for ext in (".docm", ".xlsm", ".pptm", ".gif"):
                 path = Path(tmp) / f"sample{ext}"
                 path.write_bytes(b"dummy content")
                 src = apply_preflight(self._make_source(path))
@@ -161,21 +161,32 @@ class TestValidation(unittest.TestCase):
             self.assertIs(src_cfb.status, SourceStatus.FAILED)
             self.assertEqual(src_cfb.issues[0].issue_code, IssueCode.PASSWORD_PROTECTED)
 
-    def test_multiframe_tiff_rejected_and_singleframe_tiff_accepted(self) -> None:
+    def test_multiframe_tiff_and_heic_accepted(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             multi = Path(tmp) / "multi.tiff"
             img1 = Image.new("RGB", (64, 64), "white")
             img2 = Image.new("RGB", (64, 64), "black")
             img1.save(multi, save_all=True, append_images=[img2])
             src_multi = apply_preflight(self._make_source(multi))
-            self.assertIs(src_multi.status, SourceStatus.SKIPPED)
-            self.assertEqual(src_multi.issues[0].issue_code, IssueCode.UNSUPPORTED_TYPE)
+            self.assertIs(src_multi.status, SourceStatus.VALID)
+            self.assertEqual(validate_source(src_multi), [])
 
             single = Path(tmp) / "single.tif"
             img1.save(single)
             src_single = apply_preflight(self._make_source(single))
             self.assertIs(src_single.status, SourceStatus.VALID)
             self.assertEqual(validate_source(src_single), [])
+
+            try:
+                import pillow_heif
+
+                pillow_heif.register_heif_opener()
+                heic = Path(tmp) / "iphone.heic"
+                img1.save(heic, format="HEIF")
+                src_heic = apply_preflight(self._make_source(heic))
+                self.assertIs(src_heic.status, SourceStatus.VALID)
+            except ImportError:
+                pass
 
 
 if __name__ == "__main__":

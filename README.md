@@ -1,14 +1,19 @@
-# AutoSuite (OfficeFlow v0.3.0)
+# AutoSuite (OfficeFlow v0.6.0)
 
-Ứng dụng web & desktop siêu nhẹ RAM (`~32.8 MB` khi chờ) giúp **chuyển đổi PDF sang Word (`.docx`) giữ nguyên bảng biểu**, chuyển tài liệu **Word, Excel, PowerPoint sang PDF**, nhận diện chữ **OCR tiếng Việt/tiếng Anh** cho PDF scan & ảnh chụp, ghép nhiều ảnh thành 1 PDF, và phân loại thông minh bằng AI (Ollama cục bộ hoặc OpenAI API tùy chọn).
+> 🌐 **Dùng trực tiếp trên GitHub Pages (100% trình duyệt, không cần cài đặt):**  
+> **https://danghuu102.github.io/AutoSuite-/**
 
-## Điểm nổi bật (v0.3.0)
+Ứng dụng web & desktop siêu nhẹ RAM (`~37 MB` khi chờ) giúp **chuyển đổi PDF sang Word (`.docx`) giữ nguyên bảng biểu**, chuyển tài liệu **Word, Excel, PowerPoint sang PDF**, nhận diện chữ **OCR tiếng Việt/tiếng Anh** cho PDF scan & ảnh chụp (kể cả `.heic` iPhone, `.webp`, `.tiff`), bộ công cụ **Ghép / Nén / Tách / Xoay / PDF → Ảnh**, và **Trợ lý Chatbot Hỏi đáp & Tóm tắt tài liệu** ngay trên màn hình kết quả (Ollama cục bộ / OpenAI tùy chọn / Trích xuất nhanh ngoại tuyến).
 
-- **Tự điều hướng thông minh (0ms Smart Auto-Routing)**: Kéo thả bất kỳ tệp `.pdf`, `.docx`, `.xlsx`, `.pptx`, `.png`, `.jpg`, `.tif`, `.bmp` hoặc nhấn `Ctrl+V` dán ảnh chụp màn hình — web tự động nhận diện công cụ phù hợp nhất và tự chuyển mượt qua 3 bước (`#upload` → `#converting` → `#download`) có hỗ trợ nút Quay lại (Back/Forward) của trình duyệt.
-- **Siêu nhẹ RAM & Tốc độ tức thì**: Chạy trên nền **Starlette + Uvicorn** kết hợp giao diện **Vanilla HTML5/CSS/JS SPA không phụ thuộc ngoài**, giảm ~85% lượng RAM tiêu thụ so với Streamlit cũ (`~32.8 MB` RAM khi chờ thay vì `~220+ MB`), truyền tải tệp theo từng khối `64 KB` trực tiếp ra đĩa tạm mà không nạp toàn bộ tệp vào RAM.
-- **Tải xuống chuẩn Web Tải Video / MP4 / iLovePDF**:
-  - **Nút chính `⬇ Tải xuống máy`**: Luồng HTTP `Content-Disposition: attachment` chuẩn RFC 5987 (hỗ trợ đầy đủ tên tiếng Việt có dấu) kích hoạt thanh Download gốc của trình duyệt ngay lập tức với `0 MB` RAM JS, không bao giờ quét hay truy vấn thư mục máy chủ `C:\Users\...`.
-  - **Nút phụ `📁 Chọn vị trí lưu (Save As…)`**: Dùng `showSaveFilePicker` / `showDirectoryPicker` kết hợp `ReadableStream.pipeTo()` ghi thẳng xuống ổ đĩa bất kỳ (`D:\`, `E:\`, Desktop…) không cần mã hóa Base64.
+## Điểm nổi bật (v0.6.0)
+
+- **Phiên bản GitHub Pages (`docs/`)**: Ghép PDF, Ảnh → PDF chuẩn A4, Nén PDF, Tách/Xoay trang, PDF → Ảnh PNG/JPG và Hỏi đáp tóm tắt PDF chạy **100% trực tiếp trên trình duyệt** (không gửi tệp ra ngoài), đồng thời hỗ trợ kết nối máy chủ AutoSuite (Local / VPS với `OFFICEFLOW_CORS_ORIGINS=https://danghuu102.github.io`) để mở khóa Word ↔ PDF và OCR tiếng Việt.
+- **Trợ lý Chatbot Hỏi đáp & Tóm tắt tài liệu (v0.6)**: Trả lời streaming SSE theo thời gian thực ngay trên màn hình kết quả với trích dẫn `[Trang N]`, nút Dừng, chống prompt-injection, giới hạn chống spam và tự động ưu tiên **Ollama cục bộ** → **OpenAI (có xác nhận)** → **Trích xuất nhanh ngoại tuyến**.
+- **Tự điều hướng thông minh (0ms Smart Auto-Routing)**: Kéo thả bất kỳ tệp `.pdf`, `.doc/.docx`, `.xls/.xlsx`, `.ppt/.pptx`, `.odt/.rtf`, `.png`, `.jpg`, `.webp`, `.heic`, `.tif`, `.bmp` hoặc nhấn `Ctrl+V` dán ảnh chụp màn hình — web tự động nhận diện công cụ phù hợp nhất qua 3 bước (`#upload` → `#converting` → `#download`).
+- **Siêu nhẹ RAM & Tốc độ tức thì**: Chạy trên nền **Starlette + Uvicorn** kết hợp **Vanilla HTML5/CSS/JS SPA**, truyền tải tệp theo khối `64 KB` trực tiếp ra đĩa tạm mà không nạp toàn bộ tệp vào RAM.
+- **Tải xuống chuẩn Web Hiện đại**:
+  - **Nút chính `⬇ Tải xuống máy`**: Luồng HTTP `Content-Disposition: attachment` chuẩn RFC 5987 (hỗ trợ đầy đủ tên tiếng Việt có dấu) kích hoạt thanh Download gốc của trình duyệt ngay lập tức.
+  - **Nút phụ `Chọn vị trí lưu (Save As…)`**: Dùng `showSaveFilePicker` / `showDirectoryPicker` ghi thẳng xuống ổ đĩa bất kỳ.
 
 ## Yêu cầu hệ thống
 

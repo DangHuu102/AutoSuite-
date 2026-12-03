@@ -135,6 +135,13 @@ def _extract_hostname(netloc: str) -> str:
     return value.split(":", 1)[0]
 
 
+def _allowed_cors_origins() -> set[str]:
+    raw = os.environ.get("OFFICEFLOW_CORS_ORIGINS", "").strip()
+    if not raw:
+        return set()
+    return {item.strip().rstrip("/").lower() for item in raw.split(",") if item.strip()}
+
+
 class LocalOriginMiddleware(BaseHTTPMiddleware):
     """Protect local AutoSuite server against DNS rebinding and cross-site CSRF."""
 
@@ -148,13 +155,29 @@ class LocalOriginMiddleware(BaseHTTPMiddleware):
                 {"error": "Truy cập bị từ chối: Host không hợp lệ."}, status_code=403
             )
 
-        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        cors_origins = _allowed_cors_origins()
+        origin = request.headers.get("origin", "").strip()
+        origin_norm = origin.rstrip("/").lower()
+        cors_trusted = bool(origin_norm and origin_norm in cors_origins)
+
+        if request.method == "OPTIONS" and cors_trusted:
+            return Response(
+                status_code=204,
+                headers={
+                    "Access-Control-Allow-Origin": origin,
+                    "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
+                    "Access-Control-Allow-Headers": "Content-Type, Accept",
+                    "Access-Control-Allow-Credentials": "true",
+                    "Vary": "Origin",
+                },
+            )
+
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and not cors_trusted:
             sec_site = request.headers.get("sec-fetch-site", "").strip().lower()
             if sec_site == "cross-site":
                 return JSONResponse(
                     {"error": "Truy cập chéo trang (CSRF) bị từ chối."}, status_code=403
                 )
-            origin = request.headers.get("origin", "").strip()
             if origin:
                 if origin.lower() == "null":
                     return JSONResponse(
@@ -178,6 +201,10 @@ class LocalOriginMiddleware(BaseHTTPMiddleware):
                     )
 
         response = await call_next(request)
+        if cors_trusted:
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Access-Control-Allow-Credentials"] = "true"
+            response.headers["Vary"] = "Origin"
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         return response
 
@@ -269,6 +296,7 @@ class JobRecord:
     ai_filter_request: str = ""
     ai_suggestions: dict[str, Any] = field(default_factory=dict)
     ai_errors: dict[str, str] = field(default_factory=dict)
+    doc_pages_cache: dict[str, list[Any]] = field(default_factory=dict)
     version: int = 1
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -390,6 +418,7 @@ class BoundedJobStore:
                 rec.job.outputs.clear()
                 rec.job.sources.clear()
                 rec.ai_suggestions.clear()
+                rec.doc_pages_cache.clear()
             except Exception:
                 pass
         _trim_process_memory()
@@ -405,6 +434,19 @@ def _default_max_jobs() -> int:
 _store = BoundedJobStore(max_jobs=_default_max_jobs(), ttl_seconds=1800.0)
 _convert_executor: ThreadPoolExecutor | None = None
 _ai_executor: ThreadPoolExecutor | None = None
+_chat_limiter: Any = None
+_chat_limiter_lock = threading.Lock()
+
+
+def _get_chat_limiter():
+    global _chat_limiter
+    if _chat_limiter is None:
+        with _chat_limiter_lock:
+            if _chat_limiter is None:
+                from .doc_chat import ChatRateLimiter
+
+                _chat_limiter = ChatRateLimiter(max_requests=25, window_seconds=300.0)
+    return _chat_limiter
 
 
 def _get_convert_executor() -> ThreadPoolExecutor:
@@ -1458,6 +1500,172 @@ async def api_ai_classify(request: Request) -> Response:
     return JSONResponse(_serialize_job(record), headers={"Cache-Control": "no-store"})
 
 
+async def api_chat_status(request: Request) -> Response:
+    from .doc_chat import detect_chat_backend
+
+    info = await run_in_threadpool(detect_chat_backend)
+    return JSONResponse(info, headers={"Cache-Control": "no-store"})
+
+
+async def api_job_chat(request: Request) -> Response:
+    from .doc_chat import (
+        MAX_USER_MESSAGE_CHARS,
+        extract_document_pages,
+        stream_document_answer,
+    )
+
+    job_id = request.path_params.get("job_id", "")
+    record, err = _get_authorized_job(request, job_id)
+    if err is not None or record is None:
+        return err or JSONResponse(
+            {"error": "Phiên tài liệu không tồn tại hoặc đã hết hạn."}, status_code=404
+        )
+
+    user = getattr(request.state, "user", None)
+    client_host = request.client.host if request.client else "local"
+    limiter_key = f"u:{user.id}" if user is not None else f"ip:{client_host}"
+    allowed_chat, retry_after = _get_chat_limiter().check_and_record(limiter_key)
+    if not allowed_chat:
+        return JSONResponse(
+            {
+                "error": f"Bạn gửi câu hỏi quá nhanh. Vui lòng đợi khoảng {retry_after} giây rồi thử lại."
+            },
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Dữ liệu yêu cầu không hợp lệ."}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "Dữ liệu yêu cầu không hợp lệ."}, status_code=400)
+
+    question = str(payload.get("message") or "").strip()
+    if not question:
+        return JSONResponse({"error": "Vui lòng nhập câu hỏi về tài liệu."}, status_code=400)
+    if len(question) > MAX_USER_MESSAGE_CHARS:
+        return JSONResponse(
+            {"error": f"Câu hỏi tối đa {MAX_USER_MESSAGE_CHARS} ký tự."}, status_code=400
+        )
+
+    output_id = str(payload.get("output_id") or "").strip()
+    provider = str(payload.get("provider") or "auto").strip().lower()
+    if provider not in {"auto", "ollama", "openai", "instant_local"}:
+        provider = "auto"
+    cloud_consent = bool(payload.get("cloud_consent", False))
+    raw_history = payload.get("history")
+    history: list[dict[str, str]] = []
+    if isinstance(raw_history, list):
+        for turn in raw_history[-8:]:
+            if isinstance(turn, dict):
+                role = str(turn.get("role") or "").strip().lower()
+                content = str(turn.get("content") or "").strip()
+                if role in {"user", "assistant"} and content:
+                    history.append({"role": role, "content": content[:800]})
+
+    with record.lock:
+        if record.status != "review" or not record.job.outputs:
+            return JSONResponse(
+                {"error": "Tài liệu chưa xử lý xong hoặc không có tệp kết quả."}, status_code=409
+            )
+        if output_id:
+            if not _HEX_ID_RE.match(output_id):
+                return JSONResponse({"error": "Mã tệp đầu ra không hợp lệ."}, status_code=400)
+            output = next((o for o in record.job.outputs if o.output_id == output_id), None)
+        else:
+            output = record.job.outputs[0]
+        if output is None:
+            return JSONResponse({"error": "Không tìm thấy tệp kết quả."}, status_code=404)
+        staged_file = _safe_staged_output_path(record.job, output)
+        if staged_file is None:
+            return JSONResponse({"error": "Tệp tạm không còn khả dụng."}, status_code=404)
+        ext = staged_file.suffix.casefold()
+        if ext not in {".pdf", ".docx"}:
+            return JSONResponse(
+                {"error": "Trợ lý hỏi đáp hỗ trợ tài liệu PDF và Word (.docx)."},
+                status_code=400,
+            )
+        doc_name = record.edited_names.get(output.output_id) or output.final_name
+        cached_pages = record.doc_pages_cache.get(output.output_id)
+        record.last_accessed = time.monotonic()
+
+    if cached_pages is None:
+        pages = await run_in_threadpool(extract_document_pages, staged_file)
+        with record.lock:
+            record.doc_pages_cache[output.output_id] = pages
+    else:
+        pages = cached_pages
+
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue()
+    stop_flag = threading.Event()
+
+    def _enqueue(item: tuple[str, Any] | None) -> None:
+        if stop_flag.is_set() and item is not None:
+            return
+        if loop.is_closed():
+            stop_flag.set()
+            return
+        try:
+            loop.call_soon_threadsafe(queue.put_nowait, item)
+        except RuntimeError:
+            stop_flag.set()
+
+    def _producer() -> None:
+        try:
+            meta, token_iter = stream_document_answer(
+                doc_name,
+                pages,
+                question,
+                history,
+                provider=provider,
+                cloud_consent=cloud_consent,
+            )
+            _enqueue(("meta", meta))
+            for delta in token_iter:
+                if stop_flag.is_set():
+                    break
+                if delta:
+                    _enqueue(("delta", {"text": delta}))
+            _enqueue(("done", {"ok": True}))
+        except Exception as exc:
+            _enqueue(("error", {"error": f"Không thể tạo câu trả lời: {exc}"}))
+        finally:
+            _enqueue(None)
+
+    worker = threading.Thread(target=_producer, name="autosuite-doc-chat", daemon=True)
+    worker.start()
+
+    async def _sse_stream():
+        try:
+            while True:
+                if await request.is_disconnected():
+                    stop_flag.set()
+                    break
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=1.0)
+                except asyncio.TimeoutError:
+                    yield ": keep-alive\n\n"
+                    continue
+                if item is None:
+                    break
+                ev_name, ev_data = item
+                yield f"event: {ev_name}\ndata: {json.dumps(ev_data, ensure_ascii=False)}\n\n"
+        finally:
+            stop_flag.set()
+
+    return StreamingResponse(
+        _sse_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
+
+
 async def api_delete_job(request: Request) -> Response:
     job_id = request.path_params.get("job_id", "")
     record, err = _get_authorized_job(request, job_id)
@@ -1776,6 +1984,8 @@ routes = [
     Route("/api/jobs/{job_id}/report.{fmt}", endpoint=api_job_report, methods=["GET"]),
     Route("/api/ai/models", endpoint=api_ai_models, methods=["GET"]),
     Route("/api/jobs/{job_id}/ai-classify", endpoint=api_ai_classify, methods=["POST"]),
+    Route("/api/chat/status", endpoint=api_chat_status, methods=["GET"]),
+    Route("/api/jobs/{job_id}/chat", endpoint=api_job_chat, methods=["POST"]),
     Mount("/static", app=StaticFiles(directory=str(STATIC_DIR), check_dir=False), name="static"),
 ]
 

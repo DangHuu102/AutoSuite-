@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>AutoSuite — Chuyển đổi PDF, Word &amp; OCR tốc độ cao</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%232563eb'/%3E%3Cpath d='M10 11h10l6 6v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z' fill='%23fff'/%3E%3Cpath d='M20 11v6h6' fill='%2393c5fd'/%3E%3Cpath d='M12 21h10M12 17h6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=10">
+  <link rel="stylesheet" href="/static/styles.css?v=11">
 </head>
 <body>
   <div id="drag-overlay" class="drag-overlay" hidden aria-hidden="true">
@@ -323,6 +323,9 @@
           <button type="button" id="btn-single-quick-preview" class="btn btn-reset btn-quick-preview">
             👁 Xem trước
           </button>
+          <button type="button" id="btn-single-quick-chat" class="btn btn-reset btn-quick-chat" hidden>
+            💬 Tóm tắt &amp; Hỏi đáp
+          </button>
         </div>
         <div id="single-save-feedback" class="save-feedback" hidden></div>
       </div>
@@ -380,6 +383,46 @@
             <div id="preview-container" class="preview-container">
               <div class="muted-meta">Đang tải bản xem trước…</div>
             </div>
+          </div>
+        </details>
+
+        <details id="drawer-doc-chat" class="drawer" hidden>
+          <summary class="drawer-summary">
+            <span>💬 Trợ lý Hỏi đáp &amp; Tóm tắt tài liệu</span>
+            <span class="drawer-chevron" aria-hidden="true">▾</span>
+          </summary>
+          <div class="drawer-body doc-chat-body">
+            <div class="doc-chat-topbar">
+              <div class="doc-chat-engine-wrap">
+                <span id="doc-chat-engine-pill" class="doc-chat-engine-pill">Đang kiểm tra bộ xử lý…</span>
+                <div id="doc-chat-file-row" class="doc-chat-file-row" hidden>
+                  <label for="select-chat-output">Tài liệu:</label>
+                  <select id="select-chat-output"></select>
+                </div>
+              </div>
+              <button type="button" id="btn-chat-clear" class="btn-mini">Xóa hội thoại</button>
+            </div>
+
+            <label id="doc-chat-cloud-wrap" class="checkbox-row doc-chat-cloud-wrap" hidden>
+              <input type="checkbox" id="chk-chat-cloud-consent">
+              <span>Cho phép gửi trích đoạn trang liên quan tới OpenAI API (khi không bật Ollama cục bộ)</span>
+            </label>
+
+            <div class="doc-chat-chips" id="doc-chat-chips" aria-label="Gợi ý nhanh">
+              <button type="button" class="doc-chat-chip" data-prompt="Tóm tắt 5 ý chính quan trọng nhất của tài liệu này">Tóm tắt 5 ý chính</button>
+              <button type="button" class="doc-chat-chip" data-prompt="Trích xuất toàn bộ số liệu, số tiền và ngày tháng quan trọng trong tài liệu">Số liệu &amp; ngày quan trọng</button>
+              <button type="button" class="doc-chat-chip" data-prompt="Liệt kê các bảng biểu, danh mục hoặc điều khoản chính trong tài liệu">Bảng biểu / điều khoản</button>
+              <button type="button" class="doc-chat-chip" data-prompt="Giải thích nội dung tài liệu này thật dễ hiểu cho người mới đọc">Giải thích dễ hiểu</button>
+            </div>
+
+            <div id="doc-chat-messages" class="doc-chat-messages" role="log" aria-live="polite"></div>
+
+            <form id="form-doc-chat" class="doc-chat-form" novalidate>
+              <label for="input-doc-chat" class="sr-only">Nhập câu hỏi về tài liệu</label>
+              <input type="text" id="input-doc-chat" class="doc-chat-input" maxlength="1000" autocomplete="off" placeholder="Đặt câu hỏi về nội dung, điều khoản, số liệu trong tài liệu…">
+              <button type="submit" id="btn-chat-send" class="btn btn-cobalt btn-chat-send">Gửi</button>
+              <button type="button" id="btn-chat-stop" class="btn btn-reset btn-chat-stop" hidden>⏹ Dừng</button>
+            </form>
           </div>
         </details>
 
@@ -673,10 +716,10 @@
       </div>
     </section>
     <footer class="trust-footer">
-      <span>AutoSuite v0.5 · Xử lý tại máy chủ riêng · Tệp tạm tự xóa an toàn · Hỗ trợ Word, Excel, PowerPoint, PDF, HEIC iPhone &amp; Scan OCR A4</span>
+      <span>AutoSuite v0.6 · Xử lý tại máy chủ riêng · Tệp tạm tự xóa an toàn · Hỗ trợ Word, Excel, PowerPoint, PDF, HEIC iPhone, OCR A4 &amp; Hỏi đáp tài liệu</span>
     </footer>
   </main>
 
-  <script src="/static/app.js?v=10" defer></script>
+  <script src="/static/app.js?v=11" defer></script>
 </body>
 </html>

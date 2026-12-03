@@ -45,6 +45,11 @@
     patchDebounce: null,
     user: null,
     authChecked: false,
+    chatStatus: null,
+    chatJobKey: "",
+    chatHistory: [],
+    chatAbort: null,
+    chatStreaming: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -170,6 +175,7 @@
     btnSingleDownload: $("btn-single-download"),
     btnSingleSaveAs: $("btn-single-save-as"),
     btnSingleQuickPreview: $("btn-single-quick-preview"),
+    btnSingleQuickChat: $("btn-single-quick-chat"),
     singleSaveFeedback: $("single-save-feedback"),
     batchCard: $("batch-download-card"),
     batchElapsed: $("batch-elapsed"),
@@ -187,6 +193,19 @@
     selectPreviewOutput: $("select-preview-output"),
     linkPreviewNewtab: $("link-preview-newtab"),
     previewContainer: $("preview-container"),
+    drawerDocChat: $("drawer-doc-chat"),
+    docChatEnginePill: $("doc-chat-engine-pill"),
+    docChatFileRow: $("doc-chat-file-row"),
+    selectChatOutput: $("select-chat-output"),
+    btnChatClear: $("btn-chat-clear"),
+    docChatCloudWrap: $("doc-chat-cloud-wrap"),
+    chkChatCloudConsent: $("chk-chat-cloud-consent"),
+    docChatChips: $("doc-chat-chips"),
+    docChatMessages: $("doc-chat-messages"),
+    formDocChat: $("form-doc-chat"),
+    inputDocChat: $("input-doc-chat"),
+    btnChatSend: $("btn-chat-send"),
+    btnChatStop: $("btn-chat-stop"),
     drawerAi: $("drawer-ai"),
     aiProvider: $("ai-provider"),
     aiOllamaWrap: $("ai-ollama-model-wrap"),
@@ -1630,6 +1649,11 @@
       };
 
       els.btnSingleQuickPreview.onclick = () => openQuickPreview(out.output_id);
+      if (els.btnSingleQuickChat) {
+        const canChat = !isImg;
+        els.btnSingleQuickChat.hidden = !canChat;
+        els.btnSingleQuickChat.onclick = () => openQuickDocChat(out.output_id);
+      }
     } else {
       els.singleCard.hidden = true;
       els.batchCard.hidden = false;
@@ -1791,6 +1815,7 @@
       els.selectPreviewOutput.value = prevSelected;
     }
     els.previewSelectorRow.hidden = outputs.length <= 1;
+    setupDocChatForJob(job, outputs, !isImg);
     renderAiSuggestions(job);
 
     if (wasPreviewOpen) {
@@ -1948,10 +1973,316 @@
     }
   }
 
+  // Document Q&A & Summarization Chatbot
+  function stopActiveDocChat() {
+    if (state.chatAbort) {
+      try {
+        state.chatAbort.abort();
+      } catch (_) {}
+      state.chatAbort = null;
+    }
+    state.chatStreaming = false;
+    if (els.btnChatSend) els.btnChatSend.hidden = false;
+    if (els.btnChatStop) els.btnChatStop.hidden = true;
+    if (els.inputDocChat) els.inputDocChat.disabled = false;
+  }
+
+  async function refreshDocChatStatus() {
+    if (!els.docChatEnginePill) return;
+    try {
+      const res = await fetch("/api/chat/status", { cache: "no-store" });
+      if (!res.ok) throw new Error("status");
+      const info = await res.json();
+      state.chatStatus = info;
+      els.docChatEnginePill.className = "doc-chat-engine-pill";
+      if (info.active_mode === "ollama") {
+        els.docChatEnginePill.classList.add("local");
+        els.docChatEnginePill.textContent = `● ${info.label}`;
+      } else if (info.active_mode === "openai") {
+        els.docChatEnginePill.classList.add("cloud");
+        els.docChatEnginePill.textContent = `● ${info.label}`;
+      } else {
+        els.docChatEnginePill.textContent = `● ${info.label || "Trích xuất nhanh cục bộ"}`;
+      }
+      if (els.docChatCloudWrap) {
+        els.docChatCloudWrap.hidden = !(info.openai_ready && !info.preferred_ollama_model);
+      }
+    } catch (_) {
+      els.docChatEnginePill.className = "doc-chat-engine-pill";
+      els.docChatEnginePill.textContent = "● Trích xuất nhanh cục bộ";
+      if (els.docChatCloudWrap) els.docChatCloudWrap.hidden = true;
+    }
+  }
+
+  function appendFormattedInline(parent, text) {
+    const tokenRe = /(\*\*[^*]+\*\*|\[Trang\s+\d+\]|_[^_]+_)/g;
+    let lastIdx = 0;
+    let match;
+    while ((match = tokenRe.exec(text)) !== null) {
+      if (match.index > lastIdx) {
+        parent.appendChild(document.createTextNode(text.slice(lastIdx, match.index)));
+      }
+      const tok = match[0];
+      if (tok.startsWith("**") && tok.endsWith("**")) {
+        const strong = document.createElement("strong");
+        strong.textContent = tok.slice(2, -2);
+        parent.appendChild(strong);
+      } else if (tok.startsWith("[Trang")) {
+        const badge = document.createElement("span");
+        badge.className = "chat-cite-badge";
+        badge.textContent = tok;
+        parent.appendChild(badge);
+      } else if (tok.startsWith("_") && tok.endsWith("_")) {
+        const em = document.createElement("em");
+        em.textContent = tok.slice(1, -1);
+        parent.appendChild(em);
+      } else {
+        parent.appendChild(document.createTextNode(tok));
+      }
+      lastIdx = match.index + tok.length;
+    }
+    if (lastIdx < text.length) {
+      parent.appendChild(document.createTextNode(text.slice(lastIdx)));
+    }
+  }
+
+  function renderSafeChatText(container, text) {
+    container.textContent = "";
+    const lines = String(text || "").split(/\r?\n/);
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      if (/^[-•*]\s+/.test(line)) {
+        const div = document.createElement("div");
+        div.className = "chat-bullet";
+        appendFormattedInline(div, line.replace(/^[-•*]\s+/, ""));
+        container.appendChild(div);
+      } else {
+        const div = document.createElement("div");
+        div.className = "chat-line";
+        appendFormattedInline(div, line);
+        container.appendChild(div);
+      }
+    }
+  }
+
+  function renderDocChatEmptyState() {
+    if (!els.docChatMessages) return;
+    els.docChatMessages.textContent = "";
+    const hint = document.createElement("div");
+    hint.className = "chat-empty-hint";
+    hint.textContent =
+      "Chọn một gợi ý nhanh bên trên hoặc nhập câu hỏi bất kỳ — câu trả lời trích dẫn đúng số trang trong tài liệu của bạn.";
+    els.docChatMessages.appendChild(hint);
+  }
+
+  function appendChatBubble(role, text, metaLabel) {
+    const empty = els.docChatMessages.querySelector(".chat-empty-hint");
+    if (empty) empty.remove();
+
+    const bubble = document.createElement("div");
+    bubble.className = `chat-bubble ${role}`;
+
+    let metaEl = null;
+    if (role === "assistant") {
+      metaEl = document.createElement("div");
+      metaEl.className = "chat-bubble-meta";
+      metaEl.textContent = metaLabel || "Trợ lý tài liệu";
+      bubble.appendChild(metaEl);
+    }
+
+    const body = document.createElement("div");
+    if (role === "user") {
+      body.textContent = text;
+    } else {
+      renderSafeChatText(body, text);
+    }
+    bubble.appendChild(body);
+    els.docChatMessages.appendChild(bubble);
+    els.docChatMessages.scrollTop = els.docChatMessages.scrollHeight;
+    return { bubble, metaEl, body };
+  }
+
+  function setupDocChatForJob(job, outputs, eligible) {
+    if (!els.drawerDocChat) return;
+    stopActiveDocChat();
+    els.drawerDocChat.hidden = !eligible;
+    if (!eligible) return;
+
+    const prevOut = els.selectChatOutput ? els.selectChatOutput.value : "";
+    if (els.selectChatOutput) {
+      els.selectChatOutput.textContent = "";
+      outputs.forEach((o) => {
+        const opt = document.createElement("option");
+        opt.value = o.output_id;
+        opt.textContent = o.final_name;
+        els.selectChatOutput.appendChild(opt);
+      });
+      if (prevOut && outputs.some((o) => o.output_id === prevOut)) {
+        els.selectChatOutput.value = prevOut;
+      }
+    }
+    if (els.docChatFileRow) {
+      els.docChatFileRow.hidden = outputs.length <= 1;
+    }
+    const activeOutId = (els.selectChatOutput && els.selectChatOutput.value) || outputs[0].output_id;
+    const newKey = `${job.job_id}:${activeOutId}`;
+    if (state.chatJobKey !== newKey) {
+      state.chatJobKey = newKey;
+      state.chatHistory = [];
+      renderDocChatEmptyState();
+    }
+  }
+
+  function openQuickDocChat(outputId) {
+    if (!els.drawerDocChat || els.drawerDocChat.hidden) return;
+    if (outputId && els.selectChatOutput) {
+      els.selectChatOutput.value = outputId;
+      const job = state.currentJob;
+      if (job) {
+        const key = `${job.job_id}:${outputId}`;
+        if (state.chatJobKey !== key) {
+          state.chatJobKey = key;
+          state.chatHistory = [];
+          renderDocChatEmptyState();
+        }
+      }
+    }
+    els.drawerDocChat.open = true;
+    refreshDocChatStatus();
+    els.drawerDocChat.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if (els.inputDocChat) els.inputDocChat.focus();
+  }
+
+  async function sendDocChatMessage(rawQuestion) {
+    const job = state.currentJob;
+    if (!job || !job.outputs || !job.outputs.length || state.chatStreaming) return;
+    const question = String(rawQuestion || "").trim();
+    if (!question) return;
+
+    const outputId = (els.selectChatOutput && els.selectChatOutput.value) || job.outputs[0].output_id;
+    if (!state.chatStatus) {
+      await refreshDocChatStatus();
+    }
+
+    const controller = new AbortController();
+    state.chatAbort = controller;
+    state.chatStreaming = true;
+    els.btnChatSend.hidden = true;
+    els.btnChatStop.hidden = false;
+    els.inputDocChat.value = "";
+    els.inputDocChat.disabled = true;
+
+    appendChatBubble("user", question);
+    const assistantUi = appendChatBubble("assistant", "Đang đọc nội dung tài liệu…", "Đang xử lý…");
+    let fullReply = "";
+
+    try {
+      const res = await fetch(`/api/jobs/${job.job_id}/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          output_id: outputId,
+          message: question,
+          history: state.chatHistory.slice(-6),
+          provider: "auto",
+          cloud_consent: Boolean(els.chkChatCloudConsent && els.chkChatCloudConsent.checked),
+        }),
+      });
+
+      if (!res.ok) {
+        let errMsg = "Không thể trả lời câu hỏi lúc này.";
+        try {
+          const errJson = await res.json();
+          if (errJson && errJson.error) errMsg = errJson.error;
+        } catch (_) {}
+        assistantUi.bubble.className = "chat-bubble error";
+        if (assistantUi.metaEl) assistantUi.metaEl.remove();
+        assistantUi.body.textContent = errMsg;
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+      let currentEvent = "message";
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const frames = buffer.split("\n\n");
+        buffer = frames.pop() || "";
+
+        for (const frame of frames) {
+          let evName = currentEvent;
+          const dataLines = [];
+          for (const line of frame.split(/\r?\n/)) {
+            if (line.startsWith("event:")) {
+              evName = line.slice(6).trim();
+            } else if (line.startsWith("data:")) {
+              dataLines.push(line.slice(5).trim());
+            }
+          }
+          if (!dataLines.length) continue;
+          let parsed = null;
+          try {
+            parsed = JSON.parse(dataLines.join("\n"));
+          } catch (_) {
+            continue;
+          }
+          if (evName === "meta" && parsed) {
+            const pagesTag =
+              Array.isArray(parsed.cited_pages) && parsed.cited_pages.length
+                ? ` · Tham khảo trang ${parsed.cited_pages.join(", ")}`
+                : "";
+            if (assistantUi.metaEl) {
+              assistantUi.metaEl.textContent = `${parsed.engine_label || "Trợ lý tài liệu"}${pagesTag}`;
+            }
+          } else if (evName === "delta" && parsed && parsed.text) {
+            fullReply += parsed.text;
+            renderSafeChatText(assistantUi.body, fullReply);
+            els.docChatMessages.scrollTop = els.docChatMessages.scrollHeight;
+          } else if (evName === "error" && parsed && parsed.error) {
+            assistantUi.bubble.className = "chat-bubble error";
+            assistantUi.body.textContent = parsed.error;
+          }
+        }
+      }
+
+      if (fullReply.trim()) {
+        state.chatHistory.push({ role: "user", content: question });
+        state.chatHistory.push({ role: "assistant", content: fullReply.trim() });
+        if (state.chatHistory.length > 12) {
+          state.chatHistory = state.chatHistory.slice(-12);
+        }
+      } else if (assistantUi.body.textContent === "Đang đọc nội dung tài liệu…") {
+        assistantUi.body.textContent = "Đã dừng tạo câu trả lời.";
+      }
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        if (!fullReply.trim()) {
+          assistantUi.body.textContent = "Đã dừng trả lời theo yêu cầu.";
+        }
+      } else {
+        assistantUi.bubble.className = "chat-bubble error";
+        if (assistantUi.metaEl) assistantUi.metaEl.remove();
+        assistantUi.body.textContent = "Kết nối trợ lý bị gián đoạn. Vui lòng thử lại.";
+      }
+    } finally {
+      stopActiveDocChat();
+      if (els.inputDocChat) els.inputDocChat.focus();
+    }
+  }
+
   async function resetToUpload(deleteServerJob = true, restoreLastFiles = false) {
     cleanupActiveTransport();
+    stopActiveDocChat();
     const oldJob = state.currentJob;
     state.currentJob = null;
+    state.chatJobKey = "";
+    state.chatHistory = [];
     state.files = restoreLastFiles ? [...state.lastSubmittedFiles] : [];
     if (!restoreLastFiles && state.mode !== "auto") {
       setMode("auto");
@@ -1967,6 +2298,46 @@
   }
 
   // Event Wiring
+  if (els.drawerDocChat) {
+    els.drawerDocChat.addEventListener("toggle", () => {
+      if (els.drawerDocChat.open) {
+        refreshDocChatStatus();
+      }
+    });
+  }
+  if (els.selectChatOutput) {
+    els.selectChatOutput.addEventListener("change", () => {
+      stopActiveDocChat();
+      const job = state.currentJob;
+      state.chatJobKey = job ? `${job.job_id}:${els.selectChatOutput.value}` : "";
+      state.chatHistory = [];
+      renderDocChatEmptyState();
+    });
+  }
+  if (els.btnChatClear) {
+    els.btnChatClear.addEventListener("click", () => {
+      stopActiveDocChat();
+      state.chatHistory = [];
+      renderDocChatEmptyState();
+    });
+  }
+  if (els.btnChatStop) {
+    els.btnChatStop.addEventListener("click", () => stopActiveDocChat());
+  }
+  if (els.docChatChips) {
+    els.docChatChips.querySelectorAll(".doc-chat-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const prompt = chip.getAttribute("data-prompt");
+        if (prompt) sendDocChatMessage(prompt);
+      });
+    });
+  }
+  if (els.formDocChat) {
+    els.formDocChat.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      if (els.inputDocChat) sendDocChatMessage(els.inputDocChat.value);
+    });
+  }
   document.querySelectorAll(".tool-tab").forEach((btn) => {
     btn.addEventListener("click", () => setMode(btn.dataset.mode));
   });

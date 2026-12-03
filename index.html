@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="vi" data-mode="auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>AutoSuite — Xử lý PDF, Ảnh A4 &amp; Hỏi đáp tài liệu trực tiếp trên trình duyệt</title>
+  <meta name="description" content="AutoSuite: Ghép PDF, Ảnh thành PDF A4, Nén PDF, Tách/Xoay PDF, PDF sang Ảnh và Hỏi đáp tài liệu 100% trực tiếp trên trình duyệt, không gửi tệp lên mạng.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%232563eb'/%3E%3Cpath d='M10 11h10l6 6v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z' fill='%23fff'/%3E%3Cpath d='M20 11v6h6' fill='%2393c5fd'/%3E%3Cpath d='M12 21h10M12 17h6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css?v=1">
+</head>
+<body>
+  <div id="drag-overlay" class="drag-overlay" hidden aria-hidden="true">
+    <div class="drag-overlay-box">
+      <div class="drag-overlay-icon" aria-hidden="true">
+        <svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+          <polyline points="7 10 12 15 17 10"/>
+          <line x1="12" y1="15" x2="12" y2="3"/>
+        </svg>
+      </div>
+      <div class="drag-overlay-title">Thả tệp vào bất kỳ đâu để thêm ngay</div>
+      <div class="drag-overlay-sub">Xử lý 100% ngay trong trình duyệt — tệp của bạn không rời khỏi thiết bị</div>
+    </div>
+  </div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#upload" id="brand-home" aria-label="AutoSuite Trang chủ">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <polyline points="14 2 14 8 20 8"/>
+            <line x1="9" y1="15" x2="15" y2="15"/>
+            <line x1="9" y1="11" x2="12" y2="11"/>
+          </svg>
+        </span>
+        <span class="brand-name">AutoSuite</span>
+      </a>
+
+      <nav class="header-actions" aria-label="Cấu hình kết nối">
+        <button type="button" id="btn-open-server-modal" class="runtime-pill" title="Kết nối máy chủ AutoSuite (Local / VPS) để mở khóa Word ↔ PDF và OCR tiếng Việt">
+          <span class="runtime-dot" aria-hidden="true"></span>
+          <span id="runtime-pill-label">Trình duyệt · 100% riêng tư</span>
+        </button>
+        <a href="https://github.com/DangHuu102/AutoSuite-" target="_blank" rel="noopener" class="btn-header-ghost">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="stage">
+    <div id="stepper-bar" class="step-pills-stage" aria-label="Tiến trình 3 bước">
+      <span class="step-pill active" id="step-pill-1"><span class="step-num">1</span>Chọn tệp</span>
+      <span class="step-line" aria-hidden="true"></span>
+      <span class="step-pill" id="step-pill-2"><span class="step-num">2</span>Xử lý</span>
+      <span class="step-line" aria-hidden="true"></span>
+      <span class="step-pill" id="step-pill-3"><span class="step-num">3</span>Tải xuống</span>
+    </div>
+
+    <div id="tool-bar-wrap" class="tool-tabs-wrap">
+      <div class="tool-tabs" role="tablist" aria-label="Chọn công cụ xử lý">
+        <button type="button" class="tool-tab active" role="tab" aria-selected="true" data-mode="auto">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+          <span>Tự động</span>
+        </button>
+        <button type="button" class="tool-tab" role="tab" aria-selected="false" data-mode="merge">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+          <span>Ghép PDF / Ảnh</span>
+        </button>
+        <button type="button" class="tool-tab" role="tab" aria-selected="false" data-mode="ocr2pdf">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
+          <span>Ảnh → PDF A4</span>
+        </button>
+        <button type="button" class="tool-tab" role="tab" aria-selected="false" data-mode="compresspdf">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+          <span>Nén PDF</span>
+        </button>
+        <button type="button" class="tool-tab" role="tab" aria-selected="false" data-mode="splitpdf">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+          <span>Tách / Xoay PDF</span>
+        </button>
+        <button type="button" class="tool-tab" role="tab" aria-selected="false" data-mode="pdf2img">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+          <span>PDF → Ảnh</span>
+        </button>
+        <button type="button" class="tool-tab" role="tab" aria-selected="false" data-mode="office2pdf">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          <span>Word / Office → PDF</span>
+          <span class="tab-server-tag" data-server-badge>Server</span>
+        </button>
+        <button type="button" class="tool-tab" role="tab" aria-selected="false" data-mode="pdf2word">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span>PDF → Word</span>
+          <span class="tab-server-tag" data-server-badge>Server</span>
+        </button>
+      </div>
+    </div>
+
+    <div id="global-toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+    <!-- VIEW 1: UPLOAD -->
+    <section id="view-upload" class="view-panel">
+      <div class="hero-copy">
+        <h1 id="hero-title">Xử lý PDF &amp; Ảnh chuẩn A4 ngay trên trình duyệt</h1>
+        <p id="hero-subtitle">Ghép PDF, chuyển ảnh thành PDF A4, nén nhẹ, tách/xoay trang, xuất ảnh PNG/JPG và tóm tắt tài liệu — 100% miễn phí, không gửi tệp lên máy chủ.</p>
+      </div>
+
+      <div id="server-needed-card" class="server-needed-card" hidden>
+        <h3 id="server-needed-title">Tính năng này cần kết nối máy chủ AutoSuite</h3>
+        <p id="server-needed-desc">Chuyển đổi Word/Excel/PowerPoint ↔ PDF giữ bảng và OCR tiếng Việt cần LibreOffice &amp; Tesseract trên máy chủ AutoSuite của riêng bạn (Docker hoặc chạy cục bộ trên Windows).</p>
+        <code class="cmd-snippet">OFFICEFLOW_CORS_ORIGINS=https://danghuu102.github.io docker compose up -d</code>
+        <div class="server-needed-actions">
+          <button type="button" id="btn-connect-from-card" class="btn btn-cobalt">🔗 Kết nối máy chủ AutoSuite</button>
+          <button type="button" id="btn-switch-browser-tool" class="btn btn-reset">Dùng công cụ trình duyệt ngay</button>
+        </div>
+      </div>
+
+      <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Chọn hoặc thả tệp tài liệu vào đây">
+        <input id="file-input" type="file" multiple hidden accept=".pdf,.png,.jpg,.jpeg,.jfif,.webp,.bmp,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.rtf">
+        <div class="dropzone-icon" aria-hidden="true">
+          <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="17 8 12 3 7 8"/>
+            <line x1="12" y1="3" x2="12" y2="15"/>
+          </svg>
+        </div>
+        <div id="dropzone-headline" class="dropzone-headline">Kéo thả tệp PDF hoặc Ảnh vào đây</div>
+        <div id="dropzone-hint" class="dropzone-hint">Hỗ trợ PDF, PNG, JPG, WebP, BMP · Hoặc dán ảnh chụp màn hình bằng Ctrl+V</div>
+        <button type="button" id="btn-pick-files" class="btn btn-cobalt btn-hero-pick">Chọn tệp từ máy</button>
+      </div>
+
+      <div class="upload-subbar">
+        <label class="autostart-toggle" title="Tự động xử lý ngay sau khi chọn tệp">
+          <input type="checkbox" id="chk-autostart">
+          <span>Tự chạy ngay khi thả tệp</span>
+        </label>
+        <span class="paste-hint">Mẹo: Nhấn <kbd>Ctrl</kbd>+<kbd>V</kbd> để dán ảnh chụp màn hình thành PDF A4</span>
+      </div>
+
+      <div id="staged-panel" class="card staged-card" hidden>
+        <div class="staged-header">
+          <div class="staged-header-left">
+            <span id="auto-route-chip" class="route-chip"></span>
+            <span id="staged-total-size" class="muted-meta"></span>
+          </div>
+          <div class="staged-header-right">
+            <button type="button" id="btn-add-more" class="btn-mini">+ Thêm tệp</button>
+            <button type="button" id="btn-clear-files" class="btn-mini danger-text">Xóa hết</button>
+          </div>
+        </div>
+
+        <div id="validation-banner" class="alert alert-error" hidden role="alert"></div>
+
+        <div id="route-options-bar" class="route-options-bar" hidden>
+          <div id="opt-compress-level" class="option-group" hidden>
+            <span class="option-label">Mức nén PDF:</span>
+            <div class="choice-pills">
+              <button type="button" class="choice-pill active" data-compress-level="balanced">Tối ưu cấu trúc (giữ sắc nét)</button>
+              <button type="button" class="choice-pill" data-compress-level="strong">Nén mạnh (giảm tối đa dung lượng)</button>
+            </div>
+          </div>
+
+          <div id="opt-split-controls" class="option-group split-controls-wrap" hidden>
+            <label for="input-page-ranges" class="option-label">Trang cần trích:</label>
+            <input type="text" id="input-page-ranges" class="inline-text-input" placeholder="VD: 1-3, 5 (để trống = tất cả)" maxlength="120" autocomplete="off">
+            <label for="select-rotation" class="option-label">Xoay:</label>
+            <select id="select-rotation" class="inline-select">
+              <option value="0">Giữ nguyên (0°)</option>
+              <option value="90">Xoay phải 90°</option>
+              <option value="180">Lật ngược 180°</option>
+              <option value="270">Xoay trái 90°</option>
+            </select>
+            <label class="checkbox-row">
+              <input type="checkbox" id="chk-split-each">
+              <span>Tách mỗi trang thành 1 tệp PDF riêng</span>
+            </label>
+          </div>
+
+          <div id="opt-img-format" class="option-group" hidden>
+            <span class="option-label">Định dạng ảnh xuất:</span>
+            <div class="choice-pills">
+              <button type="button" class="choice-pill active" data-img-format="png">PNG sắc nét</button>
+              <button type="button" class="choice-pill" data-img-format="jpg">JPG nhẹ hơn</button>
+            </div>
+          </div>
+
+          <div id="opt-image-merge" class="option-group" hidden>
+            <span class="option-label">Nhiều ảnh:</span>
+            <div class="choice-pills">
+              <button type="button" class="choice-pill active" data-img-merge="true">Gộp thành 1 tệp PDF A4</button>
+              <button type="button" class="choice-pill" data-img-merge="false">Mỗi ảnh 1 tệp PDF riêng</button>
+            </div>
+          </div>
+
+          <div id="opt-merged-name-wrap" class="option-group" hidden>
+            <label for="input-merged-name" class="option-label">Tên tệp gộp:</label>
+            <input type="text" id="input-merged-name" class="inline-text-input" value="Tai-lieu-gop.pdf" maxlength="120" autocomplete="off">
+          </div>
+        </div>
+
+        <div id="reorder-hint" class="reorder-hint" hidden>
+          ↕ Kéo thả thẻ tệp hoặc bấm mũi tên để sắp xếp thứ tự trang trước khi gộp PDF
+        </div>
+
+        <ul id="staged-file-list" class="staged-file-list" aria-label="Danh sách tệp đã chọn"></ul>
+
+        <div class="staged-cta-row">
+          <button type="button" id="btn-start-convert" class="btn btn-cobalt btn-cta-main">
+            Bắt đầu xử lý ngay →
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: CONVERTING -->
+    <section id="view-converting" class="view-panel" hidden>
+      <div class="card progress-card">
+        <div class="progress-top-meta">
+          <span id="progress-phase-label" class="phase-pill">Đang xử lý…</span>
+          <span class="progress-right-meta">
+            <span id="progress-elapsed" class="elapsed-meta">0.0s</span>
+            <span id="progress-percent" class="percent-readout">0%</span>
+          </span>
+        </div>
+
+        <h2 id="progress-headline" class="progress-headline">Đang xử lý tài liệu ngay trên trình duyệt…</h2>
+        <p id="progress-subtext" class="progress-subtext">Dữ liệu không rời khỏi máy của bạn.</p>
+
+        <div class="progress-bar-outer" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-bar-outer">
+          <div id="progress-bar-fill" class="progress-bar-fill" style="width: 6%"></div>
+        </div>
+
+        <div class="progress-actions">
+          <button type="button" id="btn-cancel-job" class="btn btn-reset">Hủy xử lý</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: DOWNLOAD & DOC Q&A -->
+    <section id="view-download" class="view-panel" hidden>
+      <div id="download-issues-box" class="issues-stack" hidden></div>
+
+      <!-- Single-File Hero Download Card -->
+      <div id="single-download-card" class="card hero-download-card" hidden>
+        <div class="ready-banner">
+          <span class="ready-pill">✓ Sẵn sàng tải xuống</span>
+          <span id="single-elapsed" class="elapsed-meta"></span>
+        </div>
+
+        <div class="file-identity">
+          <div id="single-ext-badge" class="ext-icon-badge pdf">PDF</div>
+          <div class="file-edit-wrap">
+            <label for="single-name-stem" class="sr-only">Đổi tên tệp trước khi tải</label>
+            <div class="stem-input-group">
+              <input type="text" id="single-name-stem" class="name-stem-input" maxlength="160" spellcheck="false" autocomplete="off">
+              <span id="single-ext-locked" class="ext-locked-pill">.pdf</span>
+            </div>
+            <div id="single-meta-chips" class="meta-chips"></div>
+          </div>
+        </div>
+
+        <div class="download-actions-row">
+          <a id="btn-single-download" href="#" download class="btn btn-emerald btn-download-main">
+            ⬇ Tải xuống máy
+          </a>
+          <button type="button" id="btn-single-save-as" class="btn btn-outline-cobalt btn-save-picker" hidden>
+            Chọn vị trí lưu (Save As…)
+          </button>
+          <button type="button" id="btn-single-quick-preview" class="btn btn-reset btn-quick-preview">
+            👁 Xem trước
+          </button>
+          <button type="button" id="btn-single-quick-chat" class="btn btn-reset btn-quick-chat" hidden>
+            💬 Tóm tắt &amp; Hỏi đáp
+          </button>
+        </div>
+        <div id="single-save-feedback" class="save-feedback" hidden></div>
+      </div>
+
+      <!-- Multi-File Batch Download Card -->
+      <div id="batch-download-card" class="card hero-download-card" hidden>
+        <div class="ready-banner">
+          <span class="ready-pill">✓ Đã xử lý xong lô tài liệu</span>
+          <span id="batch-elapsed" class="elapsed-meta"></span>
+        </div>
+
+        <div class="batch-hero-top">
+          <div>
+            <h2 id="batch-summary-title" class="batch-title">Đã sẵn sàng tải xuống</h2>
+            <p class="batch-sub">Tải toàn bộ dưới dạng tệp nén .ZIP hoặc lưu từng tệp bên dưới.</p>
+          </div>
+          <div class="batch-actions-row">
+            <button type="button" id="btn-batch-zip" class="btn btn-emerald btn-download-main">
+              ⬇ Tải tất cả (.ZIP)
+            </button>
+          </div>
+        </div>
+
+        <ul id="batch-output-list" class="batch-output-list" aria-label="Danh sách tệp kết quả"></ul>
+      </div>
+
+      <!-- Preview & Document Q&A Drawers -->
+      <div id="optional-drawers" class="drawers-stack" hidden>
+        <details id="drawer-preview" class="drawer">
+          <summary class="drawer-summary">
+            <span>👁 Xem trước nội dung tài liệu</span>
+            <span class="drawer-chevron" aria-hidden="true">▾</span>
+          </summary>
+          <div class="drawer-body">
+            <div class="preview-toolbar">
+              <div id="preview-selector-row" class="preview-selector-row" hidden>
+                <label for="select-preview-output">Chọn tệp xem trước:</label>
+                <select id="select-preview-output"></select>
+              </div>
+              <a id="link-preview-newtab" href="#" target="_blank" rel="noopener" class="btn-mini preview-newtab-link" hidden>
+                Mở trong tab mới ↗
+              </a>
+            </div>
+            <div id="preview-container" class="preview-container">
+              <div class="muted-meta">Bấm mở để xem trước tài liệu.</div>
+            </div>
+          </div>
+        </details>
+
+        <details id="drawer-doc-chat" class="drawer" hidden>
+          <summary class="drawer-summary">
+            <span>💬 Trợ lý Hỏi đáp &amp; Tóm tắt tài liệu</span>
+            <span class="drawer-chevron" aria-hidden="true">▾</span>
+          </summary>
+          <div class="drawer-body doc-chat-body">
+            <div class="doc-chat-topbar">
+              <div class="doc-chat-engine-wrap">
+                <span id="doc-chat-engine-pill" class="doc-chat-engine-pill local">● Trích xuất nhanh trực tiếp trên trình duyệt</span>
+                <div id="doc-chat-file-row" class="doc-chat-file-row" hidden>
+                  <label for="select-chat-output">Tài liệu:</label>
+                  <select id="select-chat-output"></select>
+                </div>
+              </div>
+              <button type="button" id="btn-chat-clear" class="btn-mini">Xóa hội thoại</button>
+            </div>
+
+            <div class="doc-chat-chips" id="doc-chat-chips" aria-label="Gợi ý nhanh">
+              <button type="button" class="doc-chat-chip" data-prompt="Tóm tắt 5 ý chính quan trọng nhất của tài liệu này">Tóm tắt 5 ý chính</button>
+              <button type="button" class="doc-chat-chip" data-prompt="Trích xuất toàn bộ số liệu, số tiền và ngày tháng quan trọng trong tài liệu">Số liệu &amp; ngày quan trọng</button>
+              <button type="button" class="doc-chat-chip" data-prompt="Liệt kê các bảng biểu, danh mục hoặc điều khoản chính trong tài liệu">Bảng biểu / điều khoản</button>
+            </div>
+
+            <div id="doc-chat-messages" class="doc-chat-messages" role="log" aria-live="polite"></div>
+
+            <form id="form-doc-chat" class="doc-chat-form" novalidate>
+              <label for="input-doc-chat" class="sr-only">Nhập câu hỏi về tài liệu</label>
+              <input type="text" id="input-doc-chat" class="doc-chat-input" maxlength="1000" autocomplete="off" placeholder="Đặt câu hỏi hoặc nhập từ khóa cần tìm trong tài liệu PDF…">
+              <button type="submit" id="btn-chat-send" class="btn btn-cobalt btn-chat-send">Gửi</button>
+            </form>
+          </div>
+        </details>
+      </div>
+
+      <div class="download-footer-bar">
+        <button type="button" id="btn-convert-another" class="btn btn-reset">← Xử lý tài liệu khác</button>
+      </div>
+    </section>
+
+    <footer class="trust-footer">
+      <span>AutoSuite GitHub Pages Edition · Ghép PDF, Ảnh A4, Nén PDF, Tách/Xoay, PDF→Ảnh &amp; Hỏi đáp chạy 100% trên trình duyệt · Kết nối máy chủ AutoSuite để dùng thêm Word ↔ PDF &amp; OCR tiếng Việt</span>
+    </footer>
+  </main>
+
+  <!-- Server Connection Modal -->
+  <div id="server-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="server-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="server-modal-title">Kết nối Máy chủ AutoSuite (Tùy chọn)</h2>
+        <button type="button" id="btn-close-server-modal" class="btn-mini">Đóng</button>
+      </div>
+      <p class="modal-desc">
+        Các công cụ PDF &amp; Ảnh đã hoạt động sẵn 100% trên trình duyệt. Nếu bạn chạy thêm máy chủ AutoSuite (trên máy tính cá nhân hoặc VPS Docker) với <code>OFFICEFLOW_CORS_ORIGINS=https://danghuu102.github.io</code>, hãy nhập địa chỉ bên dưới để mở khóa <strong>Word/Excel/PPT → PDF</strong>, <strong>PDF → Word giữ bảng</strong>, <strong>OCR tiếng Việt</strong> và <strong>Ollama AI</strong>.
+      </p>
+      <div class="modal-field">
+        <label for="input-server-url">Địa chỉ máy chủ AutoSuite</label>
+        <input type="url" id="input-server-url" placeholder="VD: http://127.0.0.1:8501 hoặc https://autosuite.domain.com" autocomplete="off">
+      </div>
+      <div id="server-modal-status" class="modal-status" hidden></div>
+      <div class="modal-actions">
+        <button type="button" id="btn-disconnect-server" class="btn btn-reset" hidden>Ngắt kết nối (về chế độ Trình duyệt)</button>
+        <button type="button" id="btn-test-connect-server" class="btn btn-cobalt">Kiểm tra &amp; Lưu kết nối</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js?v=1" defer></script>
+</body>
+</html>

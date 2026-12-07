@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <title>AutoSuite — Xử lý PDF, Ảnh A4 &amp; Hỏi đáp tài liệu trực tiếp trên trình duyệt</title>
-  <meta name="description" content="AutoSuite: Ghép PDF, Ảnh thành PDF A4, Nén PDF, Tách/Xoay PDF, PDF sang Ảnh và Hỏi đáp tài liệu 100% trực tiếp trên trình duyệt, không gửi tệp lên mạng.">
+  <title>AutoSuite — Chuyển đổi PDF, Word, Excel, OCR tiếng Việt &amp; Hỏi đáp tài liệu</title>
+  <meta name="description" content="AutoSuite chạy trực tiếp trên GitHub Pages: Word/Excel sang PDF, PDF sang Word giữ bảng, Scan/Ảnh sang PDF OCR tiếng Việt, Ghép/Nén/Tách/Xoay PDF, PDF sang Ảnh và Hỏi đáp tài liệu 100% miễn phí, không gửi tệp lên mạng.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%232563eb'/%3E%3Cpath d='M10 11h10l6 6v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z' fill='%23fff'/%3E%3Cpath d='M20 11v6h6' fill='%2393c5fd'/%3E%3Cpath d='M12 21h10M12 17h6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./styles.css?v=1">
+  <link rel="stylesheet" href="./styles.css?v=2">
 </head>
 <body>
   <div id="drag-overlay" class="drag-overlay" hidden aria-hidden="true">
@@ -20,7 +20,7 @@
         </svg>
       </div>
       <div class="drag-overlay-title">Thả tệp vào bất kỳ đâu để thêm ngay</div>
-      <div class="drag-overlay-sub">Xử lý 100% ngay trong trình duyệt — tệp của bạn không rời khỏi thiết bị</div>
+      <div class="drag-overlay-sub">Xử lý 100% ngay trên trình duyệt — tệp của bạn không rời khỏi thiết bị</div>
     </div>
   </div>
 
@@ -39,9 +39,9 @@
       </a>
 
       <nav class="header-actions" aria-label="Cấu hình kết nối">
-        <button type="button" id="btn-open-server-modal" class="runtime-pill" title="Kết nối máy chủ AutoSuite (Local / VPS) để mở khóa Word ↔ PDF và OCR tiếng Việt">
+        <button type="button" id="btn-open-server-modal" class="runtime-pill" title="Mọi công cụ đã chạy sẵn 100% trên trình duyệt. Bấm để tùy chọn kết nối máy chủ riêng (LibreOffice / Ollama).">
           <span class="runtime-dot" aria-hidden="true"></span>
-          <span id="runtime-pill-label">Trình duyệt · 100% riêng tư</span>
+          <span id="runtime-pill-label">Chạy trực tiếp · 100% riêng tư</span>
         </button>
         <a href="https://github.com/DangHuu102/AutoSuite-" target="_blank" rel="noopener" class="btn-header-ghost">GitHub</a>
       </nav>
@@ -63,13 +63,21 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
           <span>Tự động</span>
         </button>
-        <button type="button" class="tool-tab" role="tab" aria-selected="false" data-mode="merge">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-          <span>Ghép PDF / Ảnh</span>
+        <button type="button" class="tool-tab" role="tab" aria-selected="false" data-mode="office2pdf">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          <span>Word / Excel → PDF</span>
+        </button>
+        <button type="button" class="tool-tab" role="tab" aria-selected="false" data-mode="pdf2word">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span>PDF → Word</span>
         </button>
         <button type="button" class="tool-tab" role="tab" aria-selected="false" data-mode="ocr2pdf">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
-          <span>Ảnh → PDF A4</span>
+          <span>Scan / Ảnh → PDF OCR</span>
+        </button>
+        <button type="button" class="tool-tab" role="tab" aria-selected="false" data-mode="merge">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+          <span>Ghép PDF / Ảnh</span>
         </button>
         <button type="button" class="tool-tab" role="tab" aria-selected="false" data-mode="compresspdf">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
@@ -83,16 +91,6 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
           <span>PDF → Ảnh</span>
         </button>
-        <button type="button" class="tool-tab" role="tab" aria-selected="false" data-mode="office2pdf">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-          <span>Word / Office → PDF</span>
-          <span class="tab-server-tag" data-server-badge>Server</span>
-        </button>
-        <button type="button" class="tool-tab" role="tab" aria-selected="false" data-mode="pdf2word">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
-          <span>PDF → Word</span>
-          <span class="tab-server-tag" data-server-badge>Server</span>
-        </button>
       </div>
     </div>
 
@@ -101,22 +99,12 @@
     <!-- VIEW 1: UPLOAD -->
     <section id="view-upload" class="view-panel">
       <div class="hero-copy">
-        <h1 id="hero-title">Xử lý PDF &amp; Ảnh chuẩn A4 ngay trên trình duyệt</h1>
-        <p id="hero-subtitle">Ghép PDF, chuyển ảnh thành PDF A4, nén nhẹ, tách/xoay trang, xuất ảnh PNG/JPG và tóm tắt tài liệu — 100% miễn phí, không gửi tệp lên máy chủ.</p>
-      </div>
-
-      <div id="server-needed-card" class="server-needed-card" hidden>
-        <h3 id="server-needed-title">Tính năng này cần kết nối máy chủ AutoSuite</h3>
-        <p id="server-needed-desc">Chuyển đổi Word/Excel/PowerPoint ↔ PDF giữ bảng và OCR tiếng Việt cần LibreOffice &amp; Tesseract trên máy chủ AutoSuite của riêng bạn (Docker hoặc chạy cục bộ trên Windows).</p>
-        <code class="cmd-snippet">OFFICEFLOW_CORS_ORIGINS=https://danghuu102.github.io docker compose up -d</code>
-        <div class="server-needed-actions">
-          <button type="button" id="btn-connect-from-card" class="btn btn-cobalt">🔗 Kết nối máy chủ AutoSuite</button>
-          <button type="button" id="btn-switch-browser-tool" class="btn btn-reset">Dùng công cụ trình duyệt ngay</button>
-        </div>
+        <h1 id="hero-title">Chuyển đổi Word, Excel, PDF &amp; Scan OCR ngay trên trình duyệt</h1>
+        <p id="hero-subtitle">Word/Excel sang PDF, PDF sang Word giữ bảng, OCR tiếng Việt (Tesseract), Ghép/Nén/Tách/Xoay PDF, PDF sang Ảnh và Hỏi đáp tài liệu — chạy 100% trên GitHub Pages, không cần cài đặt.</p>
       </div>
 
       <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Chọn hoặc thả tệp tài liệu vào đây">
-        <input id="file-input" type="file" multiple hidden accept=".pdf,.png,.jpg,.jpeg,.jfif,.webp,.bmp,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.rtf">
+        <input id="file-input" type="file" multiple hidden accept=".pdf,.docx,.xlsx,.xls,.csv,.txt,.rtf,.doc,.ppt,.pptx,.odt,.ods,.odp,.png,.jpg,.jpeg,.jfif,.webp,.heic,.heif,.bmp">
         <div class="dropzone-icon" aria-hidden="true">
           <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
@@ -124,8 +112,8 @@
             <line x1="12" y1="3" x2="12" y2="15"/>
           </svg>
         </div>
-        <div id="dropzone-headline" class="dropzone-headline">Kéo thả tệp PDF hoặc Ảnh vào đây</div>
-        <div id="dropzone-hint" class="dropzone-hint">Hỗ trợ PDF, PNG, JPG, WebP, BMP · Hoặc dán ảnh chụp màn hình bằng Ctrl+V</div>
+        <div id="dropzone-headline" class="dropzone-headline">Kéo thả tệp Word, Excel, PDF hoặc Ảnh vào đây</div>
+        <div id="dropzone-hint" class="dropzone-hint">Hỗ trợ DOCX, XLSX, CSV, TXT, PDF, PNG, JPG, WebP, HEIC iPhone · Hoặc dán ảnh bằng Ctrl+V</div>
         <button type="button" id="btn-pick-files" class="btn btn-cobalt btn-hero-pick">Chọn tệp từ máy</button>
       </div>
 
@@ -134,7 +122,7 @@
           <input type="checkbox" id="chk-autostart">
           <span>Tự chạy ngay khi thả tệp</span>
         </label>
-        <span class="paste-hint">Mẹo: Nhấn <kbd>Ctrl</kbd>+<kbd>V</kbd> để dán ảnh chụp màn hình thành PDF A4</span>
+        <span class="paste-hint">Mẹo: Nhấn <kbd>Ctrl</kbd>+<kbd>V</kbd> để dán ảnh chụp màn hình thành PDF A4 / OCR</span>
       </div>
 
       <div id="staged-panel" class="card staged-card" hidden>
@@ -152,6 +140,37 @@
         <div id="validation-banner" class="alert alert-error" hidden role="alert"></div>
 
         <div id="route-options-bar" class="route-options-bar" hidden>
+          <div id="opt-pdf-route" class="option-group" hidden>
+            <span class="option-label">Chuyển PDF này sang:</span>
+            <div class="choice-pills">
+              <button type="button" class="choice-pill active" data-pdf-route="docx">Word (.docx) giữ bảng</button>
+              <button type="button" class="choice-pill" data-pdf-route="ocr">PDF có lớp chữ OCR</button>
+              <button type="button" class="choice-pill" data-pdf-route="compress">Nén nhẹ PDF</button>
+            </div>
+          </div>
+
+          <div id="opt-word-mode" class="option-group" hidden>
+            <span class="option-label">Kiểu xuất Word:</span>
+            <div class="choice-pills">
+              <button type="button" class="choice-pill active" data-word-mode="layout">Giữ văn bản &amp; bảng biểu</button>
+              <button type="button" class="choice-pill" data-word-mode="visual">Giữ nguyên ảnh / slide</button>
+              <button type="button" class="choice-pill" data-word-mode="ocr_text">Chạy OCR tiếng Việt (PDF scan)</button>
+            </div>
+          </div>
+
+          <div id="opt-ocr-controls" class="option-group split-controls-wrap" hidden>
+            <label class="checkbox-row">
+              <input type="checkbox" id="chk-enable-ocr" checked>
+              <span>Nhận diện chữ OCR (tạo lớp chữ tìm kiếm được &amp; cho phép Hỏi đáp)</span>
+            </label>
+            <label for="select-ocr-lang" class="option-label">Ngôn ngữ OCR:</label>
+            <select id="select-ocr-lang" class="inline-select">
+              <option value="vie+eng" selected>Tiếng Việt + Tiếng Anh</option>
+              <option value="vie">Chỉ Tiếng Việt</option>
+              <option value="eng">Chỉ Tiếng Anh</option>
+            </select>
+          </div>
+
           <div id="opt-compress-level" class="option-group" hidden>
             <span class="option-label">Mức nén PDF:</span>
             <div class="choice-pills">
@@ -199,7 +218,7 @@
         </div>
 
         <div id="reorder-hint" class="reorder-hint" hidden>
-          ↕ Kéo thả thẻ tệp hoặc bấm mũi tên để sắp xếp thứ tự trang trước khi gộp PDF
+          ↕ Kéo thả thẻ tệp hoặc bấm mũi tên để sắp xếp thứ tự trang trước khi gộp
         </div>
 
         <ul id="staged-file-list" class="staged-file-list" aria-label="Danh sách tệp đã chọn"></ul>
@@ -348,7 +367,7 @@
 
             <form id="form-doc-chat" class="doc-chat-form" novalidate>
               <label for="input-doc-chat" class="sr-only">Nhập câu hỏi về tài liệu</label>
-              <input type="text" id="input-doc-chat" class="doc-chat-input" maxlength="1000" autocomplete="off" placeholder="Đặt câu hỏi hoặc nhập từ khóa cần tìm trong tài liệu PDF…">
+              <input type="text" id="input-doc-chat" class="doc-chat-input" maxlength="1000" autocomplete="off" placeholder="Đặt câu hỏi hoặc nhập từ khóa cần tìm trong tài liệu…">
               <button type="submit" id="btn-chat-send" class="btn btn-cobalt btn-chat-send">Gửi</button>
             </form>
           </div>
@@ -361,19 +380,19 @@
     </section>
 
     <footer class="trust-footer">
-      <span>AutoSuite GitHub Pages Edition · Ghép PDF, Ảnh A4, Nén PDF, Tách/Xoay, PDF→Ảnh &amp; Hỏi đáp chạy 100% trên trình duyệt · Kết nối máy chủ AutoSuite để dùng thêm Word ↔ PDF &amp; OCR tiếng Việt</span>
+      <span>AutoSuite · Chạy trọn bộ trực tiếp trên GitHub Pages (Word/Excel → PDF, PDF → Word, OCR tiếng Việt, Ghép/Nén/Tách/Xoay PDF, PDF → Ảnh &amp; Hỏi đáp tài liệu) · 100% riêng tư ngay trên thiết bị của bạn</span>
     </footer>
   </main>
 
-  <!-- Server Connection Modal -->
+  <!-- Optional Server Connection Modal -->
   <div id="server-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="server-modal-title">
     <div class="modal-card">
       <div class="modal-head">
-        <h2 id="server-modal-title">Kết nối Máy chủ AutoSuite (Tùy chọn)</h2>
+        <h2 id="server-modal-title">Kết nối Máy chủ AutoSuite (Tùy chọn nâng cao)</h2>
         <button type="button" id="btn-close-server-modal" class="btn-mini">Đóng</button>
       </div>
       <p class="modal-desc">
-        Các công cụ PDF &amp; Ảnh đã hoạt động sẵn 100% trên trình duyệt. Nếu bạn chạy thêm máy chủ AutoSuite (trên máy tính cá nhân hoặc VPS Docker) với <code>OFFICEFLOW_CORS_ORIGINS=https://danghuu102.github.io</code>, hãy nhập địa chỉ bên dưới để mở khóa <strong>Word/Excel/PPT → PDF</strong>, <strong>PDF → Word giữ bảng</strong>, <strong>OCR tiếng Việt</strong> và <strong>Ollama AI</strong>.
+        Mọi tính năng chính (DOCX/XLSX → PDF, PDF → DOCX, OCR tiếng Việt, Ghép/Nén/Tách PDF, Hỏi đáp tài liệu) đã chạy sẵn <strong>100% ngay trên trình duyệt mà không cần máy chủ</strong>. Chỉ cần điền địa chỉ bên dưới nếu bạn muốn dùng thêm <strong>LibreOffice gốc</strong> cho tệp <code>.doc/.pptx</code> hoặc <strong>Ollama AI</strong> trên máy riêng / Docker VPS.
       </p>
       <div class="modal-field">
         <label for="input-server-url">Địa chỉ máy chủ AutoSuite</label>
@@ -387,6 +406,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=1" defer></script>
+  <script src="./app.js?v=2" defer></script>
 </body>
 </html>

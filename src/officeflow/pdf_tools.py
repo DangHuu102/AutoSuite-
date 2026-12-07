@@ -7,8 +7,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import io
+import math
 from pathlib import Path
 import re
+import shutil
 import tempfile
 from typing import Sequence
 
@@ -17,6 +19,21 @@ from pypdf.errors import PdfReadError
 
 from .converter import ConversionError
 from .models import IssueCode
+
+_MAX_RENDER_PIXELS = 36_000_000
+
+
+def _safe_pdfium_scale(page: object, desired_scale: float) -> float:
+    try:
+        w, h = page.get_size()  # type: ignore[attr-defined]
+        w = max(1.0, float(w))
+        h = max(1.0, float(h))
+        est_px = (w * desired_scale) * (h * desired_scale)
+        if est_px > _MAX_RENDER_PIXELS:
+            return max(0.25, math.sqrt(_MAX_RENDER_PIXELS / (w * h)))
+    except Exception:
+        pass
+    return desired_scale
 
 
 @dataclass(slots=True)
@@ -30,7 +47,7 @@ class PdfToolOutput:
 
 def _parse_page_ranges(raw: str, total_pages: int) -> list[int]:
     """Parse 1-based page specification like '1-3, 5, 8-10' into sorted 0-based indices."""
-    text = (raw or "").strip()
+    text = re.sub(r"\s*-\s*", "-", (raw or "").strip())
     if not text:
         return list(range(total_pages))
 
@@ -40,6 +57,10 @@ def _parse_page_ranges(raw: str, total_pages: int) -> list[int]:
         token = part.strip()
         if not token:
             continue
+        if token == "-":
+            raise ConversionError(
+                "Khoảng trang '-' không hợp lệ. Ví dụ đúng: 1-3, 5, 7-9."
+            )
         if "-" in token:
             pieces = token.split("-", 1)
             try:
@@ -161,28 +182,26 @@ def compress_pdf(
             c1 = work_dir / "fitz-balanced.pdf"
             doc = fitz.open(str(source_path))
             try:
-                if mode == "balanced":
-                    # Downsample only very large embedded images (> 1800 px) while keeping text crisp
-                    for page in doc:
-                        for info in page.get_images(full=True):
-                            xref = info[0]
-                            w, h = info[2], info[3]
-                            if max(w, h) > 1800:
-                                try:
-                                    pix = fitz.Pixmap(doc, xref)
-                                    if pix.n - pix.alpha > 3:
-                                        pix = fitz.Pixmap(fitz.csRGB, pix)
-                                    if pix.alpha:
-                                        pix = fitz.Pixmap(pix, 0)
-                                    from PIL import Image
-
-                                    im = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-                                    im.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
-                                    buf = io.BytesIO()
-                                    im.save(buf, format="JPEG", quality=82, optimize=True)
-                                    doc.update_stream(xref, buf.getvalue())
-                                except Exception:
-                                    pass
+                if mode == "balanced" and hasattr(doc, "rewrite_images"):
+                    try:
+                        doc.rewrite_images(
+                            dpi_threshold=150,
+                            dpi_target=150,
+                            quality=82,
+                            lossy=True,
+                            lossless=True,
+                            bitonal=False,
+                            color=True,
+                            gray=True,
+                            set_to_gray=False,
+                        )
+                    except TypeError:
+                        try:
+                            doc.rewrite_images(dpi_threshold=150, dpi_target=150, quality=82)
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
                 doc.save(
                     str(c1),
                     garbage=4,
@@ -235,13 +254,30 @@ def compress_pdf(
                 try:
                     for idx in range(len(pdf_doc)):
                         page = pdf_doc[idx]
+                        bitmap = None
+                        pil_img = None
                         try:
-                            bitmap = page.render(scale=135.0 / 72.0)
-                            pil_img = bitmap.to_pil().convert("RGB")
+                            eff_scale = _safe_pdfium_scale(page, 135.0 / 72.0)
+                            eff_dpi = max(36, int(round(eff_scale * 72.0)))
+                            bitmap = page.render(scale=eff_scale)
+                            raw_img = bitmap.to_pil()
+                            pil_img = raw_img if raw_img.mode == "RGB" else raw_img.convert("RGB")
+                            if pil_img is not raw_img:
+                                raw_img.close()
                             buf = io.BytesIO()
-                            pil_img.save(buf, format="JPEG", quality=68, optimize=True)
+                            pil_img.save(
+                                buf,
+                                format="JPEG",
+                                quality=68,
+                                optimize=True,
+                                dpi=(eff_dpi, eff_dpi),
+                            )
                             jpg_pages.append(buf.getvalue())
                         finally:
+                            if pil_img is not None:
+                                pil_img.close()
+                            if bitmap is not None:
+                                bitmap.close()
                             page.close()
                 finally:
                     pdf_doc.close()
@@ -268,10 +304,10 @@ def compress_pdf(
                 continue
 
         if best_path is not None:
-            output_path.write_bytes(best_path.read_bytes())
+            shutil.copyfile(best_path, output_path)
         else:
             # Already maximally compressed — copy original safely
-            output_path.write_bytes(source_path.read_bytes())
+            shutil.copyfile(source_path, output_path)
             best_size = orig_size
 
     saved_pct = round(max(0.0, (1.0 - best_size / max(orig_size, 1)) * 100.0), 1)
@@ -322,36 +358,44 @@ def split_or_rotate_pdf(
     stem = base_stem or source_path.stem
     results: list[PdfToolOutput] = []
 
-    if split_each_page and len(indices) > 1:
-        for order, page_idx in enumerate(indices, start=1):
-            writer = PdfWriter()
+    try:
+        if split_each_page and len(indices) > 1:
+            for order, page_idx in enumerate(indices, start=1):
+                writer = PdfWriter()
+                page = reader.pages[page_idx]
+                if rot:
+                    page.rotate(rot)
+                writer.add_page(page)
+                out_file = output_dir / f"page-{order:04d}.pdf"
+                with out_file.open("wb") as handle:
+                    writer.write(handle)
+                results.append(
+                    PdfToolOutput(
+                        path=out_file,
+                        suggested_name=f"{stem}-trang-{page_idx + 1}.pdf",
+                        page_count=1,
+                        byte_size=out_file.stat().st_size,
+                        detail_label=f"Trang {page_idx + 1}" + (f" · Xoay {rot}°" if rot else ""),
+                    )
+                )
+            return results
+
+        writer = PdfWriter()
+        for page_idx in indices:
             page = reader.pages[page_idx]
             if rot:
                 page.rotate(rot)
             writer.add_page(page)
-            out_file = output_dir / f"page-{order:04d}.pdf"
-            with out_file.open("wb") as handle:
-                writer.write(handle)
-            results.append(
-                PdfToolOutput(
-                    path=out_file,
-                    suggested_name=f"{stem}-trang-{page_idx + 1}.pdf",
-                    page_count=1,
-                    byte_size=out_file.stat().st_size,
-                    detail_label=f"Trang {page_idx + 1}" + (f" · Xoay {rot}°" if rot else ""),
-                )
-            )
-        return results
-
-    writer = PdfWriter()
-    for page_idx in indices:
-        page = reader.pages[page_idx]
-        if rot:
-            page.rotate(rot)
-        writer.add_page(page)
-    out_file = output_dir / "extracted.pdf"
-    with out_file.open("wb") as handle:
-        writer.write(handle)
+        out_file = output_dir / "extracted.pdf"
+        with out_file.open("wb") as handle:
+            writer.write(handle)
+    except (OSError, PdfReadError, ValueError, KeyError, IndexError) as exc:
+        for partial in results:
+            try:
+                partial.path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise ConversionError("Không thể tách hoặc xoay trang cho tệp PDF này.") from exc
 
     label_parts = [f"{len(indices)}/{total_pages} trang"]
     if rot:
@@ -398,9 +442,15 @@ def pdf_to_images(
             raise ConversionError("PDF không có trang để xuất ảnh.")
         for idx in range(total):
             page = pdf_doc[idx]
+            bitmap = None
+            pil_img = None
             try:
-                bitmap = page.render(scale=scale)
-                pil_img = bitmap.to_pil().convert("RGB")
+                eff_scale = _safe_pdfium_scale(page, scale)
+                bitmap = page.render(scale=eff_scale)
+                raw_img = bitmap.to_pil()
+                pil_img = raw_img if raw_img.mode == "RGB" else raw_img.convert("RGB")
+                if pil_img is not raw_img:
+                    raw_img.close()
                 out_file = output_dir / f"page-{idx + 1:04d}.{fmt}"
                 if pil_fmt == "JPEG":
                     pil_img.save(out_file, format="JPEG", quality=92, optimize=True)
@@ -417,7 +467,17 @@ def pdf_to_images(
                         detail_label=f"Ảnh {fmt.upper()} · {pil_img.width}×{pil_img.height}px",
                     )
                 )
+            except ConversionError:
+                raise
+            except Exception as exc:
+                raise ConversionError(
+                    f"Không thể kết xuất ảnh cho trang {idx + 1} của PDF."
+                ) from exc
             finally:
+                if pil_img is not None:
+                    pil_img.close()
+                if bitmap is not None:
+                    bitmap.close()
                 page.close()
     finally:
         pdf_doc.close()

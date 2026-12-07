@@ -12,6 +12,7 @@ Design goals:
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass
 import json
 import math
@@ -48,15 +49,15 @@ _STOPWORDS_VI_EN = frozenset(
 )
 
 _SUMMARY_INTENT_RE = re.compile(
-    r"(tom tat|tóm tắt|tong hop|tổng hợp|noi dung chinh|nội dung chính|ý chính|y chinh|khai quat|khái quát|summary|summarize|overview)",
+    r"\b(tom tat|tóm tắt|tong hop|tổng hợp|noi dung chinh|nội dung chính|ý chính|y chinh|khai quat|khái quát|summary|summarize|overview)\b",
     re.IGNORECASE,
 )
 _FIGURES_INTENT_RE = re.compile(
-    r"(so lieu|số liệu|so tien|số tiền|ngay|ngày|han|hạn|chi phi|chi phí|gia|giá|tong|tổng|thoi gian|thời gian|number|date|amount|total|price)",
+    r"\b(so lieu|số liệu|so tien|số tiền|ngay thang|ngày tháng|chi phi|chi phí|gia tri|giá trị|tong tien|tổng tiền|thoi gian|thời gian|number|date|amount|total|price)\b",
     re.IGNORECASE,
 )
 _TABLE_INTENT_RE = re.compile(
-    r"(bang|bảng|dieu khoan|điều khoản|muc|mục|danh sach|danh sách|table|clause|list|item)",
+    r"\b(bang bieu|bảng biểu|dieu khoan|điều khoản|danh muc|danh mục|danh sach|danh sách|table|clause|list)\b",
     re.IGNORECASE,
 )
 _NUMBER_OR_DATE_RE = re.compile(
@@ -72,12 +73,15 @@ class PageChunk:
 
 
 class ChatRateLimiter:
-    """In-memory per-client sliding window rate limiter (default 20 messages / 5 min)."""
+    """Bounded in-memory per-client sliding window rate limiter (default 20 messages / 5 min)."""
 
-    def __init__(self, max_requests: int = 20, window_seconds: float = 300.0) -> None:
+    def __init__(
+        self, max_requests: int = 20, window_seconds: float = 300.0, max_keys: int = 512
+    ) -> None:
         self.max_requests = max_requests
         self.window_seconds = window_seconds
-        self._hits: dict[str, list[float]] = {}
+        self.max_keys = max(16, max_keys)
+        self._hits: OrderedDict[str, list[float]] = OrderedDict()
         self._lock = threading.Lock()
 
     def check_and_record(self, key: str) -> tuple[bool, int]:
@@ -86,19 +90,15 @@ class ChatRateLimiter:
         with self._lock:
             recent = [t for t in self._hits.get(key, []) if t > cutoff]
             if len(recent) >= self.max_requests:
-                retry_after = max(1, int(recent[0] + self.window_seconds - now))
+                retry_after = max(1, math.ceil(recent[0] + self.window_seconds - now))
                 self._hits[key] = recent
+                self._hits.move_to_end(key)
                 return False, retry_after
             recent.append(now)
             self._hits[key] = recent
-            if len(self._hits) > 512:
-                # Prune stale keys to keep memory tiny
-                for k in list(self._hits.keys()):
-                    vals = [t for t in self._hits[k] if t > cutoff]
-                    if vals:
-                        self._hits[k] = vals
-                    else:
-                        self._hits.pop(k, None)
+            self._hits.move_to_end(key)
+            while len(self._hits) > self.max_keys:
+                self._hits.popitem(last=False)
             return True, 0
 
     def allow(self, key: str) -> bool:
@@ -122,7 +122,12 @@ def _tokenize(text: str) -> list[str]:
 
 
 def _escape_for_prompt(text: str) -> str:
-    return re.sub(r"</document_excerpt>", "<\\/document_excerpt>", text, flags=re.IGNORECASE)
+    return re.sub(
+        r"</?\s*document_excerpt\b[^>]*>",
+        "[escaped_tag]",
+        text or "",
+        flags=re.IGNORECASE,
+    )
 
 
 def extract_document_pages(file_path: Path) -> list[PageChunk]:
@@ -335,12 +340,13 @@ def _build_messages(
         "4. Nếu tài liệu không nhắc tới thông tin người dùng hỏi, hãy nói thẳng là không tìm thấy trong trích đoạn hiện có."
     )
 
+    safe_doc_name = _escape_for_prompt(doc_name).replace("\r", " ").replace("\n", " ").strip()[:180]
     messages: list[dict[str, str]] = [
         {"role": "system", "content": system_prompt},
         {
             "role": "user",
             "content": (
-                f"Tài liệu: {doc_name} (tổng {total_pages} trang trích được chữ).\n"
+                f"Tài liệu: {safe_doc_name} (tổng {total_pages} trang trích được chữ).\n"
                 f"<document_excerpt>\n{excerpt_block}\n</document_excerpt>"
             ),
         },
@@ -451,6 +457,13 @@ def _instant_local_answer(
     )
 
 
+class _RejectRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        raise urllib.error.HTTPError(
+            req.full_url, code, "Từ chối chuyển hướng kết nối AI.", headers, fp
+        )
+
+
 def _stream_ollama(
     model: str, messages: list[dict[str, str]], timeout: float = 90.0
 ) -> Iterator[str]:
@@ -470,7 +483,7 @@ def _stream_ollama(
         headers={"Content-Type": "application/json", "Accept": "application/x-ndjson"},
         method="POST",
     )
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RejectRedirects())
     with opener.open(req, timeout=timeout) as resp:
         for raw_line in resp:
             line = raw_line.decode("utf-8", errors="replace").strip()
@@ -480,6 +493,8 @@ def _stream_ollama(
                 chunk = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if chunk.get("error"):
+                raise RuntimeError("Ollama báo lỗi khi sinh câu trả lời.")
             msg = chunk.get("message") or {}
             delta = msg.get("content") or ""
             if delta:
@@ -514,7 +529,8 @@ def _stream_openai(
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    opener = urllib.request.build_opener(_RejectRedirects())
+    with opener.open(req, timeout=timeout) as resp:
         for raw_line in resp:
             line = raw_line.decode("utf-8", errors="replace").strip()
             if not line.startswith("data:"):
@@ -526,6 +542,8 @@ def _stream_openai(
                 chunk = json.loads(body)
             except json.JSONDecodeError:
                 continue
+            if chunk.get("error"):
+                raise RuntimeError("OpenAI API báo lỗi khi sinh câu trả lời.")
             choices = chunk.get("choices") or []
             if choices:
                 delta = (choices[0].get("delta") or {}).get("content") or ""
@@ -558,8 +576,20 @@ def stream_document_answer(
             iter([msg]),
         )
 
-    backend = detect_chat_backend()
     chosen_provider = (provider or "auto").strip().lower()
+    if chosen_provider == "instant_local":
+        answer = _instant_local_answer(doc_name, pages, selected_pages, question)
+        return (
+            {
+                "engine": "instant_local",
+                "engine_label": "Trích xuất nhanh cục bộ",
+                "cited_pages": cited_pages,
+                "has_text": True,
+            },
+            iter([answer]),
+        )
+
+    backend = detect_chat_backend()
     if chosen_provider == "auto":
         if backend["preferred_ollama_model"]:
             chosen_provider = "ollama"
@@ -581,6 +611,8 @@ def stream_document_answer(
             except Exception:
                 if not yielded_any:
                     yield _instant_local_answer(doc_name, pages, selected_pages, question)
+                else:
+                    raise
 
         return (
             {
@@ -632,6 +664,8 @@ def stream_document_answer(
             except Exception:
                 if not yielded_any:
                     yield _instant_local_answer(doc_name, pages, selected_pages, question)
+                else:
+                    raise
 
         return (
             {

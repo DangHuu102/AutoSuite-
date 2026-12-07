@@ -127,11 +127,11 @@ def _allowed_hosts() -> set[str]:
 
 def _extract_hostname(netloc: str) -> str:
     value = (netloc or "").strip().lower()
-    if not value:
+    if not value or "@" in value or any(ch.isspace() for ch in value):
         return ""
     if value.startswith("["):
         end = value.find("]")
-        return value[: end + 1] if end != -1 else value
+        return value[: end + 1] if end != -1 else ""
     return value.split(":", 1)[0]
 
 
@@ -185,16 +185,15 @@ class LocalOriginMiddleware(BaseHTTPMiddleware):
                     )
                 parsed = urllib.parse.urlsplit(origin)
                 origin_host = _extract_hostname(parsed.netloc)
-                if parsed.scheme not in {"http", "https"}:
+                if parsed.scheme not in {"http", "https"} or not origin_host:
                     return JSONResponse(
-                        {"error": "Origin scheme không hợp lệ."}, status_code=403
+                        {"error": "Origin không hợp lệ."}, status_code=403
                     )
-                if "*" in allowed:
-                    if parsed.netloc.lower() != host_header.lower():
-                        return JSONResponse(
-                            {"error": "Origin không khớp với Host."}, status_code=403
-                        )
-                elif origin_host not in allowed:
+                if parsed.netloc.lower() != host_header.lower():
+                    return JSONResponse(
+                        {"error": "Origin không khớp với Host."}, status_code=403
+                    )
+                if "*" not in allowed and origin_host not in allowed:
                     return JSONResponse(
                         {"error": "Origin không nằm trong danh sách tin cậy."},
                         status_code=403,
@@ -297,6 +296,8 @@ class JobRecord:
     ai_suggestions: dict[str, Any] = field(default_factory=dict)
     ai_errors: dict[str, str] = field(default_factory=dict)
     doc_pages_cache: dict[str, list[Any]] = field(default_factory=dict)
+    worker_active: bool = False
+    in_use: int = 0
     version: int = 1
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -310,16 +311,30 @@ class BoundedJobStore:
         self._jobs: OrderedDict[str, JobRecord] = OrderedDict()
         self._lock = threading.RLock()
 
-    def get(self, job_id: str) -> JobRecord | None:
+    @staticmethod
+    def _is_protected(rec: JobRecord) -> bool:
+        return rec.worker_active or rec.in_use > 0 or rec.status in {"queued", "converting"}
+
+    def peek(self, job_id: str) -> JobRecord | None:
+        if not _HEX_ID_RE.match(job_id or ""):
+            return None
+        with self._lock:
+            return self._jobs.get(job_id)
+
+    def touch(self, job_id: str) -> JobRecord | None:
         if not _HEX_ID_RE.match(job_id or ""):
             return None
         with self._lock:
             record = self._jobs.get(job_id)
             if record is None:
                 return None
-            record.last_accessed = time.monotonic()
+            with record.lock:
+                record.last_accessed = time.monotonic()
             self._jobs.move_to_end(job_id)
             return record
+
+    def get(self, job_id: str) -> JobRecord | None:
+        return self.touch(job_id)
 
     def put(self, record: JobRecord) -> bool:
         evicted: list[JobRecord] = []
@@ -327,7 +342,7 @@ class BoundedJobStore:
         with self._lock:
             for jid, rec in list(self._jobs.items()):
                 if (
-                    rec.status not in {"queued", "converting"}
+                    not self._is_protected(rec)
                     and (now - rec.last_accessed) > self.ttl_seconds
                 ):
                     evicted.append(self._jobs.pop(jid))
@@ -337,7 +352,7 @@ class BoundedJobStore:
                     (
                         jid
                         for jid, rec in self._jobs.items()
-                        if rec.status not in {"queued", "converting"}
+                        if not self._is_protected(rec)
                     ),
                     None,
                 )
@@ -359,7 +374,10 @@ class BoundedJobStore:
         if not _HEX_ID_RE.match(job_id or ""):
             return None
         with self._lock:
-            record = self._jobs.pop(job_id, None)
+            record = self._jobs.get(job_id)
+            if record is None or record.worker_active or record.in_use > 0:
+                return None
+            self._jobs.pop(job_id, None)
         if record is not None:
             self._finalize_eviction([record])
         return record
@@ -374,10 +392,11 @@ class BoundedJobStore:
             if record is None:
                 return False
             with record.lock:
-                if record.status in {"queued", "converting"}:
+                if self._is_protected(record):
                     record.cancelled = True
                     record.cancel_event.set()
-                    record.status = "cancelled"
+                    if record.status in {"queued", "converting"}:
+                        record.status = "cancelled"
                     record.version += 1
                     return True
             record.cancel_event.set()
@@ -392,7 +411,7 @@ class BoundedJobStore:
         with self._lock:
             for jid, rec in list(self._jobs.items()):
                 if (
-                    rec.status not in {"queued", "converting"}
+                    not self._is_protected(rec)
                     and (now - rec.last_accessed) > self.ttl_seconds
                 ):
                     evicted.append(self._jobs.pop(jid))
@@ -413,12 +432,14 @@ class BoundedJobStore:
 
         for rec in records:
             try:
-                cleanup_batch_staging(rec.job.staging_dir)
-                rec.job.staging_dir = None
-                rec.job.outputs.clear()
-                rec.job.sources.clear()
-                rec.ai_suggestions.clear()
-                rec.doc_pages_cache.clear()
+                with rec.lock:
+                    staging_dir = rec.job.staging_dir
+                    rec.job.staging_dir = None
+                    rec.job.outputs.clear()
+                    rec.job.sources.clear()
+                    rec.ai_suggestions.clear()
+                    rec.doc_pages_cache.clear()
+                cleanup_batch_staging(staging_dir)
             except Exception:
                 pass
         _trim_process_memory()
@@ -434,6 +455,8 @@ def _default_max_jobs() -> int:
 _store = BoundedJobStore(max_jobs=_default_max_jobs(), ttl_seconds=1800.0)
 _convert_executor: ThreadPoolExecutor | None = None
 _ai_executor: ThreadPoolExecutor | None = None
+_chat_executor: ThreadPoolExecutor | None = None
+_executor_lock = threading.Lock()
 _chat_limiter: Any = None
 _chat_limiter_lock = threading.Lock()
 
@@ -452,19 +475,34 @@ def _get_chat_limiter():
 def _get_convert_executor() -> ThreadPoolExecutor:
     global _convert_executor
     if _convert_executor is None:
-        _convert_executor = ThreadPoolExecutor(
-            max_workers=2, thread_name_prefix="autosuite-convert"
-        )
+        with _executor_lock:
+            if _convert_executor is None:
+                _convert_executor = ThreadPoolExecutor(
+                    max_workers=2, thread_name_prefix="autosuite-convert"
+                )
     return _convert_executor
 
 
 def _get_ai_executor() -> ThreadPoolExecutor:
     global _ai_executor
     if _ai_executor is None:
-        _ai_executor = ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix="autosuite-ai"
-        )
+        with _executor_lock:
+            if _ai_executor is None:
+                _ai_executor = ThreadPoolExecutor(
+                    max_workers=1, thread_name_prefix="autosuite-ai"
+                )
     return _ai_executor
+
+
+def _get_chat_executor() -> ThreadPoolExecutor:
+    global _chat_executor
+    if _chat_executor is None:
+        with _executor_lock:
+            if _chat_executor is None:
+                _chat_executor = ThreadPoolExecutor(
+                    max_workers=4, thread_name_prefix="autosuite-doc-chat"
+                )
+    return _chat_executor
 
 
 @asynccontextmanager
@@ -583,8 +621,8 @@ def _resolve_unique_names(job: Any, names: list[str]) -> list[str]:
 
 
 def _get_authorized_job(request: Request, job_id: str) -> tuple[JobRecord | None, Response | None]:
-    """Fetch a job and enforce per-account ownership when the job belongs to a signed-in user."""
-    record = _store.get(job_id)
+    """Fetch a job and enforce per-account ownership BEFORE touching TTL/LRU."""
+    record = _store.peek(job_id)
     if record is None:
         return None, JSONResponse(
             {"error": "Lô chuyển đổi không tồn tại hoặc đã hết hạn dọn dẹp."}, status_code=404
@@ -600,7 +638,12 @@ def _get_authorized_job(request: Request, job_id: str) -> tuple[JobRecord | None
                 {"error": "Bạn không có quyền truy cập lô chuyển đổi của tài khoản khác."},
                 status_code=403,
             )
-    return record, None
+    touched = _store.touch(job_id)
+    if touched is None:
+        return None, JSONResponse(
+            {"error": "Lô chuyển đổi không tồn tại hoặc đã hết hạn dọn dẹp."}, status_code=404
+        )
+    return touched, None
 
 
 def _safe_staged_output_path(job: Any, output: Any) -> Path | None:
@@ -744,6 +787,11 @@ def _run_conversion_worker(record: JobRecord) -> None:
     from .validation import IMAGE_EXTENSIONS, OFFICE_EXTENSIONS
 
     job = record.job
+    with record.lock:
+        if record.cancelled:
+            _store.pop(job.batch_id)
+            return
+        record.worker_active = True
     try:
         valid_sources = [s for s in job.sources if s.status is SourceStatus.VALID]
         with record.lock:
@@ -828,7 +876,10 @@ def _run_conversion_worker(record: JobRecord) -> None:
                 record.finished_mono = time.monotonic()
                 record.version += 1
     finally:
-        if record.cancelled:
+        with record.lock:
+            record.worker_active = False
+            was_cancelled = record.cancelled
+        if was_cancelled:
             _store.pop(job.batch_id)
         else:
             _trim_process_memory()
@@ -983,7 +1034,14 @@ async def api_create_job(request: Request) -> Response:
             status_code=429,
         )
 
-    _get_convert_executor().submit(_run_conversion_worker, record)
+    try:
+        _get_convert_executor().submit(_run_conversion_worker, record)
+    except Exception:
+        _store.pop(job.batch_id)
+        return JSONResponse(
+            {"error": "Không thể khởi chạy tác vụ xử lý lúc này. Vui lòng thử lại."},
+            status_code=503,
+        )
     return JSONResponse(_serialize_job(record), status_code=202, headers={"Cache-Control": "no-store"})
 
 
@@ -1432,7 +1490,7 @@ async def api_ai_classify(request: Request) -> Response:
     record, err = _get_authorized_job(request, job_id)
     if err is not None or record is None:
         return err or JSONResponse({"error": "Không tìm thấy lô chuyển đổi."}, status_code=404)
-    if record.job.target_format == "docx":
+    if record.job.target_format != "pdf":
         return JSONResponse(
             {"error": "Tính năng phân loại PDF chỉ áp dụng cho đầu ra PDF."}, status_code=400
         )
@@ -1521,19 +1579,6 @@ async def api_job_chat(request: Request) -> Response:
             {"error": "Phiên tài liệu không tồn tại hoặc đã hết hạn."}, status_code=404
         )
 
-    user = getattr(request.state, "user", None)
-    client_host = request.client.host if request.client else "local"
-    limiter_key = f"u:{user.id}" if user is not None else f"ip:{client_host}"
-    allowed_chat, retry_after = _get_chat_limiter().check_and_record(limiter_key)
-    if not allowed_chat:
-        return JSONResponse(
-            {
-                "error": f"Bạn gửi câu hỏi quá nhanh. Vui lòng đợi khoảng {retry_after} giây rồi thử lại."
-            },
-            status_code=429,
-            headers={"Retry-After": str(retry_after)},
-        )
-
     try:
         payload = await request.json()
     except Exception:
@@ -1589,13 +1634,31 @@ async def api_job_chat(request: Request) -> Response:
         doc_name = record.edited_names.get(output.output_id) or output.final_name
         cached_pages = record.doc_pages_cache.get(output.output_id)
         record.last_accessed = time.monotonic()
+        record.in_use += 1
 
-    if cached_pages is None:
-        pages = await run_in_threadpool(extract_document_pages, staged_file)
+    try:
+        user = getattr(request.state, "user", None)
+        client_host = request.client.host if request.client else "local"
+        limiter_key = f"u:{user.id}" if user is not None else f"ip:{client_host}"
+        allowed_chat, retry_after = _get_chat_limiter().check_and_record(limiter_key)
+        if not allowed_chat:
+            return JSONResponse(
+                {
+                    "error": f"Bạn gửi câu hỏi quá nhanh. Vui lòng đợi khoảng {retry_after} giây rồi thử lại."
+                },
+                status_code=429,
+                headers={"Retry-After": str(retry_after)},
+            )
+
+        if cached_pages is None:
+            pages = await run_in_threadpool(extract_document_pages, staged_file)
+            with record.lock:
+                record.doc_pages_cache[output.output_id] = pages
+        else:
+            pages = cached_pages
+    finally:
         with record.lock:
-            record.doc_pages_cache[output.output_id] = pages
-    else:
-        pages = cached_pages
+            record.in_use = max(0, record.in_use - 1)
 
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue()
@@ -1629,13 +1692,12 @@ async def api_job_chat(request: Request) -> Response:
                 if delta:
                     _enqueue(("delta", {"text": delta}))
             _enqueue(("done", {"ok": True}))
-        except Exception as exc:
-            _enqueue(("error", {"error": f"Không thể tạo câu trả lời: {exc}"}))
+        except Exception:
+            _enqueue(("error", {"error": "Không thể hoàn tất câu trả lời lúc này. Vui lòng thử lại."}))
         finally:
             _enqueue(None)
 
-    worker = threading.Thread(target=_producer, name="autosuite-doc-chat", daemon=True)
-    worker.start()
+    _get_chat_executor().submit(_producer)
 
     async def _sse_stream():
         try:

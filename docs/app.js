@@ -19,6 +19,7 @@
   const SERVER_ONLY_OFFICE_EXTS = new Set([".doc", ".ppt", ".pptx", ".odt", ".ods", ".odp"]);
   const A4_W = 595.28;
   const A4_H = 841.89;
+  const MAX_CANVAS_PIXELS = 14_000_000;
 
   const state = {
     mode: "auto",
@@ -31,14 +32,18 @@
     serverHealthy: false,
     files: [],
     objectUrls: [],
+    previewObjectUrls: [],
     dragSrcIndex: -1,
     cancelled: false,
+    processing: false,
+    activeOcrWorker: null,
     outputs: [],
     outputPagesCache: new Map(),
     elapsedSec: 0,
     startedAt: 0,
     elapsedTimer: null,
     serverJobId: null,
+    lastRunError: "",
   };
 
   const $ = (id) => document.getElementById(id);
@@ -66,9 +71,11 @@
     stagedPanel: $("staged-panel"),
     autoRouteChip: $("auto-route-chip"),
     stagedTotalSize: $("staged-total-size"),
+    btnRemoveInvalid: $("btn-remove-invalid"),
     btnAddMore: $("btn-add-more"),
     btnClearFiles: $("btn-clear-files"),
     validationBanner: $("validation-banner"),
+    smartSwitchBanner: $("smart-switch-banner"),
     routeOptionsBar: $("route-options-bar"),
     optPdfRoute: $("opt-pdf-route"),
     optWordMode: $("opt-word-mode"),
@@ -94,6 +101,7 @@
     progressSub: $("progress-subtext"),
     progressOuter: $("progress-bar-outer"),
     progressFill: $("progress-bar-fill"),
+    progressCounter: $("progress-counter"),
     btnCancelJob: $("btn-cancel-job"),
     downloadIssues: $("download-issues-box"),
     singleCard: $("single-download-card"),
@@ -106,6 +114,9 @@
     btnSingleSaveAs: $("btn-single-save-as"),
     btnSingleQuickPreview: $("btn-single-quick-preview"),
     btnSingleQuickChat: $("btn-single-quick-chat"),
+    singleTextTools: $("single-text-tools"),
+    btnSingleCopyText: $("btn-single-copy-text"),
+    btnSingleDownloadTxt: $("btn-single-download-txt"),
     singleSaveFeedback: $("single-save-feedback"),
     batchCard: $("batch-download-card"),
     batchElapsed: $("batch-elapsed"),
@@ -137,7 +148,7 @@
     btnTestConnectServer: $("btn-test-connect-server"),
   };
 
-  // Lazy Script Loaders
+  // Lazy CDN Script Loaders
   const _scriptPromises = new Map();
   let _robotoFontBytes = null;
 
@@ -242,6 +253,19 @@
       .trim() || "tai-lieu";
   }
 
+  function deduplicateNames(items) {
+    const seen = new Map();
+    return items.map((item) => {
+      const key = item.name.toLowerCase();
+      const count = seen.get(key) || 0;
+      seen.set(key, count + 1);
+      if (count === 0) return item;
+      const ext = getExt(item.name);
+      const stem = stripExt(item.name);
+      return { ...item, name: `${stem}-${count + 1}${ext}` };
+    });
+  }
+
   function fileKind(file) {
     const ext = getExt(file.name);
     if (ext === ".pdf" || file.type === "application/pdf") return "pdf";
@@ -249,6 +273,10 @@
     if (BROWSER_OFFICE_EXTS.has(ext)) return "office";
     if (SERVER_ONLY_OFFICE_EXTS.has(ext)) return "office_legacy";
     return "other";
+  }
+
+  function isMobilePreview() {
+    return window.innerWidth < 720 || (window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
   }
 
   function setStepper(stepIdx) {
@@ -266,7 +294,15 @@
     setStepper(view === "upload" ? 1 : view === "converting" ? 2 : 3);
   }
 
+  function revokePreviewUrls() {
+    for (const u of state.previewObjectUrls) {
+      try { URL.revokeObjectURL(u); } catch (_) {}
+    }
+    state.previewObjectUrls = [];
+  }
+
   function revokeOutputUrls() {
+    revokePreviewUrls();
     for (const o of state.outputs) {
       if (o.blobUrl) {
         try { URL.revokeObjectURL(o.blobUrl); } catch (_) {}
@@ -283,7 +319,88 @@
     state.objectUrls = [];
   }
 
-  // Zero-dependency CRC32 uncompressed ZIP creator (used for .ZIP & .DOCX OOXML!)
+  async function terminateActiveJob() {
+    state.cancelled = true;
+    clearInterval(state.elapsedTimer);
+    if (state.activeOcrWorker) {
+      const w = state.activeOcrWorker;
+      state.activeOcrWorker = null;
+      try { await w.terminate(); } catch (_) {}
+    }
+    if (state.serverJobId && state.serverUrl) {
+      const jid = state.serverJobId;
+      state.serverJobId = null;
+      try { fetch(`${state.serverUrl}/api/jobs/${jid}`, { method: "DELETE" }); } catch (_) {}
+    }
+    state.processing = false;
+  }
+
+  // Strict HTML Sanitizer (DOMParser allowlist) to prevent XSS from malicious DOCX/XLSX/CSV
+  const SAFE_HTML_TAGS = new Set([
+    "H1", "H2", "H3", "H4", "H5", "H6",
+    "P", "DIV", "SPAN", "BR", "HR",
+    "STRONG", "B", "EM", "I", "U", "S", "SUB", "SUP", "BLOCKQUOTE", "PRE", "CODE",
+    "UL", "OL", "LI",
+    "TABLE", "THEAD", "TBODY", "TFOOT", "TR", "TH", "TD", "CAPTION",
+    "IMG", "A",
+  ]);
+  const BLOCKED_SUBTREE_TAGS = new Set([
+    "SCRIPT", "STYLE", "IFRAME", "OBJECT", "EMBED", "SVG", "MATH",
+    "LINK", "META", "BASE", "FORM", "INPUT", "BUTTON", "TEXTAREA", "SELECT", "TEMPLATE", "NOSCRIPT",
+  ]);
+
+  function sanitizeHtmlToFragment(rawHtml) {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(String(rawHtml || ""), "text/html");
+    const frag = document.createDocumentFragment();
+
+    function cloneSafe(node) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        return document.createTextNode(node.nodeValue || "");
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return null;
+      const tag = node.tagName.toUpperCase();
+      if (BLOCKED_SUBTREE_TAGS.has(tag)) return null;
+
+      let outEl;
+      if (SAFE_HTML_TAGS.has(tag)) {
+        outEl = document.createElement(tag === "A" ? "span" : tag.toLowerCase());
+        if (tag === "IMG") {
+          const src = (node.getAttribute("src") || "").trim();
+          if (/^data:image\/(png|jpeg|jpg|webp|gif|bmp);base64,/i.test(src)) {
+            outEl.setAttribute("src", src);
+          } else {
+            return null;
+          }
+          const alt = node.getAttribute("alt");
+          if (alt) outEl.setAttribute("alt", alt.slice(0, 200));
+        } else if (tag === "TD" || tag === "TH") {
+          const cs = parseInt(node.getAttribute("colspan") || "", 10);
+          const rs = parseInt(node.getAttribute("rowspan") || "", 10);
+          if (cs > 1 && cs <= 30) outEl.setAttribute("colspan", String(cs));
+          if (rs > 1 && rs <= 100) outEl.setAttribute("rowspan", String(rs));
+        } else if (tag === "DIV" && node.classList.contains("as-sheet-title")) {
+          outEl.className = "as-sheet-title";
+        }
+      } else {
+        outEl = document.createElement("span");
+      }
+
+      for (const child of node.childNodes) {
+        const safeChild = cloneSafe(child);
+        if (safeChild) outEl.appendChild(safeChild);
+      }
+      return outEl;
+    }
+
+    for (const child of doc.body.childNodes) {
+      const safeChild = cloneSafe(child);
+      if (safeChild) frag.appendChild(safeChild);
+    }
+    return frag;
+  }
+
+  // Zero-dependency CRC32 uncompressed ZIP creator (used for .ZIP & .DOCX OOXML)
   const CRC_TABLE = (() => {
     const t = new Uint32Array(256);
     for (let i = 0; i < 256; i++) {
@@ -302,11 +419,12 @@
 
   async function buildZipBlob(entries, mimeType = "application/zip") {
     const encoder = new TextEncoder();
+    const uniqueEntries = deduplicateNames(entries);
     const localParts = [];
     const centralParts = [];
     let offset = 0;
 
-    for (const entry of entries) {
+    for (const entry of uniqueEntries) {
       const data = entry.bytes instanceof Uint8Array
         ? entry.bytes
         : typeof entry.text === "string"
@@ -351,17 +469,17 @@
     const eocd = new Uint8Array(22);
     const ev = new DataView(eocd.buffer);
     ev.setUint32(0, 0x06054b50, true);
-    ev.setUint16(8, entries.length, true);
-    ev.setUint16(10, entries.length, true);
+    ev.setUint16(8, uniqueEntries.length, true);
+    ev.setUint16(10, uniqueEntries.length, true);
     ev.setUint32(12, centralSize, true);
     ev.setUint32(16, offset, true);
 
     return new Blob([...localParts, ...centralParts, eocd], { type: mimeType });
   }
 
-  // Real OOXML .DOCX Builder (Paragraphs + Bordered Tables + Embedded JPEG Pages)
+  // Real OOXML .DOCX Builder (Strict ECMA-376 valid: distinct DrawingML IDs, clean pageBreakBefore)
   function escapeXml(str) {
-    return String(str || "")
+    return String(str ?? "")
       .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, "")
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
@@ -372,20 +490,22 @@
 
   function makeParagraphXml(text, opts = {}) {
     const clean = escapeXml(text);
-    const sz = opts.fontSizeHalfPt || 22; // 11pt
+    const sz = opts.fontSizeHalfPt || 22;
     const bold = opts.bold ? "<w:b/>" : "";
-    const spaceAfter = opts.spaceAfter ?? 120;
-    return `<w:p><w:pPr><w:spacing w:after="${spaceAfter}" w:line="276" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/>${bold}<w:sz w:val="${sz}"/><w:szCs w:val="${sz}"/></w:rPr><w:t xml:space="preserve">${clean}</w:t></w:r></w:p>`;
+    const spaceAfter = opts.spaceAfter ?? 110;
+    const pageBreak = opts.pageBreakBefore ? "<w:pageBreakBefore/>" : "";
+    return `<w:p><w:pPr>${pageBreak}<w:spacing w:after="${spaceAfter}" w:line="276" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/>${bold}<w:sz w:val="${sz}"/><w:szCs w:val="${sz}"/></w:rPr><w:t xml:space="preserve">${clean}</w:t></w:r></w:p>`;
   }
 
-  function makeTableXml(rows) {
-    const maxCols = Math.max(1, ...rows.map((r) => r.length));
+  function makeTableXml(rows, pageBreakBefore = false) {
+    if (!Array.isArray(rows) || !rows.length) return "";
+    const maxCols = rows.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 1);
     const colW = Math.floor(9360 / maxCols);
     const grid = Array.from({ length: maxCols }, () => `<w:gridCol w:w="${colW}"/>`).join("");
     const trXml = rows
       .map((row, rIdx) => {
         const cells = Array.from({ length: maxCols }, (_, cIdx) => {
-          const val = escapeXml(row[cIdx] || "");
+          const val = escapeXml(Array.isArray(row) ? (row[cIdx] ?? "") : "");
           const shd = rIdx === 0 ? `<w:shd w:val="clear" w:color="auto" w:fill="F1F5F9"/>` : "";
           const bTag = rIdx === 0 ? "<w:b/>" : "";
           return `<w:tc><w:tcPr><w:tcW w:w="${colW}" w:type="dxa"/>${shd}<w:tcMar><w:top w:w="80" w:type="dxa"/><w:bottom w:w="80" w:type="dxa"/><w:left w:w="110" w:type="dxa"/><w:right w:w="110" w:type="dxa"/></w:tcMar></w:tcPr><w:p><w:pPr><w:spacing w:after="40"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/>${bTag}<w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t xml:space="preserve">${val}</w:t></w:r></w:p></w:tc>`;
@@ -394,16 +514,22 @@
       })
       .join("");
 
-    return `<w:tbl><w:tblPr><w:tblW w:w="9360" w:type="dxa"/><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:left w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:right w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/></w:tblBorders></w:tblPr><w:tblGrid>${grid}</w:tblGrid>${trXml}</w:tbl><w:p><w:pPr><w:spacing w:after="100"/></w:pPr></w:p>`;
+    const leadBreak = pageBreakBefore ? `<w:p><w:pPr><w:pageBreakBefore/><w:spacing w:after="20"/></w:pPr></w:p>` : "";
+    return `${leadBreak}<w:tbl><w:tblPr><w:tblW w:w="9360" w:type="dxa"/><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:left w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:right w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/></w:tblBorders></w:tblPr><w:tblGrid>${grid}</w:tblGrid>${trXml}</w:tbl><w:p><w:pPr><w:spacing w:after="80"/></w:pPr></w:p>`;
   }
 
-  function makeImageParagraphXml(rId, docPrId, widthPx, heightPx) {
-    const maxWidthEmu = 5943600; // ~6.5 inches (full A4 printable width)
-    const maxHeightEmu = 8229600; // ~9.0 inches
-    const ratio = Math.min(maxWidthEmu / Math.max(1, widthPx), maxHeightEmu / Math.max(1, heightPx));
-    const cx = Math.round(widthPx * ratio);
-    const cy = Math.round(heightPx * ratio);
-    return `<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:after="80"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${docPrId}" name="PageImage${docPrId}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${docPrId}" name="page${docPrId}.jpg"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
+  function makeImageParagraphXml(rId, imgIdx, widthPx, heightPx, pageBreakBefore = false) {
+    const safeW = Number.isFinite(widthPx) && widthPx > 0 ? widthPx : 800;
+    const safeH = Number.isFinite(heightPx) && heightPx > 0 ? heightPx : 1120;
+    const maxWidthEmu = 5943600;
+    const maxHeightEmu = 8000000;
+    const ratio = Math.min(maxWidthEmu / safeW, maxHeightEmu / safeH);
+    const cx = Math.max(91440, Math.round(safeW * ratio));
+    const cy = Math.max(91440, Math.round(safeH * ratio));
+    const docPrId = imgIdx * 2 - 1;
+    const cNvPrId = imgIdx * 2;
+    const pageBreak = pageBreakBefore ? "<w:pageBreakBefore/>" : "";
+    return `<w:p><w:pPr>${pageBreak}<w:jc w:val="center"/><w:spacing w:after="40"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${docPrId}" name="PageImage${imgIdx}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${cNvPrId}" name="page${imgIdx}.jpg"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
   }
 
   async function buildDocxBlob(blocks) {
@@ -413,12 +539,19 @@
     ];
     let imgCounter = 0;
     const bodyXmlParts = [];
+    let pendingBreak = false;
 
     for (const blk of blocks) {
+      if (blk.type === "pagebreak") {
+        if (bodyXmlParts.length > 0) pendingBreak = true;
+        continue;
+      }
       if (blk.type === "paragraph") {
-        bodyXmlParts.push(makeParagraphXml(blk.text, blk));
-      } else if (blk.type === "table" && blk.rows && blk.rows.length) {
-        bodyXmlParts.push(makeTableXml(blk.rows));
+        bodyXmlParts.push(makeParagraphXml(blk.text, { ...blk, pageBreakBefore: pendingBreak }));
+        pendingBreak = false;
+      } else if (blk.type === "table" && Array.isArray(blk.rows) && blk.rows.length) {
+        bodyXmlParts.push(makeTableXml(blk.rows, pendingBreak));
+        pendingBreak = false;
       } else if (blk.type === "image" && blk.bytes) {
         imgCounter += 1;
         const rId = `rIdImg${imgCounter}`;
@@ -427,9 +560,8 @@
         rels.push(
           `<Relationship Id="${rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${fileName}"/>`
         );
-        bodyXmlParts.push(makeImageParagraphXml(rId, imgCounter, blk.width, blk.height));
-      } else if (blk.type === "pagebreak") {
-        bodyXmlParts.push(`<w:p><w:r><w:br w:type="page"/></w:r></w:p>`);
+        bodyXmlParts.push(makeImageParagraphXml(rId, imgCounter, blk.width, blk.height, pendingBreak));
+        pendingBreak = false;
       }
     }
 
@@ -481,17 +613,15 @@
   ${rels.join("\n  ")}
 </Relationships>`;
 
-    const entries = [
-      { name: "[Content_Types].xml", text: contentTypesXml },
-      { name: "_rels/.rels", text: rootRelsXml },
-      { name: "word/_rels/document.xml.rels", text: docRelsXml },
-      { name: "word/styles.xml", text: stylesXml },
-      { name: "word/document.xml", text: documentXml },
-      ...mediaEntries,
-    ];
-
     return buildZipBlob(
-      entries,
+      [
+        { name: "[Content_Types].xml", text: contentTypesXml },
+        { name: "_rels/.rels", text: rootRelsXml },
+        { name: "word/_rels/document.xml.rels", text: docRelsXml },
+        { name: "word/styles.xml", text: stylesXml },
+        { name: "word/document.xml", text: documentXml },
+        ...mediaEntries,
+      ],
       "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     );
   }
@@ -502,51 +632,68 @@
       title: "Chuyển đổi Word, Excel, PDF & Scan OCR ngay trên trình duyệt",
       sub: "Word/Excel sang PDF, PDF sang Word giữ bảng, OCR tiếng Việt (Tesseract), Ghép/Nén/Tách/Xoay PDF, PDF sang Ảnh và Hỏi đáp tài liệu — chạy 100% trên GitHub Pages, không gửi tệp lên mạng.",
       dropHeadline: "Kéo thả tệp Word, Excel, PDF hoặc Ảnh vào đây",
-      dropHint: "Hỗ trợ DOCX, XLSX, CSV, TXT, PDF, PNG, JPG, WebP, HEIC iPhone · Hoặc dán ảnh bằng Ctrl+V",
+      dropHint: "Hỗ trợ DOCX, XLSX, CSV, TXT, PDF, PNG, JPG, WebP, HEIC iPhone · Hoặc nhấn Ctrl+V để dán ảnh",
+      accept: ".pdf,.docx,.xlsx,.xls,.csv,.txt,.rtf,.png,.jpg,.jpeg,.jfif,.webp,.heic,.heif,.bmp",
     },
     office2pdf: {
       title: "Chuyển Word (.docx), Excel (.xlsx), CSV sang PDF chuẩn A4",
       sub: "Giữ font tiếng Việt, bảng biểu và định dạng rõ nét — xử lý ngay trên trình duyệt không cần cài đặt.",
       dropHeadline: "Kéo thả tệp Word (.docx), Excel (.xlsx, .xls, .csv), TXT hoặc RTF",
       dropHint: "Hỗ trợ xuất nhiều trang chuẩn khổ A4 · Chạy 100% cục bộ trên trình duyệt",
+      accept: ".docx,.xlsx,.xls,.csv,.txt,.rtf",
     },
     pdf2word: {
       title: "Chuyển PDF sang Word (.docx) giữ văn bản & bảng biểu",
       sub: "Tự nhận diện bảng cột, hỗ trợ xuất nguyên bố cục slide/ảnh hoặc chạy OCR tiếng Việt cho PDF scan.",
       dropHeadline: "Kéo thả tệp PDF cần chuyển sang Word (.docx)",
       dropHint: "Mở chuẩn trên Microsoft Word, Google Docs & LibreOffice",
+      accept: ".pdf",
     },
     ocr2pdf: {
       title: "Scan / Ảnh → PDF chuẩn A4 có nhận diện chữ OCR tiếng Việt",
       sub: "Tự căn chỉnh khổ A4 dọc/ngang, hỗ trợ ảnh HEIC iPhone, và chạy Tesseract OCR tiếng Việt ngay trên trình duyệt.",
       dropHeadline: "Kéo thả ảnh scan (JPG, PNG, WebP, HEIC) hoặc PDF scan",
-      dropHint: "Tạo PDF tìm kiếm được chữ (Ctrl+F) + hỏi đáp nội dung ngay trên màn hình kết quả",
+      dropHint: "Tạo PDF tìm kiếm được chữ (Ctrl+F), sao chép văn bản .TXT + hỏi đáp tài liệu",
+      accept: ".png,.jpg,.jpeg,.jfif,.webp,.heic,.heif,.bmp,.pdf",
     },
     merge: {
       title: "Ghép nhiều PDF hoặc nhiều Ảnh thành 1 PDF chuẩn A4",
       sub: "Kéo thả để sắp xếp đúng thứ tự trang rồi gộp tức thì ngay trong trình duyệt.",
-      dropHeadline: "Chọn từ 2 tệp PDF hoặc nhiều tệp Ảnh",
+      dropHeadline: "Chọn từ 2 tệp PDF hoặc từ 2 tệp Ảnh",
       dropHint: "Gộp 100% cục bộ · Giữ nguyên độ nét gốc",
+      accept: ".pdf,.png,.jpg,.jpeg,.jfif,.webp,.heic,.heif,.bmp",
     },
     compresspdf: {
       title: "Nén giảm dung lượng tệp PDF",
       sub: "Tối ưu cấu trúc PDF sắc nét hoặc nén mạnh để gửi Email / Zalo nhanh hơn.",
       dropHeadline: "Kéo thả tệp PDF cần nén nhẹ",
       dropHint: "Xử lý ngay trong trình duyệt — không tải tệp lên máy chủ bên ngoài",
+      accept: ".pdf",
     },
     splitpdf: {
       title: "Tách trang & Xoay chiều PDF linh hoạt",
       sub: "Trích xuất đúng trang cần gửi (VD: 1-3, 5), tách từng trang hoặc xoay 90°/180°/270°.",
       dropHeadline: "Kéo thả tệp PDF cần tách hoặc xoay",
       dropHint: "Hỗ trợ nhiều khoảng trang và xuất thành tệp lẻ hoặc ZIP",
+      accept: ".pdf",
     },
     pdf2img: {
       title: "Xuất từng trang PDF thành ảnh PNG / JPG sắc nét",
       sub: "Chuyển slide, chứng từ, báo cáo PDF thành hình ảnh chất lượng cao sẵn sàng chia sẻ.",
       dropHeadline: "Kéo thả tệp PDF cần xuất thành ảnh",
       dropHint: "Độ phân giải cao 2x · Tải từng ảnh hoặc tải 1 tệp .ZIP",
+      accept: ".pdf",
     },
   };
+
+  function updateFileInputAccept() {
+    const meta = MODE_META[state.mode] || MODE_META.auto;
+    let accept = meta.accept;
+    if (state.serverHealthy && (state.mode === "auto" || state.mode === "office2pdf")) {
+      accept += ",.doc,.ppt,.pptx,.odt,.ods,.odp";
+    }
+    els.fileInput.setAttribute("accept", accept);
+  }
 
   function updateRuntimeBadge() {
     if (state.serverHealthy) {
@@ -556,11 +703,13 @@
       els.btnOpenServerModal.classList.remove("connected");
       els.runtimePillLabel.textContent = "Chạy trực tiếp · 100% riêng tư";
     }
+    updateFileInputAccept();
   }
 
   function setMode(mode) {
     if (!MODE_META[mode]) mode = "auto";
     state.mode = mode;
+    state.lastRunError = "";
     document.documentElement.dataset.mode = mode;
     document.querySelectorAll(".tool-tab").forEach((btn) => {
       const active = btn.dataset.mode === mode;
@@ -572,74 +721,133 @@
     els.heroSub.textContent = meta.sub;
     els.dropzoneHeadline.textContent = meta.dropHeadline;
     els.dropzoneHint.textContent = meta.dropHint;
+    updateFileInputAccept();
     renderStagedPanel();
   }
 
   function computeRoute() {
-    const pdfs = state.files.filter((f) => fileKind(f) === "pdf");
-    const imgs = state.files.filter((f) => fileKind(f) === "image");
-    const offices = state.files.filter((f) => fileKind(f) === "office");
-    const legacyOffices = state.files.filter((f) => fileKind(f) === "office_legacy");
+    const inspected = state.files.map((f) => ({
+      file: f,
+      kind: fileKind(f),
+      eligible: true,
+      reason: "",
+    }));
+
+    const pdfs = inspected.filter((x) => x.kind === "pdf");
+    const imgs = inspected.filter((x) => x.kind === "image");
+    const offices = inspected.filter((x) => x.kind === "office");
+    const legacyOffices = inspected.filter((x) => x.kind === "office_legacy");
+    const others = inspected.filter((x) => x.kind === "other");
     const allOffices = [...offices, ...legacyOffices];
 
     let op = state.mode;
     let error = "";
+    let switchSuggestion = null;
     let useServer = false;
 
-    if (legacyOffices.length > 0 && !state.serverHealthy) {
-      error = `Tệp ${legacyOffices[0].name} (định dạng đời cũ .doc/.ppt/.pptx) cần đổi sang .docx/.xlsx hoặc bấm nút góc phải để kết nối máy chủ AutoSuite LibreOffice.`;
+    for (const it of others) {
+      it.eligible = false;
+      it.reason = "Định dạng chưa hỗ trợ";
+    }
+    if (!state.serverHealthy) {
+      for (const it of legacyOffices) {
+        it.eligible = false;
+        it.reason = "Định dạng đời cũ .doc/.ppt/.pptx cần lưu sang .docx/.xlsx hoặc kết nối máy chủ";
+      }
     }
 
+    const validGroupCount =
+      (pdfs.length > 0 ? 1 : 0) + (imgs.length > 0 ? 1 : 0) + (allOffices.length > 0 ? 1 : 0);
+
     if (op === "auto") {
-      if (allOffices.length > 0 && pdfs.length === 0 && imgs.length === 0) {
+      if (validGroupCount > 1) {
+        error = "Đang trộn lẫn nhiều loại tệp khác nhau (Word/PDF/Ảnh). Hãy giữ 1 nhóm tệp hoặc bấm 'Loại bỏ tệp không hợp lệ'.";
+      } else if (allOffices.length > 0) {
         op = "office2pdf";
-      } else if (imgs.length > 0 && pdfs.length === 0) {
+      } else if (imgs.length > 0) {
         op = imgs.length > 1 && state.imgMergeChoice ? "ocr_merge_img" : "ocr2pdf";
-      } else if (pdfs.length > 0 && imgs.length === 0) {
+      } else if (pdfs.length > 0) {
         if (state.pdfRouteChoice === "docx") op = "pdf2word";
         else if (state.pdfRouteChoice === "ocr") op = "ocr2pdf";
         else op = "compresspdf";
-      } else if (state.files.length > 0 && !error) {
-        error = "Vui lòng chọn các tệp cùng nhóm (PDF, Ảnh, hoặc Word/Excel) trong một lượt xử lý.";
       }
     } else if (op === "office2pdf") {
-      if (allOffices.length === 0 && state.files.length > 0) {
-        error = "Chế độ này nhận tệp Word (.docx), Excel (.xlsx/.xls/.csv), TXT hoặc RTF.";
+      for (const it of inspected) {
+        if (it.kind !== "office" && !(it.kind === "office_legacy" && state.serverHealthy)) {
+          it.eligible = false;
+          it.reason = it.reason || "Chỉ nhận Word (.docx), Excel (.xlsx/.csv), TXT/RTF";
+        }
       }
-    } else if (op === "pdf2word") {
-      if (pdfs.length === 0 && state.files.length > 0) {
-        error = "Chế độ PDF → Word chỉ nhận tệp .pdf.";
+      if (pdfs.length > 0 && allOffices.length === 0) {
+        switchSuggestion = { text: "Bạn vừa thả tệp PDF — muốn chuyển sang Word (.docx)?", targetMode: "pdf2word", btnLabel: "Đổi sang PDF → Word" };
+      } else if (imgs.length > 0 && allOffices.length === 0) {
+        switchSuggestion = { text: "Bạn vừa thả ảnh — muốn chuyển thành PDF chuẩn A4 / OCR?", targetMode: "ocr2pdf", btnLabel: "Đổi sang Scan / Ảnh → PDF" };
+      }
+    } else if (op === "pdf2word" || op === "compresspdf" || op === "splitpdf" || op === "pdf2img") {
+      for (const it of inspected) {
+        if (it.kind !== "pdf") {
+          it.eligible = false;
+          it.reason = it.reason || "Chế độ này chỉ nhận tệp .pdf";
+        }
+      }
+      if (offices.length > 0 && pdfs.length === 0) {
+        switchSuggestion = { text: "Bạn vừa thả tệp Word/Excel — muốn chuyển sang PDF A4?", targetMode: "office2pdf", btnLabel: "Đổi sang Word/Excel → PDF" };
+      } else if (imgs.length > 0 && pdfs.length === 0) {
+        switchSuggestion = { text: "Bạn vừa thả ảnh — muốn chuyển sang PDF A4 / OCR?", targetMode: "ocr2pdf", btnLabel: "Đổi sang Scan / Ảnh → PDF" };
       }
     } else if (op === "ocr2pdf") {
-      if (imgs.length === 0 && pdfs.length === 0 && state.files.length > 0) {
-        error = "Chế độ Scan / Ảnh → PDF OCR nhận tệp ảnh (JPG, PNG, WebP, HEIC) hoặc PDF scan.";
-      } else if (imgs.length > 1 && pdfs.length === 0 && state.imgMergeChoice) {
+      for (const it of inspected) {
+        if (it.kind !== "image" && it.kind !== "pdf") {
+          it.eligible = false;
+          it.reason = it.reason || "Chế độ này nhận ảnh hoặc PDF scan";
+        }
+      }
+      if (imgs.length > 1 && pdfs.length === 0 && state.imgMergeChoice) {
         op = "ocr_merge_img";
+      } else if (offices.length > 0 && imgs.length === 0 && pdfs.length === 0) {
+        switchSuggestion = { text: "Tệp Word/Excel không cần OCR — chuyển thẳng sang PDF A4?", targetMode: "office2pdf", btnLabel: "Đổi sang Word/Excel → PDF" };
       }
     } else if (op === "merge") {
       if (pdfs.length > 0 && imgs.length === 0) {
         op = "merge_pdf";
+        for (const it of inspected) {
+          if (it.kind !== "pdf") {
+            it.eligible = false;
+            it.reason = it.reason || "Đang ghép PDF — chỉ nhận tệp .pdf";
+          }
+        }
         if (pdfs.length < 2) error = "Cần chọn ít nhất 2 tệp PDF để gộp.";
       } else if (imgs.length > 0 && pdfs.length === 0) {
         op = "merge_img";
-      } else if (state.files.length > 0) {
+        for (const it of inspected) {
+          if (it.kind !== "image") {
+            it.eligible = false;
+            it.reason = it.reason || "Đang ghép Ảnh — chỉ nhận tệp hình ảnh";
+          }
+        }
+        if (imgs.length < 2) error = "Cần chọn ít nhất 2 ảnh để gộp (hoặc dùng tab Scan / Ảnh → PDF cho 1 ảnh).";
+      } else if (pdfs.length > 0 && imgs.length > 0) {
         error = "Chế độ Ghép chỉ gộp PDF với PDF, hoặc Ảnh với Ảnh.";
-      }
-    } else if (op === "compresspdf" || op === "splitpdf" || op === "pdf2img") {
-      if (pdfs.length === 0 && state.files.length > 0) {
-        error = "Chế độ này chỉ nhận tệp PDF (.pdf).";
+      } else if (state.files.length > 0) {
+        error = "Chế độ Ghép chỉ nhận tệp PDF hoặc hình ảnh.";
       }
     }
 
-    if (legacyOffices.length > 0 && state.serverHealthy) {
+    const invalidItems = inspected.filter((x) => !x.eligible);
+    if (!error && invalidItems.length > 0) {
+      error = invalidItems[0].reason || "Có tệp không phù hợp với công cụ đang chọn.";
+    }
+
+    if (op === "office2pdf" && legacyOffices.length > 0 && state.serverHealthy && invalidItems.length === 0) {
       useServer = true;
     }
 
     const ocrOn = els.chkEnableOcr && els.chkEnableOcr.checked;
+    const eligibleCount = inspected.filter((x) => x.eligible).length;
     const labelMap = {
       office2pdf: useServer
         ? `Word / Office → PDF (Máy chủ AutoSuite)`
-        : `Chuyển ${offices.length} tệp Word/Excel → PDF chuẩn A4`,
+        : `Chuyển ${eligibleCount} tệp Word/Excel → PDF chuẩn A4`,
       pdf2word:
         state.wordMode === "ocr_text"
           ? `PDF scan → Word (.docx) kèm OCR tiếng Việt`
@@ -648,7 +856,7 @@
             : `PDF → Word (.docx) giữ văn bản & bảng biểu`,
       ocr2pdf: ocrOn
         ? `Scan / Ảnh → PDF A4 + OCR (${els.selectOcrLang.value})`
-        : `Chuyển ${state.files.length} ảnh → PDF chuẩn A4`,
+        : `Chuyển ${eligibleCount} tệp → PDF chuẩn A4`,
       ocr_merge_img: ocrOn
         ? `Gộp ${imgs.length} ảnh → 1 PDF A4 + OCR (${els.selectOcrLang.value})`
         : `Gộp ${imgs.length} ảnh → 1 PDF chuẩn A4`,
@@ -661,10 +869,13 @@
 
     return {
       op,
+      inspected,
+      invalidCount: invalidItems.length,
       useServer,
       routeLabel: labelMap[op] || "Sẵn sàng xử lý",
-      error,
-      allowReorder: op === "merge_pdf" || op === "merge_img" || op === "ocr_merge_img",
+      error: error || state.lastRunError,
+      switchSuggestion,
+      allowReorder: (op === "merge_pdf" || op === "merge_img" || op === "ocr_merge_img") && invalidItems.length === 0,
       showPdfRoute: state.mode === "auto" && pdfs.length > 0 && imgs.length === 0 && allOffices.length === 0,
       showWordMode: op === "pdf2word",
       showOcrControls:
@@ -673,7 +884,7 @@
       showSplit: op === "splitpdf",
       showImgFmt: op === "pdf2img",
       showImgMerge: (state.mode === "ocr2pdf" || state.mode === "auto") && imgs.length > 1 && pdfs.length === 0,
-      showMergedName: op === "merge_pdf" || op === "merge_img" || op === "ocr_merge_img",
+      showMergedName: (op === "merge_pdf" || op === "merge_img" || op === "ocr_merge_img") && !error,
     };
   }
 
@@ -694,13 +905,33 @@
     const route = computeRoute();
     const totalBytes = state.files.reduce((s, f) => s + (f.size || 0), 0);
     els.autoRouteChip.textContent = route.routeLabel;
-    els.stagedTotalSize.textContent = `${state.files.length} tệp · ${formatBytes(totalBytes)}`;
+    els.stagedTotalSize.textContent = `Tổng dung lượng: ${formatBytes(totalBytes)} (${state.files.length} tệp)`;
+
+    els.btnRemoveInvalid.hidden = route.invalidCount === 0;
+    if (route.invalidCount > 0) {
+      els.btnRemoveInvalid.textContent = `Loại bỏ ${route.invalidCount} tệp lỗi`;
+    }
 
     if (route.error) {
       els.validationBanner.textContent = route.error;
       els.validationBanner.hidden = false;
     } else {
       els.validationBanner.hidden = true;
+    }
+
+    if (route.switchSuggestion) {
+      els.smartSwitchBanner.textContent = "";
+      const span = document.createElement("span");
+      span.textContent = route.switchSuggestion.text;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "choice-pill active";
+      btn.textContent = route.switchSuggestion.btnLabel;
+      btn.onclick = () => setMode(route.switchSuggestion.targetMode);
+      els.smartSwitchBanner.append(span, btn);
+      els.smartSwitchBanner.hidden = false;
+    } else {
+      els.smartSwitchBanner.hidden = true;
     }
 
     els.optPdfRoute.hidden = !route.showPdfRoute;
@@ -724,9 +955,10 @@
     els.reorderHint.hidden = !route.allowReorder || state.files.length < 2;
 
     els.stagedFileList.textContent = "";
-    state.files.forEach((file, idx) => {
+    route.inspected.forEach((it, idx) => {
+      const file = it.file;
       const li = document.createElement("li");
-      li.className = "staged-item";
+      li.className = `file-row${it.eligible ? "" : " invalid"}${route.allowReorder ? " draggable" : ""}`;
       if (route.allowReorder) {
         li.draggable = true;
         li.addEventListener("dragstart", () => {
@@ -744,73 +976,79 @@
         });
       }
 
-      const kind = fileKind(file);
+      const left = document.createElement("div");
+      left.className = "file-row-left";
+
       const ext = getExt(file.name);
-      if (kind === "image" && ext !== ".heic" && ext !== ".heif") {
+      if (it.kind === "image" && ext !== ".heic" && ext !== ".heif") {
         const url = URL.createObjectURL(file);
         state.objectUrls.push(url);
         const img = document.createElement("img");
-        img.className = "staged-thumb";
+        img.className = "file-thumb";
         img.src = url;
         img.alt = file.name;
-        li.appendChild(img);
+        left.appendChild(img);
       } else {
         const badge = document.createElement("span");
-        badge.className = `staged-ext-badge ${kind === "pdf" ? "pdf" : "office"}`;
+        badge.className = "file-ext-mini";
         badge.textContent = (ext.slice(1) || "FILE").toUpperCase();
-        li.appendChild(badge);
+        left.appendChild(badge);
       }
 
-      const info = document.createElement("div");
-      info.className = "staged-info";
-      const nameEl = document.createElement("div");
-      nameEl.className = "staged-name";
-      nameEl.textContent = file.name;
-      const metaEl = document.createElement("div");
-      metaEl.className = "staged-meta";
-      metaEl.textContent = formatBytes(file.size);
-      info.append(nameEl, metaEl);
-      li.appendChild(info);
+      const nameEl = document.createElement("span");
+      nameEl.className = "file-name-trunc";
+      nameEl.textContent = it.eligible ? file.name : `${file.name} — ${it.reason}`;
+      nameEl.title = nameEl.textContent;
+      left.appendChild(nameEl);
 
-      const actions = document.createElement("div");
-      actions.className = "staged-item-actions";
+      const right = document.createElement("div");
+      right.className = "file-row-right";
+
+      const sizeSpan = document.createElement("span");
+      sizeSpan.textContent = formatBytes(file.size);
+      right.appendChild(sizeSpan);
+
       if (route.allowReorder && state.files.length > 1) {
         const up = document.createElement("button");
         up.type = "button";
-        up.className = "btn-icon";
+        up.className = "btn-reorder";
         up.textContent = "↑";
         up.title = "Di chuyển lên";
         up.disabled = idx === 0;
         up.onclick = () => moveFile(idx, idx - 1);
         const down = document.createElement("button");
         down.type = "button";
-        down.className = "btn-icon";
+        down.className = "btn-reorder";
         down.textContent = "↓";
         down.title = "Di chuyển xuống";
         down.disabled = idx === state.files.length - 1;
         down.onclick = () => moveFile(idx, idx + 1);
-        actions.append(up, down);
+        right.append(up, down);
       }
+
       const rm = document.createElement("button");
       rm.type = "button";
-      rm.className = "btn-icon";
-      rm.textContent = "✕";
+      rm.className = "btn-remove-file";
+      rm.textContent = "×";
       rm.title = "Bỏ tệp này";
       rm.onclick = () => {
+        state.lastRunError = "";
         state.files.splice(idx, 1);
         renderStagedPanel();
       };
-      actions.appendChild(rm);
-      li.appendChild(actions);
+      right.appendChild(rm);
+
+      li.append(left, right);
       els.stagedFileList.appendChild(li);
     });
 
-    els.btnStartConvert.disabled = Boolean(route.error) || state.files.length === 0;
+    els.btnStartConvert.disabled = Boolean(route.error) || route.invalidCount > 0 || state.files.length === 0;
   }
 
   function addFiles(fileList) {
     const incoming = Array.from(fileList || []);
     if (!incoming.length) return;
+    state.lastRunError = "";
     for (const f of incoming) {
       if (state.files.length >= 25) {
         showToast("Tối đa 25 tệp trong một lượt xử lý.");
@@ -824,16 +1062,20 @@
     }
   }
 
-  function updateProgress(pct, headline, subtext) {
-    const clamped = Math.max(4, Math.min(100, Math.round(pct)));
+  function updateProgress(pct, headline, subtext, counterText) {
+    const clamped = Math.max(3, Math.min(100, Math.round(pct)));
     els.progressPct.textContent = `${clamped}%`;
-    els.progressFill.style.width = `${clamped}%`;
+    els.progressFill.style.transform = `scaleX(${clamped / 100})`;
     els.progressOuter.setAttribute("aria-valuenow", String(clamped));
     if (headline) els.progressHeadline.textContent = headline;
     if (subtext) els.progressSub.textContent = subtext;
+    if (counterText && els.progressCounter) els.progressCounter.textContent = counterText;
   }
 
   function parsePageRanges(spec, totalPages) {
+    if (!totalPages || totalPages < 1) {
+      throw new Error("Tệp PDF không có trang nào hợp lệ.");
+    }
     const clean = (spec || "").trim();
     if (!clean) return Array.from({ length: totalPages }, (_, i) => i);
     const indices = [];
@@ -843,9 +1085,12 @@
       if (part.includes("-")) {
         const [aRaw, bRaw] = part.split("-").map((x) => parseInt(x.trim(), 10));
         if (Number.isNaN(aRaw) || Number.isNaN(bRaw)) continue;
-        const step = aRaw <= bRaw ? 1 : -1;
-        for (let p = aRaw; step > 0 ? p <= bRaw : p >= bRaw; p += step) {
-          if (p >= 1 && p <= totalPages) indices.push(p - 1);
+        const a = Math.max(1, Math.min(totalPages, aRaw));
+        const b = Math.max(1, Math.min(totalPages, bRaw));
+        const step = a <= b ? 1 : -1;
+        for (let p = a; step > 0 ? p <= b : p >= b; p += step) {
+          indices.push(p - 1);
+          if (indices.length > 2000) break;
         }
       } else {
         const p = parseInt(part, 10);
@@ -858,10 +1103,62 @@
     return indices;
   }
 
+  async function loadPdfLibStrict(PDFDocument, arrayBuffer, filename) {
+    let doc;
+    try {
+      doc = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
+    } catch (_) {
+      throw new Error(`Không thể đọc tệp PDF "${filename}" (tệp có thể bị hỏng hoặc đặt mật khẩu).`);
+    }
+    if (doc.isEncrypted) {
+      throw new Error(`Tệp "${filename}" đang được đặt mật khẩu bảo vệ. Hãy mở khóa PDF trước khi xử lý.`);
+    }
+    if (doc.getPageCount() < 1) {
+      throw new Error(`Tệp "${filename}" không có trang nào.`);
+    }
+    return doc;
+  }
+
+  async function openPdfJsStrict(pdfjsLib, arrayBuffer, filename) {
+    try {
+      const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) }).promise;
+      if (!pdf.numPages || pdf.numPages < 1) {
+        await pdf.destroy();
+        throw new Error(`Tệp "${filename}" không có trang nào.`);
+      }
+      return pdf;
+    } catch (err) {
+      if (err && (err.name === "PasswordException" || /password/i.test(String(err.message || "")))) {
+        throw new Error(`Tệp "${filename}" đang có mật khẩu bảo vệ. Hãy mở khóa PDF trước khi xử lý.`);
+      }
+      throw err;
+    }
+  }
+
+  async function canvasToBlobSafe(canvas, mime = "image/jpeg", quality = 0.9) {
+    let target = canvas;
+    if (target.width * target.height > MAX_CANVAS_PIXELS) {
+      const factor = Math.sqrt(MAX_CANVAS_PIXELS / (target.width * target.height));
+      const resized = document.createElement("canvas");
+      resized.width = Math.max(1, Math.floor(target.width * factor));
+      resized.height = Math.max(1, Math.floor(target.height * factor));
+      resized.getContext("2d").drawImage(target, 0, 0, resized.width, resized.height);
+      target = resized;
+    }
+    const blob = await new Promise((res) => target.toBlob(res, mime, quality));
+    if (!blob) throw new Error("Trình duyệt không đủ bộ nhớ để kết xuất ảnh trang này.");
+    return blob;
+  }
+
+  async function canvasToJpegBytes(canvas, quality = 0.9) {
+    const blob = await canvasToBlobSafe(canvas, "image/jpeg", quality);
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+
   async function normalizeImageBlob(file) {
     const ext = getExt(file.name);
     if (ext === ".heic" || ext === ".heif") {
-      updateProgress(15, `Đang giải mã ảnh iPhone HEIC (${file.name})…`, "Chuyển sang ảnh chuẩn A4");
+      updateProgress(12, `Đang giải mã ảnh iPhone HEIC (${file.name})…`, "Chuyển sang định dạng chuẩn A4");
       const heic2any = await ensureHeic2Any();
       const converted = await heic2any({ blob: file, toType: "image/jpeg", quality: 0.9 });
       return Array.isArray(converted) ? converted[0] : converted;
@@ -897,9 +1194,26 @@
     }
   }
 
-  async function canvasToJpegBytes(canvas, quality = 0.9) {
-    const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", quality));
-    return new Uint8Array(await blob.arrayBuffer());
+  async function renderPdfPageToCanvas(page, scale = 1.8) {
+    const baseVp = page.getViewport({ scale: 1.0 });
+    let safeScale = scale;
+    const estPixels = baseVp.width * safeScale * baseVp.height * safeScale;
+    if (estPixels > MAX_CANVAS_PIXELS) {
+      safeScale = Math.max(0.5, Math.sqrt(MAX_CANVAS_PIXELS / Math.max(1, baseVp.width * baseVp.height)));
+    }
+    const vp = page.getViewport({ scale: safeScale });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(vp.width));
+    canvas.height = Math.max(1, Math.round(vp.height));
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    return canvas;
+  }
+
+  function safeWinAnsi(str) {
+    return foldAscii(str).replace(/[^\x20-\x7E]/g, " ");
   }
 
   async function drawCanvasOnA4Page(pdfDoc, canvas, ocrText = "", unicodeFont = null) {
@@ -924,46 +1238,63 @@
       height: drawH,
     });
 
-    // Embed invisible searchable OCR text layer on top of page
     if (ocrText && ocrText.trim()) {
       const lines = ocrText
         .split(/\r?\n/)
         .map((l) => l.trim())
         .filter(Boolean)
-        .slice(0, 80);
+        .slice(0, 140);
       if (lines.length) {
-        const font = unicodeFont;
-        const stepY = Math.max(10, Math.min(18, (pageH - 40) / lines.length));
+        const stepY = Math.max(6, Math.min(16, (pageH - 40) / lines.length));
         for (let idx = 0; idx < lines.length; idx++) {
-          const line = font ? lines[idx].slice(0, 140) : foldAscii(lines[idx]).slice(0, 140);
+          const rawLine = lines[idx].slice(0, 200);
+          const yPos = Math.max(14, pageH - 26 - idx * stepY);
           try {
-            page.drawText(line, {
+            page.drawText(unicodeFont ? rawLine : safeWinAnsi(rawLine), {
               x: 24,
-              y: Math.max(16, pageH - 28 - idx * stepY),
-              size: 8,
-              font: font || undefined,
+              y: yPos,
+              size: 7.5,
+              font: unicodeFont || undefined,
               opacity: 0.001,
             });
-          } catch (_) {}
+          } catch (_) {
+            try {
+              page.drawText(safeWinAnsi(rawLine), { x: 24, y: yPos, size: 7.5, opacity: 0.001 });
+            } catch (_) {}
+          }
         }
       }
     }
   }
 
-  // Run Tesseract.js WASM OCR on a Canvas
-  async function recognizeCanvasWithTesseract(canvas, lang, onProgress) {
+  // Reusable Tesseract.js Worker per job (prevents WASM thrashing + supports instant cancellation)
+  async function createReusableOcrWorker(lang, onStatus) {
     const Tesseract = await ensureTesseract();
-    const res = await Tesseract.recognize(canvas, lang || "vie+eng", {
+    const worker = await Tesseract.createWorker(lang || "vie+eng", 1, {
       logger: (m) => {
-        if (m && typeof m.progress === "number" && onProgress) {
-          onProgress(m.status || "recognizing", m.progress);
-        }
+        if (!m || !onStatus) return;
+        const st = String(m.status || "");
+        const prog = typeof m.progress === "number" ? m.progress : 0;
+        onStatus(st, prog);
       },
     });
-    return (res && res.data && res.data.text ? res.data.text : "").trim();
+    state.activeOcrWorker = worker;
+    return worker;
   }
 
-  // Strip basic RTF to plain text for in-browser RTF -> PDF
+  function mapTesseractPhaseVi(status) {
+    if (/loading tesseract|initializing tesseract/i.test(status)) {
+      return "Đang nạp bộ máy OCR WebAssembly…";
+    }
+    if (/loading language|initializing api/i.test(status)) {
+      return "Đang tải gói ngôn ngữ OCR lần đầu (~15–20 MB — lần sau chạy tức thì)…";
+    }
+    if (/recognizing/i.test(status)) {
+      return "Đang nhận diện văn bản OCR";
+    }
+    return "Đang xử lý OCR…";
+  }
+
   function stripRtfBasic(raw) {
     return raw
       .replace(/\\par[d]?/g, "\n")
@@ -978,14 +1309,17 @@
       .trim();
   }
 
-  // Render styled HTML document into crisp multi-page A4 PDF via html2canvas + pdf-lib
-  async function renderHtmlToA4PdfBytes(htmlBody, opts = {}) {
+  // Safe, XSS-sanitized HTML -> Multi-Page A4 PDF with top/bottom margins on EVERY page
+  async function renderHtmlToA4PdfBytes(rawHtml, opts = {}) {
     const html2canvas = await ensureHtml2Canvas();
     const { PDFDocument } = await ensurePdfLib();
 
     const landscape = Boolean(opts.landscape);
     const pagePxW = landscape ? 1123 : 794;
     const pagePxH = landscape ? 794 : 1123;
+    const padX = 48;
+    const padY = 44;
+    const innerH = pagePxH - padY * 2;
 
     const host = document.createElement("div");
     host.style.position = "fixed";
@@ -994,7 +1328,7 @@
     host.style.width = `${pagePxW}px`;
     host.style.background = "#ffffff";
     host.style.color = "#0f172a";
-    host.style.padding = "44px 48px";
+    host.style.padding = `0 ${padX}px`;
     host.style.boxSizing = "border-box";
     host.style.fontFamily = "'Segoe UI', 'Helvetica Neue', Arial, sans-serif";
     host.style.fontSize = "14px";
@@ -1002,61 +1336,104 @@
 
     const styleEl = document.createElement("style");
     styleEl.textContent = `
-      .as-render-root h1 { font-size: 22px; margin: 0 0 12px; color: #0f172a; }
-      .as-render-root h2 { font-size: 18px; margin: 16px 0 8px; color: #1e293b; }
-      .as-render-root h3 { font-size: 15px; margin: 14px 0 6px; color: #334155; }
-      .as-render-root p { margin: 0 0 9px; }
+      .as-render-root h1 { font-size: 21px; margin: 0 0 10px; color: #0f172a; }
+      .as-render-root h2 { font-size: 17px; margin: 14px 0 8px; color: #1e293b; }
+      .as-render-root h3 { font-size: 15px; margin: 12px 0 6px; color: #334155; }
+      .as-render-root p { margin: 0 0 8px; word-break: break-word; }
       .as-render-root ul, .as-render-root ol { margin: 0 0 10px 22px; padding: 0; }
-      .as-render-root table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 12.5px; }
-      .as-render-root th, .as-render-root td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; vertical-align: top; }
+      .as-render-root table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 12px; table-layout: auto; }
+      .as-render-root th, .as-render-root td { border: 1px solid #cbd5e1; padding: 5px 7px; text-align: left; vertical-align: top; word-break: break-word; }
       .as-render-root th { background: #f1f5f9; font-weight: 700; }
       .as-render-root img { max-width: 100%; height: auto; display: block; margin: 8px 0; }
       .as-sheet-title { font-size: 15px; font-weight: 700; color: #1d4ed8; margin: 14px 0 6px; padding-bottom: 4px; border-bottom: 1.5px solid #bfdbfe; }
     `;
     const root = document.createElement("div");
     root.className = "as-render-root";
-    root.innerHTML = htmlBody;
+    root.appendChild(sanitizeHtmlToFragment(rawHtml));
     host.append(styleEl, root);
     document.body.appendChild(host);
 
     try {
-      const fullCanvas = await html2canvas(host, {
-        scale: 2,
-        backgroundColor: "#ffffff",
-        useCORS: true,
-        logging: false,
-      });
+      if (document.fonts && document.fonts.ready) {
+        try { await document.fonts.ready; } catch (_) {}
+      }
 
-      const scaleFactor = fullCanvas.width / pagePxW;
-      const slicePxH = Math.round(pagePxH * scaleFactor);
-      const totalSlices = Math.max(1, Math.ceil(fullCanvas.height / slicePxH));
+      const contentHeight = Math.max(100, host.scrollHeight);
+      // Cap html2canvas scale to stay safely within browser canvas pixel limits
+      let renderScale = 2;
+      if (pagePxW * renderScale * contentHeight * renderScale > MAX_CANVAS_PIXELS) {
+        renderScale = Math.max(1, Math.min(1.5, Math.sqrt(MAX_CANVAS_PIXELS / (pagePxW * contentHeight))));
+      }
+
+      // Compute clean vertical break points avoiding mid-line/mid-row cuts where possible
+      const hostRect = host.getBoundingClientRect();
+      const blocks = Array.from(root.querySelectorAll("p, h1, h2, h3, h4, li, tr, .as-sheet-title, img"))
+        .map((el) => {
+          const r = el.getBoundingClientRect();
+          return { top: r.top - hostRect.top, bottom: r.bottom - hostRect.top };
+        })
+        .filter((b) => b.bottom > b.top);
+
+      const pageRanges = [];
+      let curTop = 0;
+      while (curTop < contentHeight - 4) {
+        let nextEnd = Math.min(contentHeight, curTop + innerH);
+        if (nextEnd < contentHeight) {
+          const crossing = blocks.find((b) => b.top < nextEnd && b.bottom > nextEnd && b.top > curTop + 40);
+          if (crossing) nextEnd = crossing.top;
+        }
+        if (nextEnd <= curTop + 10) nextEnd = Math.min(contentHeight, curTop + innerH);
+        pageRanges.push({ top: curTop, height: nextEnd - curTop });
+        curTop = nextEnd;
+        if (pageRanges.length >= 60) break;
+      }
 
       const pdfDoc = await PDFDocument.create();
       const pageW = landscape ? A4_H : A4_W;
       const pageH = landscape ? A4_W : A4_H;
 
-      for (let i = 0; i < totalSlices; i++) {
-        const sy = i * slicePxH;
-        const sh = Math.min(slicePxH, fullCanvas.height - sy);
-        if (sh <= 4) continue;
-        const sliceCanvas = document.createElement("canvas");
-        sliceCanvas.width = fullCanvas.width;
-        sliceCanvas.height = slicePxH;
-        const sctx = sliceCanvas.getContext("2d");
-        sctx.fillStyle = "#ffffff";
-        sctx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
-        sctx.drawImage(fullCanvas, 0, sy, fullCanvas.width, sh, 0, 0, fullCanvas.width, sh);
+      // Render each page slice cleanly with html2canvas window y/height (avoids huge single-canvas crash!)
+      for (let i = 0; i < pageRanges.length; i++) {
+        if (state.cancelled) throw new Error("CANCELLED");
+        const seg = pageRanges[i];
+        const segCanvas = await html2canvas(host, {
+          scale: renderScale,
+          y: seg.top,
+          height: Math.ceil(seg.height),
+          width: pagePxW,
+          windowWidth: pagePxW,
+          backgroundColor: "#ffffff",
+          useCORS: true,
+          logging: false,
+        });
 
-        const jpgBytes = await canvasToJpegBytes(sliceCanvas, 0.92);
+        // Compose onto full A4 page canvas with top/bottom margins
+        const pageCanvas = document.createElement("canvas");
+        pageCanvas.width = Math.round(pagePxW * renderScale);
+        pageCanvas.height = Math.round(pagePxH * renderScale);
+        const pctx = pageCanvas.getContext("2d");
+        pctx.fillStyle = "#ffffff";
+        pctx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
+        const dy = Math.round(padY * renderScale);
+        pctx.drawImage(segCanvas, 0, dy);
+
+        const jpgBytes = await canvasToJpegBytes(pageCanvas, 0.92);
         const jpg = await pdfDoc.embedJpg(jpgBytes);
         const pg = pdfDoc.addPage([pageW, pageH]);
         pg.drawImage(jpg, { x: 0, y: 0, width: pageW, height: pageH });
       }
 
+      // Split plain text across pages proportionally for accurate Q&A citations
       const plainText = (root.innerText || root.textContent || "").trim();
-      const pagesText = plainText
-        ? [{ pageNum: 1, text: plainText.slice(0, 18000) }]
-        : [];
+      const pagesText = [];
+      if (plainText) {
+        const chunkLen = Math.max(1200, Math.ceil(plainText.length / Math.max(1, pageRanges.length)));
+        for (let p = 0; p < pageRanges.length; p++) {
+          const slice = plainText.slice(p * chunkLen, (p + 1) * chunkLen).trim();
+          if (slice) pagesText.push({ pageNum: p + 1, text: slice });
+        }
+      }
+
       const bytes = await pdfDoc.save({ useObjectStreams: true });
       return { bytes, pageCount: pdfDoc.getPageCount(), pagesText };
     } finally {
@@ -1072,9 +1449,10 @@
       const f = state.files[i];
       const ext = getExt(f.name);
       updateProgress(
-        12 + (i / state.files.length) * 75,
+        10 + (i / state.files.length) * 80,
         `Đang chuyển ${f.name} sang PDF…`,
-        "Giữ font tiếng Việt & bảng biểu chuẩn A4"
+        "Giữ font tiếng Việt & bảng biểu chuẩn A4",
+        `Tệp ${i + 1}/${state.files.length}`
       );
 
       let html = "";
@@ -1085,7 +1463,10 @@
         html = res.value || "<p>(Tài liệu Word trống)</p>";
       } else if (ext === ".xlsx" || ext === ".xls" || ext === ".csv") {
         const XLSX = await ensureXlsx();
-        const wb = XLSX.read(await f.arrayBuffer(), { type: "array" });
+        const wb =
+          ext === ".csv"
+            ? XLSX.read(await f.text(), { type: "string" })
+            : XLSX.read(await f.arrayBuffer(), { type: "array" });
         const parts = [];
         let maxCols = 0;
         for (const sheetName of wb.SheetNames) {
@@ -1123,12 +1504,11 @@
         preExtractedPages: pagesText,
       });
     }
-    return results;
+    return deduplicateNames(results);
   }
 
-  // Engine 2: PDF -> Word (.docx) with Table Detection + Visual Fallback + Optional OCR
+  // Engine 2: PDF -> Word (.docx)
   function extractStructuredBlocksFromPdfText(textItems) {
-    // Group text items by visual Y line
     const rows = [];
     for (const item of textItems) {
       const str = (item.str || "").replace(/\s+/g, " ").trim();
@@ -1148,7 +1528,6 @@
 
     rows.sort((a, b) => b.y - a.y);
 
-    // Split each row into visual columns when large horizontal gaps occur
     const parsedRows = rows.map((row) => {
       row.items.sort((a, b) => a.x - b.x);
       const cells = [];
@@ -1167,7 +1546,6 @@
       return { cells, fontSize: row.fontSize, fullText: cells.join("  ") };
     });
 
-    // Convert consecutive multi-column rows (>= 2 cols) into Word tables
     const blocks = [];
     let tableBuf = [];
     let tableCount = 0;
@@ -1205,261 +1583,306 @@
     return { blocks, tableCount, plainText };
   }
 
-  async function renderPdfPageToCanvas(page, scale = 1.8) {
-    const vp = page.getViewport({ scale });
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.round(vp.width);
-    canvas.height = Math.round(vp.height);
-    const ctx = canvas.getContext("2d");
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    await page.render({ canvasContext: ctx, viewport: vp }).promise;
-    return canvas;
-  }
-
   async function pdfToWordClient() {
     const pdfjsLib = await ensurePdfJs();
     const results = [];
     const ocrLang = (els.selectOcrLang && els.selectOcrLang.value) || "vie+eng";
+    let ocrWorker = null;
+    let ocrPhaseCtx = { base: 10, span: 80, label: "" };
 
-    for (let i = 0; i < state.files.length; i++) {
-      if (state.cancelled) throw new Error("CANCELLED");
-      const f = state.files[i];
-      const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await f.arrayBuffer()) }).promise;
-      const totalPages = pdf.numPages;
-      const allBlocks = [];
-      const pagesText = [];
-      let totalTables = 0;
-      let visualPages = 0;
-
-      for (let p = 1; p <= totalPages; p++) {
-        if (state.cancelled) throw new Error("CANCELLED");
-        if (p > 1) allBlocks.push({ type: "pagebreak" });
-
-        const page = await pdf.getPage(p);
-        const basePct = 10 + ((p - 1) / totalPages) * 82;
-
-        if (state.wordMode === "visual") {
-          updateProgress(basePct, `Đang xuất bố cục trang ${p}/${totalPages} sang Word…`, f.name);
-          const canvas = await renderPdfPageToCanvas(page, 1.8);
-          const bytes = await canvasToJpegBytes(canvas, 0.9);
-          allBlocks.push({ type: "image", bytes, width: canvas.width, height: canvas.height });
-          visualPages += 1;
-          const tc = await page.getTextContent();
-          const t = tc.items.map((x) => x.str || "").join(" ").trim();
-          if (t) pagesText.push({ pageNum: p, text: t });
-        } else if (state.wordMode === "ocr_text") {
-          updateProgress(basePct, `Đang chạy OCR tiếng Việt trang ${p}/${totalPages}…`, f.name);
-          const canvas = await renderPdfPageToCanvas(page, 2.0);
-          const ocrTxt = await recognizeCanvasWithTesseract(canvas, ocrLang, (_, prog) => {
+    try {
+      if (state.wordMode === "ocr_text") {
+        updateProgress(8, "Đang nạp bộ OCR tiếng Việt…", "Lần đầu tải gói ngôn ngữ ~15–20 MB (lần sau chạy ngay).");
+        ocrWorker = await createReusableOcrWorker(ocrLang, (status, prog) => {
+          const viPhase = mapTesseractPhaseVi(status);
+          if (/recognizing/i.test(status)) {
             updateProgress(
-              basePct + (prog * 80) / totalPages,
-              `Đang nhận diện OCR trang ${p}/${totalPages} (${Math.round(prog * 100)}%)…`,
-              `Ngôn ngữ: ${ocrLang}`
+              ocrPhaseCtx.base + prog * ocrPhaseCtx.span,
+              `${ocrPhaseCtx.label} (${Math.round(prog * 100)}%)…`,
+              `Ngôn ngữ OCR: ${ocrLang}`
             );
-          });
-          if (ocrTxt) {
-            pagesText.push({ pageNum: p, text: ocrTxt });
-            for (const line of ocrTxt.split(/\r?\n/)) {
-              const clean = line.trim();
-              if (clean) allBlocks.push({ type: "paragraph", text: clean });
-            }
           } else {
-            const bytes = await canvasToJpegBytes(canvas, 0.88);
-            allBlocks.push({ type: "image", bytes, width: canvas.width, height: canvas.height });
-            visualPages += 1;
+            updateProgress(Math.max(8, ocrPhaseCtx.base * 0.5), viPhase, `Ngôn ngữ OCR: ${ocrLang}`);
           }
-        } else {
-          updateProgress(basePct, `Đang phân tích văn bản & bảng biểu trang ${p}/${totalPages}…`, f.name);
-          const tc = await page.getTextContent();
-          const { blocks, tableCount, plainText } = extractStructuredBlocksFromPdfText(tc.items);
-          if (plainText.replace(/\s+/g, "").length < 18) {
-            // Slide or scanned image page -> embed clean visual layout image so user never gets blank Word
-            const canvas = await renderPdfPageToCanvas(page, 1.8);
-            const bytes = await canvasToJpegBytes(canvas, 0.9);
-            allBlocks.push({ type: "image", bytes, width: canvas.width, height: canvas.height });
-            visualPages += 1;
-          } else {
-            allBlocks.push(...blocks);
-            totalTables += tableCount;
-            pagesText.push({ pageNum: p, text: plainText });
-          }
-        }
+        });
       }
-
-      const docxBlob = await buildDocxBlob(allBlocks);
-      const detail =
-        state.wordMode === "ocr_text"
-          ? `${totalPages} trang · Đã OCR (${ocrLang})`
-          : state.wordMode === "visual"
-            ? `${totalPages} trang · Giữ nguyên bố cục`
-            : totalTables > 0
-              ? `${totalPages} trang · Giữ ${totalTables} bảng biểu`
-              : visualPages === totalPages
-                ? `${totalPages} trang · Giữ bố cục slide/ảnh`
-                : `${totalPages} trang văn bản chuẩn`;
-
-      results.push({
-        id: `out-${i}`,
-        name: `${cleanStem(stripExt(f.name))}.docx`,
-        ext: ".docx",
-        kind: "docx",
-        blob: docxBlob,
-        pages: totalPages,
-        detail,
-        preExtractedPages: pagesText,
-        previewBlocks: allBlocks,
-      });
-    }
-    return results;
-  }
-
-  // Engine 3: Scan / Images / Scanned PDF -> A4 PDF (with optional real Tesseract.js Vietnamese OCR)
-  async function ocrOrImagesToPdfClient(mergeImages) {
-    const { PDFDocument } = await ensurePdfLib();
-    const enableOcr = Boolean(els.chkEnableOcr && els.chkEnableOcr.checked);
-    const ocrLang = (els.selectOcrLang && els.selectOcrLang.value) || "vie+eng";
-    const results = [];
-
-    let fontkitBundle = { fontkit: null, fontBytes: null };
-    if (enableOcr) {
-      updateProgress(8, "Đang chuẩn bị bộ OCR tiếng Việt & font Unicode…", "Lần đầu có thể mất vài giây tải gói ngôn ngữ");
-      fontkitBundle = await ensureFontkitAndRoboto();
-    }
-
-    async function embedUnicodeFont(pdfDoc) {
-      if (fontkitBundle.fontkit && fontkitBundle.fontBytes) {
-        try {
-          pdfDoc.registerFontkit(fontkitBundle.fontkit);
-          return await pdfDoc.embedFont(fontkitBundle.fontBytes, { subset: true });
-        } catch (_) {}
-      }
-      return null;
-    }
-
-    if (mergeImages) {
-      const pdfDoc = await PDFDocument.create();
-      const unicodeFont = enableOcr ? await embedUnicodeFont(pdfDoc) : null;
-      const pagesText = [];
 
       for (let i = 0; i < state.files.length; i++) {
         if (state.cancelled) throw new Error("CANCELLED");
         const f = state.files[i];
-        const basePct = 12 + (i / state.files.length) * 82;
-        updateProgress(basePct, `Đang xử lý ảnh ${i + 1}/${state.files.length}…`, f.name);
-        const canvas = await imageFileToCanvas(f);
-        let ocrText = "";
-        if (enableOcr) {
-          ocrText = await recognizeCanvasWithTesseract(canvas, ocrLang, (_, prog) => {
-            updateProgress(
-              basePct + (prog * 80) / state.files.length,
-              `Đang OCR ảnh ${i + 1}/${state.files.length} (${Math.round(prog * 100)}%)…`,
-              `${f.name} · ${ocrLang}`
-            );
+        const fileSliceStart = 10 + (i / state.files.length) * 84;
+        const fileSliceSpan = 84 / state.files.length;
+
+        const pdf = await openPdfJsStrict(pdfjsLib, await f.arrayBuffer(), f.name);
+        try {
+          const totalPages = pdf.numPages;
+          const allBlocks = [];
+          const pagesText = [];
+          let totalTables = 0;
+          let visualPages = 0;
+
+          for (let p = 1; p <= totalPages; p++) {
+            if (state.cancelled) throw new Error("CANCELLED");
+            if (p > 1) allBlocks.push({ type: "pagebreak" });
+
+            const page = await pdf.getPage(p);
+            const pageBase = fileSliceStart + ((p - 1) / totalPages) * fileSliceSpan;
+            const pageSpan = fileSliceSpan / totalPages;
+            try {
+              if (state.wordMode === "visual") {
+                updateProgress(pageBase, `Đang xuất bố cục trang ${p}/${totalPages} sang Word…`, f.name, `Tệp ${i + 1}/${state.files.length}`);
+                const canvas = await renderPdfPageToCanvas(page, 1.8);
+                const bytes = await canvasToJpegBytes(canvas, 0.9);
+                allBlocks.push({ type: "image", bytes, width: canvas.width, height: canvas.height });
+                visualPages += 1;
+                const tc = await page.getTextContent();
+                const t = tc.items.map((x) => x.str || "").join(" ").trim();
+                if (t) pagesText.push({ pageNum: p, text: t });
+              } else if (state.wordMode === "ocr_text") {
+                ocrPhaseCtx = {
+                  base: pageBase,
+                  span: pageSpan,
+                  label: `Đang OCR trang ${p}/${totalPages} (${f.name})`,
+                };
+                updateProgress(pageBase, `${ocrPhaseCtx.label}…`, `Ngôn ngữ OCR: ${ocrLang}`, `Tệp ${i + 1}/${state.files.length}`);
+                const canvas = await renderPdfPageToCanvas(page, 2.0);
+                const res = await ocrWorker.recognize(canvas);
+                const ocrTxt = (res && res.data && res.data.text ? res.data.text : "").trim();
+                if (ocrTxt) {
+                  pagesText.push({ pageNum: p, text: ocrTxt });
+                  for (const line of ocrTxt.split(/\r?\n/)) {
+                    const clean = line.trim();
+                    if (clean) allBlocks.push({ type: "paragraph", text: clean });
+                  }
+                } else {
+                  const bytes = await canvasToJpegBytes(canvas, 0.88);
+                  allBlocks.push({ type: "image", bytes, width: canvas.width, height: canvas.height });
+                  visualPages += 1;
+                }
+              } else {
+                updateProgress(pageBase, `Đang phân tích văn bản & bảng biểu trang ${p}/${totalPages}…`, f.name, `Tệp ${i + 1}/${state.files.length}`);
+                const tc = await page.getTextContent();
+                const { blocks, tableCount, plainText } = extractStructuredBlocksFromPdfText(tc.items);
+                if (plainText.replace(/\s+/g, "").length < 18) {
+                  const canvas = await renderPdfPageToCanvas(page, 1.8);
+                  const bytes = await canvasToJpegBytes(canvas, 0.9);
+                  allBlocks.push({ type: "image", bytes, width: canvas.width, height: canvas.height });
+                  visualPages += 1;
+                } else {
+                  allBlocks.push(...blocks);
+                  totalTables += tableCount;
+                  pagesText.push({ pageNum: p, text: plainText });
+                }
+              }
+            } finally {
+              try { page.cleanup(); } catch (_) {}
+            }
+          }
+
+          const docxBlob = await buildDocxBlob(allBlocks);
+          const isVisualOnly = visualPages === totalPages;
+          const detail =
+            state.wordMode === "ocr_text"
+              ? `${totalPages} trang · Đã OCR (${ocrLang})`
+              : state.wordMode === "visual"
+                ? `${totalPages} trang · Giữ nguyên bố cục ảnh`
+                : totalTables > 0
+                  ? `${totalPages} trang · Giữ ${totalTables} bảng biểu`
+                  : isVisualOnly
+                    ? `${totalPages} trang · Giữ bố cục slide/ảnh`
+                    : `${totalPages} trang văn bản chuẩn`;
+
+          results.push({
+            id: `out-${i}`,
+            name: `${cleanStem(stripExt(f.name))}.docx`,
+            ext: ".docx",
+            kind: "docx",
+            blob: docxBlob,
+            pages: totalPages,
+            detail,
+            isVisualOnly,
+            preExtractedPages: pagesText,
+            previewBlocks: allBlocks,
           });
-          if (ocrText) pagesText.push({ pageNum: i + 1, text: ocrText });
+        } finally {
+          await pdf.destroy();
         }
-        await drawCanvasOnA4Page(pdfDoc, canvas, ocrText, unicodeFont);
+      }
+      return deduplicateNames(results);
+    } finally {
+      if (ocrWorker) {
+        state.activeOcrWorker = null;
+        try { await ocrWorker.terminate(); } catch (_) {}
+      }
+    }
+  }
+
+  // Engine 3: Scan / Images / Scanned PDF -> A4 PDF (with reusable Tesseract.js OCR worker)
+  async function ocrOrImagesToPdfClient(mergeImages, forceNoOcr = false) {
+    const { PDFDocument } = await ensurePdfLib();
+    const enableOcr = !forceNoOcr && Boolean(els.chkEnableOcr && els.chkEnableOcr.checked);
+    const ocrLang = (els.selectOcrLang && els.selectOcrLang.value) || "vie+eng";
+    const results = [];
+
+    let fontkitBundle = { fontkit: null, fontBytes: null };
+    let ocrWorker = null;
+    let ocrPhaseCtx = { base: 12, span: 80, label: "Đang OCR" };
+    let unicodeFontWarning = false;
+
+    try {
+      if (enableOcr) {
+        updateProgress(8, "Đang chuẩn bị bộ OCR tiếng Việt & font Unicode…", "Lần đầu tải ~15–20 MB (lần sau chạy tức thì từ bộ nhớ đệm).");
+        fontkitBundle = await ensureFontkitAndRoboto();
+        if (!fontkitBundle.fontkit || !fontkitBundle.fontBytes) {
+          unicodeFontWarning = true;
+        }
+        ocrWorker = await createReusableOcrWorker(ocrLang, (status, prog) => {
+          const viPhase = mapTesseractPhaseVi(status);
+          if (/recognizing/i.test(status)) {
+            updateProgress(
+              ocrPhaseCtx.base + prog * ocrPhaseCtx.span,
+              `${ocrPhaseCtx.label} (${Math.round(prog * 100)}%)…`,
+              `Ngôn ngữ OCR: ${ocrLang}`
+            );
+          } else {
+            updateProgress(Math.max(8, ocrPhaseCtx.base * 0.5), viPhase, "Lần sau sẽ chạy ngay từ bộ nhớ đệm trình duyệt.");
+          }
+        });
       }
 
-      const bytes = await pdfDoc.save({ useObjectStreams: true });
-      const rawName = cleanStem(stripExt(els.inputMergedName.value || "Anh-gop-A4.pdf"));
-      results.push({
-        id: "out-0",
-        name: `${rawName}.pdf`,
-        ext: ".pdf",
-        kind: "pdf",
-        blob: new Blob([bytes], { type: "application/pdf" }),
-        pages: state.files.length,
-        detail: enableOcr
-          ? `${state.files.length} trang A4 · Có lớp chữ OCR (${ocrLang})`
-          : `${state.files.length} ảnh chuẩn khổ A4`,
-        preExtractedPages: pagesText,
-      });
-      return results;
-    }
+      async function embedUnicodeFont(pdfDoc) {
+        if (fontkitBundle.fontkit && fontkitBundle.fontBytes) {
+          try {
+            pdfDoc.registerFontkit(fontkitBundle.fontkit);
+            return await pdfDoc.embedFont(fontkitBundle.fontBytes, { subset: true });
+          } catch (_) {
+            unicodeFontWarning = true;
+          }
+        }
+        return null;
+      }
 
-    // Individual files (Images or Scanned PDFs)
-    for (let i = 0; i < state.files.length; i++) {
-      if (state.cancelled) throw new Error("CANCELLED");
-      const f = state.files[i];
-      const kind = fileKind(f);
-      const pdfDoc = await PDFDocument.create();
-      const unicodeFont = enableOcr ? await embedUnicodeFont(pdfDoc) : null;
-      const pagesText = [];
+      if (mergeImages) {
+        const pdfDoc = await PDFDocument.create();
+        const unicodeFont = enableOcr ? await embedUnicodeFont(pdfDoc) : null;
+        const pagesText = [];
 
-      if (kind === "pdf") {
-        const pdfjsLib = await ensurePdfJs();
-        const srcPdf = await pdfjsLib.getDocument({ data: new Uint8Array(await f.arrayBuffer()) }).promise;
-        for (let p = 1; p <= srcPdf.numPages; p++) {
+        for (let i = 0; i < state.files.length; i++) {
           if (state.cancelled) throw new Error("CANCELLED");
-          const basePct = 12 + ((p - 1) / srcPdf.numPages) * 82;
-          const page = await srcPdf.getPage(p);
-          const canvas = await renderPdfPageToCanvas(page, 2.0);
+          const f = state.files[i];
+          const basePct = 14 + (i / state.files.length) * 80;
+          const spanPct = 80 / state.files.length;
+          updateProgress(basePct, `Đang xử lý ảnh ${i + 1}/${state.files.length}…`, f.name, `Ảnh ${i + 1}/${state.files.length}`);
+          const canvas = await imageFileToCanvas(f);
           let ocrText = "";
-          if (enableOcr) {
-            ocrText = await recognizeCanvasWithTesseract(canvas, ocrLang, (_, prog) => {
-              updateProgress(
-                basePct + (prog * 80) / srcPdf.numPages,
-                `Đang OCR trang ${p}/${srcPdf.numPages} (${Math.round(prog * 100)}%)…`,
-                `${f.name} · ${ocrLang}`
-              );
-            });
-            if (ocrText) pagesText.push({ pageNum: p, text: ocrText });
+          if (enableOcr && ocrWorker) {
+            ocrPhaseCtx = { base: basePct, span: spanPct, label: `Đang OCR ảnh ${i + 1}/${state.files.length}` };
+            const res = await ocrWorker.recognize(canvas);
+            ocrText = (res && res.data && res.data.text ? res.data.text : "").trim();
+            if (ocrText) pagesText.push({ pageNum: i + 1, text: ocrText });
           }
           await drawCanvasOnA4Page(pdfDoc, canvas, ocrText, unicodeFont);
         }
-      } else {
-        const basePct = 12 + (i / state.files.length) * 82;
-        updateProgress(basePct, `Đang xử lý ${f.name}…`, enableOcr ? `Chuẩn A4 + OCR (${ocrLang})` : "Chuẩn khổ A4");
-        const canvas = await imageFileToCanvas(f);
-        let ocrText = "";
-        if (enableOcr) {
-          ocrText = await recognizeCanvasWithTesseract(canvas, ocrLang, (_, prog) => {
-            updateProgress(
-              basePct + (prog * 80) / state.files.length,
-              `Đang OCR ${f.name} (${Math.round(prog * 100)}%)…`,
-              `Ngôn ngữ: ${ocrLang}`
-            );
-          });
-          if (ocrText) pagesText.push({ pageNum: 1, text: ocrText });
-        }
-        await drawCanvasOnA4Page(pdfDoc, canvas, ocrText, unicodeFont);
+
+        const bytes = await pdfDoc.save({ useObjectStreams: true });
+        const rawName = cleanStem(stripExt(els.inputMergedName.value || "Anh-gop-A4.pdf"));
+        results.push({
+          id: "out-0",
+          name: `${rawName}.pdf`,
+          ext: ".pdf",
+          kind: "pdf",
+          blob: new Blob([bytes], { type: "application/pdf" }),
+          pages: state.files.length,
+          detail: enableOcr
+            ? `${state.files.length} trang A4 · Có lớp chữ OCR (${ocrLang})`
+            : `${state.files.length} ảnh chuẩn khổ A4`,
+          preExtractedPages: pagesText,
+        });
+        if (unicodeFontWarning) showToast("Không tải được font Unicode — vẫn giữ đầy đủ chữ OCR để sao chép và hỏi đáp.");
+        return results;
       }
 
-      const bytes = await pdfDoc.save({ useObjectStreams: true });
-      results.push({
-        id: `out-${i}`,
-        name: `${cleanStem(stripExt(f.name))}${enableOcr ? "-ocr" : ""}.pdf`,
-        ext: ".pdf",
-        kind: "pdf",
-        blob: new Blob([bytes], { type: "application/pdf" }),
-        pages: pdfDoc.getPageCount(),
-        detail: enableOcr
-          ? `${pdfDoc.getPageCount()} trang A4 · Có OCR (${ocrLang})`
-          : `${pdfDoc.getPageCount()} trang chuẩn A4`,
-        preExtractedPages: pagesText,
-      });
+      for (let i = 0; i < state.files.length; i++) {
+        if (state.cancelled) throw new Error("CANCELLED");
+        const f = state.files[i];
+        const kind = fileKind(f);
+        const fileBase = 14 + (i / state.files.length) * 80;
+        const fileSpan = 80 / state.files.length;
+        const pdfDoc = await PDFDocument.create();
+        const unicodeFont = enableOcr ? await embedUnicodeFont(pdfDoc) : null;
+        const pagesText = [];
+
+        if (kind === "pdf") {
+          const pdfjsLib = await ensurePdfJs();
+          const srcPdf = await openPdfJsStrict(pdfjsLib, await f.arrayBuffer(), f.name);
+          try {
+            for (let p = 1; p <= srcPdf.numPages; p++) {
+              if (state.cancelled) throw new Error("CANCELLED");
+              const pBase = fileBase + ((p - 1) / srcPdf.numPages) * fileSpan;
+              const pSpan = fileSpan / srcPdf.numPages;
+              const page = await srcPdf.getPage(p);
+              try {
+                const canvas = await renderPdfPageToCanvas(page, 2.0);
+                let ocrText = "";
+                if (enableOcr && ocrWorker) {
+                  ocrPhaseCtx = { base: pBase, span: pSpan, label: `Đang OCR trang ${p}/${srcPdf.numPages}` };
+                  updateProgress(pBase, `${ocrPhaseCtx.label}…`, f.name, `Tệp ${i + 1}/${state.files.length}`);
+                  const res = await ocrWorker.recognize(canvas);
+                  ocrText = (res && res.data && res.data.text ? res.data.text : "").trim();
+                  if (ocrText) pagesText.push({ pageNum: p, text: ocrText });
+                }
+                await drawCanvasOnA4Page(pdfDoc, canvas, ocrText, unicodeFont);
+              } finally {
+                try { page.cleanup(); } catch (_) {}
+              }
+            }
+          } finally {
+            await srcPdf.destroy();
+          }
+        } else {
+          updateProgress(fileBase, `Đang xử lý ${f.name}…`, enableOcr ? `Chuẩn A4 + OCR (${ocrLang})` : "Chuẩn khổ A4", `Tệp ${i + 1}/${state.files.length}`);
+          const canvas = await imageFileToCanvas(f);
+          let ocrText = "";
+          if (enableOcr && ocrWorker) {
+            ocrPhaseCtx = { base: fileBase, span: fileSpan, label: `Đang OCR ${f.name}` };
+            const res = await ocrWorker.recognize(canvas);
+            ocrText = (res && res.data && res.data.text ? res.data.text : "").trim();
+            if (ocrText) pagesText.push({ pageNum: 1, text: ocrText });
+          }
+          await drawCanvasOnA4Page(pdfDoc, canvas, ocrText, unicodeFont);
+        }
+
+        const bytes = await pdfDoc.save({ useObjectStreams: true });
+        results.push({
+          id: `out-${i}`,
+          name: `${cleanStem(stripExt(f.name))}${enableOcr ? "-ocr" : ""}.pdf`,
+          ext: ".pdf",
+          kind: "pdf",
+          blob: new Blob([bytes], { type: "application/pdf" }),
+          pages: pdfDoc.getPageCount(),
+          detail: enableOcr
+            ? `${pdfDoc.getPageCount()} trang A4 · Có OCR (${ocrLang})`
+            : `${pdfDoc.getPageCount()} trang chuẩn A4`,
+          preExtractedPages: pagesText,
+        });
+      }
+      if (unicodeFontWarning) showToast("Không tải được font Unicode — vẫn giữ đầy đủ chữ OCR để sao chép và hỏi đáp.");
+      return deduplicateNames(results);
+    } finally {
+      if (ocrWorker) {
+        state.activeOcrWorker = null;
+        try { await ocrWorker.terminate(); } catch (_) {}
+      }
     }
-    return results;
   }
 
   async function runBrowserEngine(route) {
     const { op } = route;
     if (op === "office2pdf") return officeToPdfClient();
     if (op === "pdf2word") return pdfToWordClient();
-    if (op === "ocr2pdf") return ocrOrImagesToPdfClient(false);
-    if (op === "ocr_merge_img") return ocrOrImagesToPdfClient(true);
-    if (op === "merge_img") {
-      // Merge images without forcing OCR
-      const prevOcr = els.chkEnableOcr.checked;
-      els.chkEnableOcr.checked = false;
-      try {
-        return await ocrOrImagesToPdfClient(true);
-      } finally {
-        els.chkEnableOcr.checked = prevOcr;
-      }
-    }
+    if (op === "ocr2pdf") return ocrOrImagesToPdfClient(false, false);
+    if (op === "ocr_merge_img") return ocrOrImagesToPdfClient(true, false);
+    if (op === "merge_img") return ocrOrImagesToPdfClient(true, true);
 
     const results = [];
 
@@ -1471,8 +1894,8 @@
       for (let i = 0; i < state.files.length; i++) {
         if (state.cancelled) throw new Error("CANCELLED");
         const f = state.files[i];
-        updateProgress(15 + (i / state.files.length) * 75, `Đang ghép ${f.name}…`, `Tệp ${i + 1}/${state.files.length}`);
-        const src = await PDFDocument.load(await f.arrayBuffer(), { ignoreEncryption: true });
+        updateProgress(15 + (i / state.files.length) * 75, `Đang ghép ${f.name}…`, "Giữ nguyên chất lượng gốc", `Tệp ${i + 1}/${state.files.length}`);
+        const src = await loadPdfLibStrict(PDFDocument, await f.arrayBuffer(), f.name);
         const copied = await merged.copyPages(src, src.getPageIndices());
         copied.forEach((p) => merged.addPage(p));
         totalPages += copied.length;
@@ -1500,31 +1923,41 @@
         if (state.cancelled) throw new Error("CANCELLED");
         const f = state.files[i];
         const origSize = f.size;
-        updateProgress(15 + (i / state.files.length) * 78, `Đang nén ${f.name}…`, strong ? "Chế độ nén mạnh" : "Tối ưu cấu trúc PDF");
+        const fileBase = 12 + (i / state.files.length) * 80;
+        const fileSpan = 80 / state.files.length;
+        updateProgress(fileBase, `Đang nén ${f.name}…`, strong ? "Chế độ nén mạnh" : "Tối ưu cấu trúc PDF", `Tệp ${i + 1}/${state.files.length}`);
         const buf = await f.arrayBuffer();
         let outBytes;
         let pageCount = 1;
 
         if (!strong) {
-          const doc = await PDFDocument.load(buf, { ignoreEncryption: true });
+          const doc = await loadPdfLibStrict(PDFDocument, buf, f.name);
           pageCount = doc.getPageCount();
           outBytes = await doc.save({ useObjectStreams: true, objectsPerTick: 50 });
         } else {
-          const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
-          pageCount = pdf.numPages;
-          const outDoc = await PDFDocument.create();
-          for (let p = 1; p <= pageCount; p++) {
-            if (state.cancelled) throw new Error("CANCELLED");
-            updateProgress(15 + ((p - 1) / pageCount) * 78, `Đang nén trang ${p}/${pageCount}…`, f.name);
-            const page = await pdf.getPage(p);
-            const canvas = await renderPdfPageToCanvas(page, 1.25);
-            const jpgBytes = await canvasToJpegBytes(canvas, 0.68);
-            const jpgImg = await outDoc.embedJpg(jpgBytes);
-            const origVp = page.getViewport({ scale: 1.0 });
-            const newPage = outDoc.addPage([origVp.width, origVp.height]);
-            newPage.drawImage(jpgImg, { x: 0, y: 0, width: origVp.width, height: origVp.height });
+          const pdf = await openPdfJsStrict(pdfjsLib, buf, f.name);
+          try {
+            pageCount = pdf.numPages;
+            const outDoc = await PDFDocument.create();
+            for (let p = 1; p <= pageCount; p++) {
+              if (state.cancelled) throw new Error("CANCELLED");
+              updateProgress(fileBase + ((p - 1) / pageCount) * fileSpan, `Đang nén trang ${p}/${pageCount}…`, f.name, `Tệp ${i + 1}/${state.files.length}`);
+              const page = await pdf.getPage(p);
+              try {
+                const canvas = await renderPdfPageToCanvas(page, 1.25);
+                const jpgBytes = await canvasToJpegBytes(canvas, 0.68);
+                const jpgImg = await outDoc.embedJpg(jpgBytes);
+                const origVp = page.getViewport({ scale: 1.0 });
+                const newPage = outDoc.addPage([origVp.width, origVp.height]);
+                newPage.drawImage(jpgImg, { x: 0, y: 0, width: origVp.width, height: origVp.height });
+              } finally {
+                try { page.cleanup(); } catch (_) {}
+              }
+            }
+            outBytes = await outDoc.save({ useObjectStreams: true });
+          } finally {
+            await pdf.destroy();
           }
-          outBytes = await outDoc.save({ useObjectStreams: true });
         }
 
         const savedPct = origSize > 0 ? Math.round(((origSize - outBytes.length) / origSize) * 100) : 0;
@@ -1541,7 +1974,7 @@
           detail,
         });
       }
-      return results;
+      return deduplicateNames(results);
     }
 
     if (op === "splitpdf") {
@@ -1553,8 +1986,8 @@
       for (let i = 0; i < state.files.length; i++) {
         if (state.cancelled) throw new Error("CANCELLED");
         const f = state.files[i];
-        updateProgress(20 + (i / state.files.length) * 70, `Đang tách / xoay ${f.name}…`, "Đang xử lý từng trang");
-        const src = await PDFDocument.load(await f.arrayBuffer(), { ignoreEncryption: true });
+        updateProgress(18 + (i / state.files.length) * 74, `Đang tách / xoay ${f.name}…`, "Đang xử lý từng trang", `Tệp ${i + 1}/${state.files.length}`);
+        const src = await loadPdfLibStrict(PDFDocument, await f.arrayBuffer(), f.name);
         const picked = parsePageRanges(rangeStr, src.getPageCount());
         const base = cleanStem(stripExt(f.name));
 
@@ -1595,7 +2028,7 @@
           });
         }
       }
-      return results;
+      return deduplicateNames(results);
     }
 
     if (op === "pdf2img") {
@@ -1609,25 +2042,40 @@
       for (let i = 0; i < state.files.length; i++) {
         const f = state.files[i];
         const base = cleanStem(stripExt(f.name));
-        const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await f.arrayBuffer()) }).promise;
-        for (let p = 1; p <= pdf.numPages; p++) {
-          if (state.cancelled) throw new Error("CANCELLED");
-          updateProgress(15 + ((p - 1) / pdf.numPages) * 80, `Đang xuất trang ${p}/${pdf.numPages} → ${state.imageFormat.toUpperCase()}…`, f.name);
-          const page = await pdf.getPage(p);
-          const canvas = await renderPdfPageToCanvas(page, 2.0);
-          const blob = await new Promise((res) => canvas.toBlob(res, mime, 0.92));
-          results.push({
-            id: `out-${outIdx++}`,
-            name: `${base}-trang-${String(p).padStart(2, "0")}${ext}`,
-            ext,
-            kind: "img",
-            blob,
-            pages: 1,
-            detail: `${canvas.width}×${canvas.height}px · ${state.imageFormat.toUpperCase()}`,
-          });
+        const fileBase = 12 + (i / state.files.length) * 82;
+        const fileSpan = 82 / state.files.length;
+        const pdf = await openPdfJsStrict(pdfjsLib, await f.arrayBuffer(), f.name);
+        try {
+          for (let p = 1; p <= pdf.numPages; p++) {
+            if (state.cancelled) throw new Error("CANCELLED");
+            updateProgress(
+              fileBase + ((p - 1) / pdf.numPages) * fileSpan,
+              `Đang xuất trang ${p}/${pdf.numPages} → ${state.imageFormat.toUpperCase()}…`,
+              f.name,
+              `Tệp ${i + 1}/${state.files.length}`
+            );
+            const page = await pdf.getPage(p);
+            try {
+              const canvas = await renderPdfPageToCanvas(page, 2.0);
+              const blob = await canvasToBlobSafe(canvas, mime, 0.92);
+              results.push({
+                id: `out-${outIdx++}`,
+                name: `${base}-trang-${String(p).padStart(2, "0")}${ext}`,
+                ext,
+                kind: "img",
+                blob,
+                pages: 1,
+                detail: `${canvas.width}×${canvas.height}px · ${state.imageFormat.toUpperCase()}`,
+              });
+            } finally {
+              try { page.cleanup(); } catch (_) {}
+            }
+          }
+        } finally {
+          await pdf.destroy();
         }
       }
-      return results;
+      return deduplicateNames(results);
     }
 
     throw new Error("Chế độ xử lý chưa được hỗ trợ.");
@@ -1646,15 +2094,12 @@
     state.serverJobId = job.job_id;
 
     while (true) {
-      if (state.cancelled) {
-        try { await fetch(`${state.serverUrl}/api/jobs/${job.job_id}`, { method: "DELETE" }); } catch (_) {}
-        throw new Error("CANCELLED");
-      }
+      if (state.cancelled) throw new Error("CANCELLED");
       const r = await fetch(`${state.serverUrl}/api/jobs/${job.job_id}`);
       const snap = await r.json();
       const total = Math.max(1, snap.progress_total || 1);
       const done = snap.progress_completed || 0;
-      updateProgress(25 + (done / total) * 65, snap.progress_current_file || "Máy chủ đang xử lý…", `${done}/${total} tệp`);
+      updateProgress(25 + (done / total) * 65, snap.progress_current_file || "Máy chủ đang xử lý…", `${done}/${total} tệp`, `${done}/${total} tệp`);
       if (snap.status === "review") {
         const results = [];
         for (const out of snap.outputs || []) {
@@ -1671,7 +2116,7 @@
             detail: out.detail_label || "Xử lý bởi máy chủ AutoSuite",
           });
         }
-        return results;
+        return deduplicateNames(results);
       }
       if (snap.status === "failed" || snap.status === "cancelled") {
         throw new Error(snap.error_message || "Xử lý trên máy chủ thất bại.");
@@ -1681,13 +2126,16 @@
   }
 
   async function startProcessing() {
+    if (state.processing) return;
     const route = computeRoute();
-    if (route.error || !state.files.length) {
-      showToast(route.error || "Vui lòng chọn tệp trước.");
+    if (route.error || route.invalidCount > 0 || !state.files.length) {
+      showToast(route.error || "Vui lòng chọn tệp hợp lệ trước.");
       return;
     }
 
+    state.lastRunError = "";
     state.cancelled = false;
+    state.processing = true;
     state.serverJobId = null;
     revokeOutputUrls();
     showView("converting");
@@ -1696,11 +2144,16 @@
     state.elapsedTimer = setInterval(() => {
       els.progressElapsed.textContent = `${((performance.now() - state.startedAt) / 1000).toFixed(1)}s`;
     }, 120);
-    updateProgress(6, "Đang khởi động…", route.routeLabel);
+    updateProgress(5, "Đang khởi động…", route.routeLabel, `0/${state.files.length} tệp`);
 
     try {
       const results = route.useServer ? await runServerEngine(route) : await runBrowserEngine(route);
+      if (state.cancelled) throw new Error("CANCELLED");
+      if (!results || !results.length) {
+        throw new Error("Không tạo được tệp đầu ra nào hợp lệ.");
+      }
       clearInterval(state.elapsedTimer);
+      state.processing = false;
       state.elapsedSec = (performance.now() - state.startedAt) / 1000;
       results.forEach((r) => {
         r.blobUrl = URL.createObjectURL(r.blob);
@@ -1713,13 +2166,23 @@
       showView("download");
     } catch (err) {
       clearInterval(state.elapsedTimer);
-      if (err && err.message === "CANCELLED") {
+      state.processing = false;
+      const msg = err && err.message ? err.message : String(err || "Có lỗi khi xử lý tài liệu.");
+      if (msg === "CANCELLED" || state.cancelled) {
         showToast("Đã hủy xử lý.");
       } else {
-        showToast((err && err.message) || "Có lỗi khi xử lý tài liệu.");
+        state.lastRunError = msg;
+        showToast(msg);
       }
+      renderStagedPanel();
       showView("upload");
     }
+  }
+
+  function getCachedFullText(out) {
+    const pages = state.outputPagesCache.get(out.id);
+    if (!pages || !pages.length) return "";
+    return pages.map((p) => (pages.length > 1 ? `--- Trang ${p.pageNum} ---\n${p.text}` : p.text)).join("\n\n").trim();
   }
 
   function renderDownloadView() {
@@ -1796,6 +2259,31 @@
         els.drawerDocChat.scrollIntoView({ behavior: "smooth", block: "nearest" });
         els.inputDocChat.focus();
       };
+
+      // Quick Copy OCR / Extracted Text & Download .TXT
+      const extractedText = getCachedFullText(out);
+      els.singleTextTools.hidden = !extractedText;
+      if (extractedText) {
+        els.btnSingleCopyText.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(extractedText);
+            showToast("✓ Đã sao chép toàn bộ nội dung chữ vào bộ nhớ tạm!");
+          } catch (_) {
+            showToast("Không sao chép được tự động — hãy bấm tải tệp .TXT.");
+          }
+        };
+        els.btnSingleDownloadTxt.onclick = () => {
+          const txtBlob = new Blob([extractedText], { type: "text/plain;charset=utf-8" });
+          const u = URL.createObjectURL(txtBlob);
+          const a = document.createElement("a");
+          a.href = u;
+          a.download = `${cleanStem(stripExt(out.name))}.txt`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(u), 8000);
+        };
+      }
     } else {
       els.singleCard.hidden = true;
       els.batchCard.hidden = false;
@@ -1868,7 +2356,49 @@
     resetChatMessages();
   }
 
+  async function renderPdfMobileCanvasPreview(out, container) {
+    const note = document.createElement("div");
+    note.className = "muted-meta";
+    note.textContent = "Đang kết xuất xem trước PDF cho màn hình di động…";
+    container.appendChild(note);
+    try {
+      const pdfjsLib = await ensurePdfJs();
+      const pdf = await openPdfJsStrict(pdfjsLib, await out.blob.arrayBuffer(), out.name);
+      try {
+        container.textContent = "";
+        const wrap = document.createElement("div");
+        wrap.className = "pdf-canvas-preview";
+        const maxPreviewPages = Math.min(pdf.numPages, 8);
+        for (let p = 1; p <= maxPreviewPages; p++) {
+          const page = await pdf.getPage(p);
+          try {
+            const c = await renderPdfPageToCanvas(page, 1.25);
+            wrap.appendChild(c);
+          } finally {
+            try { page.cleanup(); } catch (_) {}
+          }
+        }
+        if (pdf.numPages > maxPreviewPages) {
+          const more = document.createElement("div");
+          more.className = "muted-meta";
+          more.textContent = `Hiển thị ${maxPreviewPages}/${pdf.numPages} trang đầu. Bấm "Mở trong tab mới" hoặc tải về để xem toàn bộ.`;
+          wrap.appendChild(more);
+        }
+        container.appendChild(wrap);
+      } finally {
+        await pdf.destroy();
+      }
+    } catch (_) {
+      container.textContent = "";
+      const fallback = document.createElement("div");
+      fallback.className = "muted-meta";
+      fallback.textContent = "Bấm 'Mở trong tab mới' hoặc 'Tải xuống máy' để xem toàn bộ PDF.";
+      container.appendChild(fallback);
+    }
+  }
+
   function renderPreview() {
+    revokePreviewUrls();
     const id = els.selectPreviewOutput.value || (state.outputs[0] && state.outputs[0].id);
     const out = state.outputs.find((o) => o.id === id) || state.outputs[0];
     if (!out) return;
@@ -1883,11 +2413,15 @@
       img.alt = out.name;
       els.previewContainer.appendChild(img);
     } else if (out.kind === "pdf") {
-      const iframe = document.createElement("iframe");
-      iframe.className = "preview-iframe";
-      iframe.src = out.blobUrl;
-      iframe.title = out.name;
-      els.previewContainer.appendChild(iframe);
+      if (isMobilePreview()) {
+        renderPdfMobileCanvasPreview(out, els.previewContainer);
+      } else {
+        const iframe = document.createElement("iframe");
+        iframe.className = "preview-iframe";
+        iframe.src = out.blobUrl;
+        iframe.title = out.name;
+        els.previewContainer.appendChild(iframe);
+      }
     } else if (out.kind === "docx") {
       const blocks = out.previewBlocks || [];
       if (!blocks.length) {
@@ -1899,7 +2433,16 @@
       }
       const wrap = document.createElement("div");
       wrap.className = "docx-preview-sheet";
-      for (const blk of blocks.slice(0, 120)) {
+
+      const modeBadge = document.createElement("div");
+      modeBadge.className = `docx-preview-badge${out.isVisualOnly ? " visual" : ""}`;
+      modeBadge.textContent = out.isVisualOnly
+        ? "Chế độ giữ nguyên ảnh/slide (mỗi trang là hình ảnh sắc nét)"
+        : "Chế độ văn bản & bảng biểu (chỉnh sửa trực tiếp trong Word)";
+      wrap.appendChild(modeBadge);
+
+      const limit = 120;
+      for (const blk of blocks.slice(0, limit)) {
         if (blk.type === "paragraph") {
           const p = document.createElement("p");
           p.textContent = blk.text;
@@ -1912,21 +2455,29 @@
             const tr = document.createElement("tr");
             row.forEach((cell) => {
               const td = document.createElement(rIdx === 0 ? "th" : "td");
-              td.textContent = cell;
+              td.textContent = cell ?? "";
               tr.appendChild(td);
             });
             tbl.appendChild(tr);
           });
           wrap.appendChild(tbl);
         } else if (blk.type === "image" && blk.bytes) {
+          const url = URL.createObjectURL(new Blob([blk.bytes], { type: "image/jpeg" }));
+          state.previewObjectUrls.push(url);
           const img = document.createElement("img");
           img.className = "preview-slide-img";
-          img.src = URL.createObjectURL(new Blob([blk.bytes], { type: "image/jpeg" }));
+          img.src = url;
+          img.alt = "Trang tài liệu";
           wrap.appendChild(img);
         } else if (blk.type === "pagebreak") {
-          const hr = document.createElement("hr");
-          wrap.appendChild(hr);
+          wrap.appendChild(document.createElement("hr"));
         }
+      }
+      if (blocks.length > limit) {
+        const more = document.createElement("div");
+        more.className = "muted-meta";
+        more.textContent = `Đang xem trước ${limit}/${blocks.length} khối đầu tiên — tải tệp .docx để xem toàn bộ.`;
+        wrap.appendChild(more);
       }
       els.previewContainer.appendChild(wrap);
     }
@@ -1957,17 +2508,41 @@
     if (state.outputPagesCache.has(out.id)) return state.outputPagesCache.get(out.id);
     if (out.kind === "pdf") {
       const pdfjsLib = await ensurePdfJs();
-      const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await out.blob.arrayBuffer()) }).promise;
-      const maxPages = Math.min(pdf.numPages, 60);
-      const pages = [];
-      for (let p = 1; p <= maxPages; p++) {
-        const page = await pdf.getPage(p);
-        const tc = await page.getTextContent();
-        const { plainText } = extractStructuredBlocksFromPdfText(tc.items);
-        if (plainText.trim()) pages.push({ pageNum: p, text: plainText.trim() });
+      const pdf = await openPdfJsStrict(pdfjsLib, await out.blob.arrayBuffer(), out.name);
+      try {
+        const maxPages = Math.min(pdf.numPages, 60);
+        const pages = [];
+        for (let p = 1; p <= maxPages; p++) {
+          const page = await pdf.getPage(p);
+          try {
+            const tc = await page.getTextContent();
+            const { plainText } = extractStructuredBlocksFromPdfText(tc.items);
+            if (plainText.trim()) pages.push({ pageNum: p, text: plainText.trim() });
+          } finally {
+            try { page.cleanup(); } catch (_) {}
+          }
+        }
+        state.outputPagesCache.set(out.id, pages);
+        return pages;
+      } finally {
+        await pdf.destroy();
       }
-      state.outputPagesCache.set(out.id, pages);
-      return pages;
+    }
+    if (out.kind === "docx") {
+      try {
+        const mammoth = await ensureMammoth();
+        const res = await mammoth.extractRawText({ arrayBuffer: await out.blob.arrayBuffer() });
+        const raw = (res && res.value ? res.value : "").trim();
+        if (raw) {
+          const pages = [];
+          const chunk = 2200;
+          for (let i = 0; i < raw.length; i += chunk) {
+            pages.push({ pageNum: Math.floor(i / chunk) + 1, text: raw.slice(i, i + chunk) });
+          }
+          state.outputPagesCache.set(out.id, pages);
+          return pages;
+        }
+      } catch (_) {}
     }
     return [];
   }
@@ -2089,11 +2664,21 @@
     if (hint) hint.remove();
     const b = document.createElement("div");
     b.className = `chat-bubble ${role}`;
+    let copyBtn = null;
     if (role === "assistant") {
+      const topRow = document.createElement("div");
+      topRow.className = "chat-bubble-meta-row";
       const m = document.createElement("div");
       m.className = "chat-bubble-meta";
+      m.style.marginBottom = "0";
       m.textContent = meta || "Trích xuất nhanh trực tiếp";
-      b.appendChild(m);
+      copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "chat-copy-btn";
+      copyBtn.textContent = "Sao chép";
+      copyBtn.hidden = true;
+      topRow.append(m, copyBtn);
+      b.appendChild(topRow);
     }
     const body = document.createElement("div");
     if (role === "user") body.textContent = text;
@@ -2101,7 +2686,7 @@
     b.appendChild(body);
     els.docChatMessages.appendChild(b);
     els.docChatMessages.scrollTop = els.docChatMessages.scrollHeight;
-    return body;
+    return { body, copyBtn };
   }
 
   async function handleChatAsk(rawQuestion) {
@@ -2113,11 +2698,21 @@
 
     els.inputDocChat.value = "";
     addChatBubble("user", q);
-    const body = addChatBubble("assistant", "Đang đọc nội dung tài liệu…", "Trích xuất nhanh trên trình duyệt");
+    const { body, copyBtn } = addChatBubble("assistant", "Đang đọc nội dung tài liệu…", "Trích xuất nhanh trên trình duyệt");
     try {
       const pages = await extractDocPages(out);
       const reply = answerQuestionClient(out.name, pages, q);
       renderSafeChat(body, reply);
+      if (copyBtn) {
+        copyBtn.hidden = false;
+        copyBtn.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(reply.replace(/\*\*/g, ""));
+            copyBtn.textContent = "Đã chép ✓";
+            setTimeout(() => { copyBtn.textContent = "Sao chép"; }, 1800);
+          } catch (_) {}
+        };
+      }
       els.docChatMessages.scrollTop = els.docChatMessages.scrollHeight;
     } catch (_) {
       body.textContent = "Không thể trích xuất chữ từ tài liệu này.";
@@ -2130,6 +2725,12 @@
     els.serverModalStatus.hidden = true;
     els.btnDisconnectServer.hidden = !state.serverHealthy;
     els.serverModal.hidden = false;
+    setTimeout(() => els.inputServerUrl.focus(), 20);
+  }
+
+  function closeServerModal() {
+    els.serverModal.hidden = true;
+    els.btnOpenServerModal.focus();
   }
 
   async function testAndSaveServerUrl(urlRaw, silent = false) {
@@ -2170,9 +2771,23 @@
     }
   }
 
-  // Event Wiring
-  document.querySelectorAll(".tool-tab").forEach((btn) => {
+  // Event Wiring + Keyboard Accessibility
+  const toolTabs = Array.from(document.querySelectorAll(".tool-tab"));
+  toolTabs.forEach((btn, idx) => {
     btn.addEventListener("click", () => setMode(btn.dataset.mode));
+    btn.addEventListener("keydown", (ev) => {
+      if (ev.key === "ArrowRight") {
+        ev.preventDefault();
+        const next = toolTabs[(idx + 1) % toolTabs.length];
+        next.focus();
+        setMode(next.dataset.mode);
+      } else if (ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        const prev = toolTabs[(idx - 1 + toolTabs.length) % toolTabs.length];
+        prev.focus();
+        setMode(prev.dataset.mode);
+      }
+    });
   });
 
   document.querySelectorAll("[data-pdf-route]").forEach((btn) => {
@@ -2214,6 +2829,13 @@
     });
   });
 
+  try {
+    els.chkAutostart.checked = localStorage.getItem("autosuite_pages_autostart") === "1";
+    els.chkAutostart.addEventListener("change", () => {
+      localStorage.setItem("autosuite_pages_autostart", els.chkAutostart.checked ? "1" : "0");
+    });
+  } catch (_) {}
+
   els.chkEnableOcr.addEventListener("change", renderStagedPanel);
   els.selectOcrLang.addEventListener("change", renderStagedPanel);
 
@@ -2238,22 +2860,36 @@
     els.fileInput.value = "";
     els.fileInput.click();
   });
+  els.btnRemoveInvalid.addEventListener("click", () => {
+    const route = computeRoute();
+    state.files = route.inspected.filter((x) => x.eligible).map((x) => x.file);
+    state.lastRunError = "";
+    renderStagedPanel();
+  });
   els.btnClearFiles.addEventListener("click", () => {
     state.files = [];
+    state.lastRunError = "";
     renderStagedPanel();
   });
   els.btnStartConvert.addEventListener("click", startProcessing);
-  els.btnCancelJob.addEventListener("click", () => { state.cancelled = true; });
+  els.btnCancelJob.addEventListener("click", async () => {
+    await terminateActiveJob();
+    showToast("Đã hủy tác vụ.");
+    showView("upload");
+  });
   els.btnConvertAnother.addEventListener("click", () => {
     revokeOutputUrls();
     state.files = [];
+    state.lastRunError = "";
     renderStagedPanel();
     showView("upload");
   });
-  els.brandHome.addEventListener("click", (ev) => {
+  els.brandHome.addEventListener("click", async (ev) => {
     ev.preventDefault();
+    await terminateActiveJob();
     revokeOutputUrls();
     state.files = [];
+    state.lastRunError = "";
     setMode("auto");
     showView("upload");
   });
@@ -2273,11 +2909,16 @@
     handleChatAsk(els.inputDocChat.value);
   });
 
-  // Server Modal Events
+  // Server Modal Events + Escape key
   els.btnOpenServerModal.addEventListener("click", openServerModal);
-  els.btnCloseServerModal.addEventListener("click", () => { els.serverModal.hidden = true; });
+  els.btnCloseServerModal.addEventListener("click", closeServerModal);
   els.serverModal.addEventListener("click", (ev) => {
-    if (ev.target === els.serverModal) els.serverModal.hidden = true;
+    if (ev.target === els.serverModal) closeServerModal();
+  });
+  window.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && !els.serverModal.hidden) {
+      closeServerModal();
+    }
   });
   els.btnTestConnectServer.addEventListener("click", () => testAndSaveServerUrl(els.inputServerUrl.value, false));
   els.btnDisconnectServer.addEventListener("click", () => {
@@ -2286,7 +2927,7 @@
     localStorage.removeItem("autosuite_server_url");
     updateRuntimeBadge();
     renderStagedPanel();
-    els.serverModal.hidden = true;
+    closeServerModal();
     showToast("Đã chuyển về chế độ 100% trình duyệt.");
   });
 
@@ -2305,11 +2946,12 @@
     dragDepth = Math.max(0, dragDepth - 1);
     if (dragDepth === 0) els.dragOverlay.hidden = true;
   });
-  window.addEventListener("drop", (ev) => {
+  window.addEventListener("drop", async (ev) => {
     ev.preventDefault();
     dragDepth = 0;
     els.dragOverlay.hidden = true;
     if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
+      if (state.processing) await terminateActiveJob();
       if (els.viewUpload.hidden) {
         revokeOutputUrls();
         showView("upload");
@@ -2324,10 +2966,15 @@
     const items = ev.clipboardData && ev.clipboardData.items;
     if (!items) return;
     const pasted = [];
+    let pasteSeq = 0;
     for (const item of items) {
       if (item.kind === "file") {
         const f = item.getAsFile();
-        if (f) pasted.push(new File([f], f.name || `anh-dan-${Date.now()}.png`, { type: f.type || "image/png" }));
+        if (f) {
+          pasteSeq += 1;
+          const fallbackName = `anh-dan-${Date.now()}-${pasteSeq}.png`;
+          pasted.push(new File([f], f.name || fallbackName, { type: f.type || "image/png" }));
+        }
       }
     }
     if (pasted.length) {

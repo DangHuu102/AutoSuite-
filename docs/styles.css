@@ -2662,3 +2662,39 @@ body {
   flex-wrap: wrap;
   margin-top: 0.9rem;
 }
+
+.docx-preview-sheet {
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 1.1rem 1.25rem;
+  max-height: 520px;
+  overflow-y: auto;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  color: var(--ink);
+}
+
+.docx-preview-sheet p {
+  margin: 0 0 0.55rem;
+}
+
+.docx-preview-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.7rem 0;
+  font-size: 0.84rem;
+}
+
+.docx-preview-table th,
+.docx-preview-table td {
+  border: 1px solid #cbd5e1;
+  padding: 0.42rem 0.58rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.docx-preview-table th {
+  background: #f1f5f9;
+  font-weight: 700;
+}

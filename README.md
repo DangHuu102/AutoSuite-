@@ -1,62 +1,149 @@
 # AutoSuite (OfficeFlow v0.6.0)
 
-> 🌐 **Dùng trực tiếp trên GitHub Pages (100% trình duyệt, không cần cài đặt):**  
+> 🌐 **Dùng trực tiếp trên GitHub Pages (chạy 100% trên trình duyệt, không cần cài đặt):**  
 > **https://danghuu102.github.io/AutoSuite-/**
 
-Ứng dụng web & desktop siêu nhẹ RAM (`~37 MB` khi chờ) giúp **chuyển đổi PDF sang Word (`.docx`) giữ nguyên bảng biểu**, chuyển tài liệu **Word, Excel, PowerPoint sang PDF**, nhận diện chữ **OCR tiếng Việt/tiếng Anh** cho PDF scan & ảnh chụp (kể cả `.heic` iPhone, `.webp`, `.tiff`), bộ công cụ **Ghép / Nén / Tách / Xoay / PDF → Ảnh**, và **Trợ lý Chatbot Hỏi đáp & Tóm tắt tài liệu** ngay trên màn hình kết quả (Ollama cục bộ / OpenAI tùy chọn / Trích xuất nhanh ngoại tuyến).
+**AutoSuite** là bộ công cụ xử lý tài liệu văn phòng tốc độ cao, nhẹ RAM và tôn trọng quyền riêng tư — hỗ trợ cả **bản Web tĩnh chạy trực tiếp trên GitHub Pages** lẫn **bản Máy chủ đầy đủ (Windows / Docker / VPS)** với LibreOffice, OCRmyPDF, hệ thống tài khoản và trợ lý AI cục bộ (Ollama).
 
-## Điểm nổi bật (v0.6.0)
+---
 
-- **Phiên bản GitHub Pages (`docs/`)**: Ghép PDF, Ảnh → PDF chuẩn A4, Nén PDF, Tách/Xoay trang, PDF → Ảnh PNG/JPG và Hỏi đáp tóm tắt PDF chạy **100% trực tiếp trên trình duyệt** (không gửi tệp ra ngoài), đồng thời hỗ trợ kết nối máy chủ AutoSuite (Local / VPS với `OFFICEFLOW_CORS_ORIGINS=https://danghuu102.github.io`) để mở khóa Word ↔ PDF và OCR tiếng Việt.
-- **Trợ lý Chatbot Hỏi đáp & Tóm tắt tài liệu (v0.6)**: Trả lời streaming SSE theo thời gian thực ngay trên màn hình kết quả với trích dẫn `[Trang N]`, nút Dừng, chống prompt-injection, giới hạn chống spam và tự động ưu tiên **Ollama cục bộ** → **OpenAI (có xác nhận)** → **Trích xuất nhanh ngoại tuyến**.
-- **Tự điều hướng thông minh (0ms Smart Auto-Routing)**: Kéo thả bất kỳ tệp `.pdf`, `.doc/.docx`, `.xls/.xlsx`, `.ppt/.pptx`, `.odt/.rtf`, `.png`, `.jpg`, `.webp`, `.heic`, `.tif`, `.bmp` hoặc nhấn `Ctrl+V` dán ảnh chụp màn hình — web tự động nhận diện công cụ phù hợp nhất qua 3 bước (`#upload` → `#converting` → `#download`).
-- **Siêu nhẹ RAM & Tốc độ tức thì**: Chạy trên nền **Starlette + Uvicorn** kết hợp **Vanilla HTML5/CSS/JS SPA**, truyền tải tệp theo khối `64 KB` trực tiếp ra đĩa tạm mà không nạp toàn bộ tệp vào RAM.
-- **Tải xuống chuẩn Web Hiện đại**:
-  - **Nút chính `⬇ Tải xuống máy`**: Luồng HTTP `Content-Disposition: attachment` chuẩn RFC 5987 (hỗ trợ đầy đủ tên tiếng Việt có dấu) kích hoạt thanh Download gốc của trình duyệt ngay lập tức.
-  - **Nút phụ `Chọn vị trí lưu (Save As…)`**: Dùng `showSaveFilePicker` / `showDirectoryPicker` ghi thẳng xuống ổ đĩa bất kỳ.
+## Tính năng chính
 
-## Yêu cầu hệ thống
+### 1. Phiên bản GitHub Pages (`docs/`) — Chạy 100% trực tiếp trên trình duyệt
+Toàn bộ 8 công cụ chạy ngay trên thiết bị của người dùng (tệp **không** rời khỏi máy):
 
-- Windows 10/11 64-bit hoặc Linux Server (Docker / VPS).
-- Python 3.12.
-- **LibreOffice Desktop** để xuất `.docx`, `.xlsx`, `.pptx` sang PDF (`winget install -e --id TheDocumentFoundation.LibreOffice`).
-- **OCRmyPDF + Tesseract OCR** kèm gói ngôn ngữ `vie`, `eng`, `osd` cho ảnh chụp và PDF scan (`winget install -e --id tesseract-ocr.tesseract`).
+| Công cụ | Tính năng chi tiết |
+| :--- | :--- |
+| **Word / Excel → PDF** | Chuyển `.docx`, `.xlsx`, `.xls`, `.csv` (UTF-8 tiếng Việt), `.txt`, `.rtf` sang PDF nhiều trang chuẩn khổ A4 (tự xoay ngang bảng rộng, chống XSS). |
+| **PDF → Word (`.docx`)** | Tự nhận diện bảng biểu (tạo bảng Word có viền), tự giữ bố cục ảnh cho slide/Canva, hoặc chạy **OCR tiếng Việt** cho PDF scan. |
+| **Scan / Ảnh → PDF OCR** | Hỗ trợ PNG, JPG, WebP, BMP, **HEIC iPhone** & PDF scan — chạy **Tesseract.js OCR (`vie+eng`)** nhúng lớp chữ Unicode tiếng Việt tìm kiếm được (`Ctrl+F`), kèm nút **Sao chép chữ** và **Tải `.TXT`**. |
+| **Ghép PDF / Ghép Ảnh** | Gộp nhiều tệp PDF hoặc nhiều ảnh thành 1 PDF chuẩn A4, hỗ trợ kéo thả đổi thứ tự trang. |
+| **Nén PDF** | 2 chế độ: **Tối ưu cấu trúc** (giữ chữ sắc nét) và **Nén mạnh** (giảm tối đa dung lượng gửi Email / Zalo). |
+| **Tách / Xoay PDF** | Trích xuất theo khoảng trang (`1-3, 5`), tách từng trang lẻ hoặc xoay `90° / 180° / 270°`. |
+| **PDF → Ảnh** | Xuất từng trang PDF sang PNG / JPG độ phân giải 2x, tải lẻ hoặc gom thành 1 tệp `.ZIP`. |
+| **Xem trước & Hỏi đáp tài liệu** | Xem trước PDF (tự dùng `<canvas>` trên điện thoại) / Word `.docx` và **Trợ lý tóm tắt / trích dẫn `[Trang N]`** ngay trên màn hình kết quả. |
 
-## Cài đặt & Khởi chạy trên Windows
+*(Tùy chọn nâng cao: Bấm nút **`Chạy trực tiếp · 100% riêng tư`** ở góc phải để kết nối máy chủ AutoSuite riêng khi cần chuyển `.doc` / `.pptx` đời cũ bằng LibreOffice gốc hoặc dùng Ollama AI.)*
+
+---
+
+### 2. Phiên bản Máy chủ đầy đủ (`src/officeflow/`) — Siêu nhẹ RAM (`~37–53 MB`)
+- **Nền tảng Starlette + Uvicorn + Vanilla SPA:** Không phụ thuộc frontend nặng, stream tệp theo khối `64 KB` trực tiếp ra đĩa tạm và tự động dọn rác khi hết hạn.
+- **Định dạng mở rộng:** Chuyển trọn bộ `.doc`, `.docx`, `.xls`, `.xlsx`, `.ppt`, `.pptx`, `.odt`, `.ods`, `.odp`, `.rtf`, `.heic`, `.tiff` đa trang bằng **LibreOffice** & **OCRmyPDF + Tesseract**.
+- **Trợ lý Chatbot Hỏi đáp & Tóm tắt tài liệu (Streaming SSE):**
+  - Tự động chọn 3 tầng: **Ollama cục bộ** (100% riêng tư) → **OpenAI API** (chỉ gửi khi có `OPENAI_API_KEY` + xác nhận người dùng) → **Trích xuất nhanh ngoại tuyến** (`< 20 ms`).
+  - Trả chữ theo thời gian thực (SSE), hỗ trợ nút **Dừng**, chống prompt-injection, giới hạn tần suất (rate limit) và khóa quyền truy cập theo tài khoản sở hữu.
+- **Hệ thống Tài khoản & Phân quyền (RBAC):** Đăng ký, đăng nhập (cookie HttpOnly), lưu lịch sử chuyển đổi cá nhân và trang **Quản trị (`Admin`)** (tự khởi tạo tài khoản mặc định `admin` / `admin@autosuite.local` / `Admin@123` khi DB mới tạo, có cảnh báo nhắc đổi mật khẩu).
+- **Bảo mật:** Chặn file có macro (`.docm`, `.xlsm`, `.pptm`), bảo vệ chống DNS Rebinding & CSRF (`LocalOriginMiddleware`), hỗ trợ CORS chọn lọc qua `OFFICEFLOW_CORS_ORIGINS`.
+
+---
+
+## Cấu trúc dự án
+
+```text
+AutoSuite/
+├── docs/                        # Bản GitHub Pages chạy 100% trên trình duyệt
+│   ├── index.html               # Giao diện chính (đường dẫn tương đối)
+│   ├── styles.css               # Hệ thống giao diện & responsive mobile
+│   └── app.js                   # Engine PDF/DOCX/XLSX/Tesseract.js/ZIP/Q&A
+├── src/officeflow/              # Bản Máy chủ đầy đủ (Python 3.12 + Starlette)
+│   ├── webapp.py                # API, SSE, Auth, CORS/CSRF, BoundedJobStore
+│   ├── converter.py             # Chuyển đổi Office ↔ PDF & PDF → Word giữ bảng
+│   ├── ocr.py                   # OCRmyPDF + Tesseract + chuẩn hóa ảnh A4/HEIC
+│   ├── pdf_tools.py             # Ghép / Nén / Tách / Xoay / PDF → Ảnh
+│   ├── doc_chat.py              # Chatbot Hỏi đáp & Tóm tắt tài liệu 3 tầng
+│   ├── auth.py                  # Tài khoản SQLite, phiên đăng nhập & RBAC Admin
+│   ├── cli.py                   # Giao diện dòng lệnh `officeflow`
+│   └── static/                  # Giao diện SPA cho bản máy chủ
+├── tests/                       # Bộ kiểm thử tự động (unittest + ASGI)
+├── .github/workflows/pages.yml  # Tự động deploy `docs/` lên GitHub Pages
+├── Dockerfile & docker-compose.yml & Caddyfile
+└── README.md
+```
+
+---
+
+## Cài đặt & Khởi chạy
+
+### Cách 1: Chỉ sửa / chạy bản GitHub Pages (`docs/`) — Không cần cài Python
+Chỉ cần mở thư mục `docs/` trong VS Code và bật extension **Live Server**, hoặc chạy:
+```powershell
+npx serve docs
+```
+
+### Cách 2: Chạy bằng Docker (Khuyên dùng cho nhóm & VPS)
+Tự động có đủ Python 3.12, LibreOffice, font tiếng Việt và Tesseract OCR (`vie + eng`):
+```bash
+docker compose up -d --build
+```
+Truy cập `http://localhost:8501`.  
+Để kết nối từ trang GitHub Pages tới máy chủ của bạn, truyền thêm biến môi trường:
+```bash
+OFFICEFLOW_CORS_ORIGINS=https://danghuu102.github.io docker compose up -d
+```
+
+### Cách 3: Cài trực tiếp trên Windows
+**Yêu cầu:** Python 3.12 (`uv`), [LibreOffice](https://www.libreoffice.org/), [Tesseract OCR](https://github.com/UB-Mannheim/tesseract/wiki) (kèm gói `vie`, `eng`, `osd`).
 
 ```powershell
+git clone https://github.com/DangHuu102/AutoSuite-.git
+cd AutoSuite-
 uv venv --python 3.12
 .\.venv\Scripts\Activate.ps1
 uv pip install -e ".[desktop]"
 ```
 
-### 1. Chạy Web cục bộ siêu nhanh (`http://autosuite.localhost:8501`)
+- **Chạy Web cục bộ (`http://autosuite.localhost:8501`):** Nhấp đúp `Chay-AutoSuite.bat` hoặc chạy:
+  ```powershell
+  python -m uvicorn officeflow.webapp:app --app-dir src --host 127.0.0.1 --port 8501
+  ```
+- **Chạy ngầm 24/24 cùng Windows:** Nhấp đúp `Cai-dat-tu-chay-khi-bat-may.bat` hoặc `python -m officeflow.daemon_24x7`.
+- **Mở cửa sổ Desktop (WebView2):** `officeflow-desktop`.
 
-Nhấp đúp `Chay-AutoSuite.bat` hoặc chạy lệnh:
+---
 
-```powershell
-python -m uvicorn officeflow.webapp:app --app-dir src --host 127.0.0.1 --port 8501
-```
+## Biến môi trường tùy chọn
 
-### 2. Chạy ngầm 24/24 tự khởi động cùng Windows
+| Biến môi trường | Mặc định | Mô tả |
+| :--- | :--- | :--- |
+| `OFFICEFLOW_ALLOWED_HOSTS` | `127.0.0.1, localhost, autosuite.localhost` | Danh sách domain được phép truy cập khi deploy lên VPS. |
+| `OFFICEFLOW_CORS_ORIGINS` | *(trống)* | Origin được phép gọi API chéo trang (VD: `https://danghuu102.github.io`). |
+| `OFFICEFLOW_MAX_JOBS` | `32` | Số lô chuyển đổi tối đa lưu đồng thời trong bộ nhớ tạm. |
+| `OPENAI_API_KEY` | *(trống)* | Khóa OpenAI (tùy chọn cho Chatbot Cloud khi người dùng tích đồng ý). |
+| `OFFICEFLOW_OPENAI_MODEL` | `gpt-4o-mini` | Model OpenAI mặc định. |
 
-Nhấp đúp `Cai-dat-tu-chay-khi-bat-may.bat` hoặc chạy:
+---
 
-```powershell
-python -m officeflow.daemon_24x7
-```
+## Hướng dẫn làm việc nhóm (Git Workflow)
 
-### 3. Mở cửa sổ ứng dụng Desktop riêng (WebView2)
+1. **Kéo code mới nhất trước khi làm:**
+   ```powershell
+   git checkout master
+   git pull origin master
+   ```
+2. **Tạo nhánh riêng cho phần việc của mình** (không sửa trực tiếp trên `master`):
+   ```powershell
+   git checkout -b feat/ten-tinh-nang
+   ```
+3. **Kiểm tra trước khi đẩy code:**
+   ```powershell
+   # Kiểm tra cú pháp JS (Frontend / GitHub Pages)
+   node --check docs/app.js
+   node --check src/officeflow/static/app.js
 
-```powershell
-officeflow-desktop
-```
+   # Chạy toàn bộ kiểm thử Backend
+   .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -v
+   ```
+4. **Đẩy nhánh & mở Pull Request vào `master`:**
+   ```powershell
+   git add .
+   git commit -m "feat: mo ta ngan gon thay doi"
+   git push -u origin feat/ten-tinh-nang
+   ```
+   Sau đó tạo **Pull Request** trên GitHub để thành viên khác xem lại và bấm **Merge**.
+   > **Lưu ý:** Không commit file `.env`, khóa `OPENAI_API_KEY`, file `.db`, hoặc thư mục `.venv/`.
 
-### 4. Triển khai lên VPS / Cloud Server 24/24 (Docker)
-
-```bash
-docker compose up -d --build
-```
+---
 
 ## Dùng qua Dòng lệnh (CLI)
 
@@ -76,10 +163,4 @@ officeflow convert .\Trang-1.png .\Trang-2.png --output-dir .\PDF --merge-images
 # Phân loại PDF bằng AI cục bộ (Ollama)
 officeflow ai models
 officeflow ai classify .\PDF\Bao-cao.pdf --provider ollama --model qwen3.5:4b --filter "Giữ tài liệu hành chính"
-```
-
-## Kiểm thử tự động
-
-```powershell
-.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -v
 ```

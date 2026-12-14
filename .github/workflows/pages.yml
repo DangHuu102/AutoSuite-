@@ -1,36 +1,31 @@
-name: Deploy AutoSuite to GitHub Pages
+name: Sync docs to GitHub Pages
 
 on:
   push:
     branches:
       - master
-      - main
+    paths:
+      - "docs/**"
+      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:
-  contents: read
-  pages: write
-  id-token: write
+  contents: write
 
 concurrency:
-  group: "pages"
+  group: "pages-sync"
   cancel-in-progress: true
 
 jobs:
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  publish-docs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
-      - name: Upload static artifact from docs/
-        uses: actions/upload-pages-artifact@v3
         with:
-          path: docs
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+          fetch-depth: 0
+
+      - name: Publish docs/ to gh-pages branch
+        run: |
+          SHA=$(git subtree split --prefix docs HEAD)
+          git push origin "${SHA}:refs/heads/gh-pages" --force

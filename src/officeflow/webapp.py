@@ -1926,6 +1926,34 @@ async def api_admin_list_users(request: Request) -> Response:
     )
 
 
+async def api_admin_create_user(request: Request) -> Response:
+    admin, err = _require_role(request, "Admin")
+    if err is not None or admin is None:
+        return err or JSONResponse({"error": "Không có quyền truy cập."}, status_code=403)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Dữ liệu tạo tài khoản không hợp lệ."}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "Dữ liệu tạo tài khoản không hợp lệ."}, status_code=400)
+
+    from .auth import ValidationError
+
+    auth_svc = _get_auth_service()
+    try:
+        created = await run_in_threadpool(auth_svc.admin_create_user, admin.id, body)
+    except ValidationError as exc:
+        return JSONResponse(
+            {"error": str(exc), "field_errors": exc.field_errors}, status_code=400
+        )
+
+    return JSONResponse(
+        {"ok": True, "user": created.to_dict()},
+        status_code=201,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 async def api_admin_reset_password(request: Request) -> Response:
     admin, err = _require_role(request, "Admin")
     if err is not None or admin is None:
@@ -2021,6 +2049,7 @@ routes = [
     Route("/api/account/history", endpoint=api_account_history, methods=["GET"]),
     Route("/api/account/history/{history_id}", endpoint=api_account_delete_history, methods=["DELETE"]),
     Route("/api/admin/users", endpoint=api_admin_list_users, methods=["GET"]),
+    Route("/api/admin/users", endpoint=api_admin_create_user, methods=["POST"]),
     Route("/api/admin/users/{user_id}/role", endpoint=api_admin_update_role, methods=["PATCH"]),
     Route(
         "/api/admin/users/{user_id}/reset-password",

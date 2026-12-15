@@ -2466,3 +2466,42 @@ body {
   .btn-quick-chat { width: 100%; flex: none; }
   .chat-bubble { max-width: 96%; }
 }
+
+.admin-create-form {
+  margin: 0.75rem 0 1rem;
+  padding: 0.85rem;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.admin-create-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+  gap: 0.55rem;
+  align-items: stretch;
+}
+
+.admin-create-grid input,
+.admin-create-grid select {
+  border: 1.5px solid #cbd5e1;
+  border-radius: 9px;
+  padding: 0.5rem 0.68rem;
+  font: inherit;
+  font-size: 0.86rem;
+  background: #fff;
+  color: var(--ink);
+}
+
+.admin-create-grid input:focus,
+.admin-create-grid select:focus {
+  outline: none;
+  border-color: var(--cobalt);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.btn-admin-create {
+  min-height: 40px;
+  padding: 0.45rem 0.85rem;
+  font-size: 0.86rem;
+}

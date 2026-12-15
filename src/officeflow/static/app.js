@@ -118,6 +118,13 @@
     adminPanelCard: $("admin-panel-card"),
     adminDefaultPwAlert: $("admin-default-pw-alert"),
     btnRefreshAdmin: $("btn-refresh-admin"),
+    formAdminCreateUser: $("form-admin-create-user"),
+    adminNewUsername: $("admin-new-username"),
+    adminNewEmail: $("admin-new-email"),
+    adminNewPassword: $("admin-new-password"),
+    adminNewRole: $("admin-new-role"),
+    btnAdminCreateUser: $("btn-admin-create-user"),
+    adminCreateMsg: $("admin-create-msg"),
     adminUsersTbody: $("admin-users-tbody"),
     heroTitle: $("hero-title"),
     heroSub: $("hero-subtitle"),
@@ -3101,6 +3108,43 @@
       els.btnSavePw.disabled = false;
     }
   });
+
+  if (els.formAdminCreateUser) {
+    els.formAdminCreateUser.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      els.adminCreateMsg.hidden = true;
+      els.btnAdminCreateUser.disabled = true;
+      try {
+        const res = await fetch("/api/admin/users", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: els.adminNewUsername.value.trim(),
+            email: els.adminNewEmail.value.trim(),
+            password: els.adminNewPassword.value,
+            role: els.adminNewRole.value,
+          }),
+        });
+        const data = await res.json();
+        els.adminCreateMsg.hidden = false;
+        if (!res.ok) {
+          els.adminCreateMsg.className = "alert alert-error";
+          els.adminCreateMsg.textContent = data.error || "Không tạo được tài khoản.";
+        } else {
+          els.adminCreateMsg.className = "alert alert-success";
+          els.adminCreateMsg.textContent = `✓ Đã tạo tài khoản ${data.user.username} (${data.user.role}).`;
+          els.formAdminCreateUser.reset();
+          loadAdminScreen();
+        }
+      } catch (_) {
+        els.adminCreateMsg.hidden = false;
+        els.adminCreateMsg.className = "alert alert-error";
+        els.adminCreateMsg.textContent = "Lỗi kết nối máy chủ.";
+      } finally {
+        els.btnAdminCreateUser.disabled = false;
+      }
+    });
+  }
 
   // Browser History Back / Forward Support
   async function syncFromLocationHash() {

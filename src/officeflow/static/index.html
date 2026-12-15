@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>AutoSuite — Chuyển đổi PDF, Word &amp; OCR tốc độ cao</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%232563eb'/%3E%3Cpath d='M10 11h10l6 6v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z' fill='%23fff'/%3E%3Cpath d='M20 11v6h6' fill='%2393c5fd'/%3E%3Cpath d='M12 21h10M12 17h6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=11">
+  <link rel="stylesheet" href="/static/styles.css?v=12">
 </head>
 <body>
   <div id="drag-overlay" class="drag-overlay" hidden aria-hidden="true">
@@ -684,12 +684,26 @@
         <div class="section-head-row">
           <div>
             <h2 class="admin-panel-title">Quản trị người dùng &amp; Phân quyền</h2>
-            <p class="muted-meta admin-panel-sub">Quản lý tài khoản đã đăng ký và phân quyền Admin / User.</p>
+            <p class="muted-meta admin-panel-sub">Quản lý tài khoản đã đăng ký, tạo nhanh tài khoản Admin hoặc Tài khoản thường.</p>
           </div>
           <div class="admin-head-actions">
             <button type="button" id="btn-refresh-admin" class="btn-mini">Làm mới</button>
           </div>
         </div>
+
+        <form id="form-admin-create-user" class="admin-create-form" novalidate>
+          <div class="admin-create-grid">
+            <input type="text" id="admin-new-username" placeholder="Tên đăng nhập (VD: nhanvien1)" maxlength="40" autocomplete="off" required>
+            <input type="email" id="admin-new-email" placeholder="Email (VD: nv1@autosuite.local)" maxlength="120" autocomplete="off" required>
+            <input type="password" id="admin-new-password" placeholder="Mật khẩu (≥ 6 ký tự)" maxlength="100" autocomplete="new-password" required>
+            <select id="admin-new-role" aria-label="Loại tài khoản">
+              <option value="User" selected>Tài khoản thường (User)</option>
+              <option value="Admin">Quản trị viên (Admin)</option>
+            </select>
+            <button type="submit" id="btn-admin-create-user" class="btn btn-cobalt btn-admin-create">➕ Tạo tài khoản</button>
+          </div>
+          <div id="admin-create-msg" class="alert" hidden></div>
+        </form>
 
         <div class="admin-table-wrap">
           <table class="admin-table">
@@ -720,6 +734,6 @@
     </footer>
   </main>
 
-  <script src="/static/app.js?v=11" defer></script>
+  <script src="/static/app.js?v=12" defer></script>
 </body>
 </html>

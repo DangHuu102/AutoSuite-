@@ -769,6 +769,25 @@ class AuthService:
         self.repo.update_password_hash(target.id, hash_password(pw))
         return pw
 
+    def admin_create_user(self, actor_id: int, data: dict[str, Any]) -> UserViewModel:
+        """Allow Admin to create a new Admin or standard User account directly."""
+        payload = dict(data or {})
+        pw = str(payload.get("password") or "")
+        if "confirm_password" not in payload:
+            payload["confirm_password"] = pw
+        dto = RegisterInputModel.from_dict(payload)
+        raw_role = str(payload.get("role") or "User").strip()
+        role = "Admin" if raw_role.lower() == "admin" else "User" if raw_role.lower() == "user" else ""
+        if role not in VALID_ROLES:
+            raise ValidationError("Loại tài khoản không hợp lệ (chỉ chọn Admin hoặc User).")
+        entity = self.repo.create_user(
+            username=dto.username,
+            email=dto.email,
+            password_hash=hash_password(dto.password),
+            role=role,
+        )
+        return UserViewModel.from_entity(entity)
+
     def delete_user(self, actor_id: int, target_user_id: int) -> bool:
         if actor_id == target_user_id:
             raise ValidationError("Bạn không thể tự xóa tài khoản đang đăng nhập.")

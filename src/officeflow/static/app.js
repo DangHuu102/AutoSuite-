@@ -82,6 +82,7 @@
     tabAuthLogin: $("tab-auth-login"),
     tabAuthSignup: $("tab-auth-signup"),
     authErrorBox: $("auth-error-box"),
+    authSuccessBox: $("auth-success-box"),
     formLogin: $("form-login"),
     loginIdentifier: $("login-identifier"),
     loginPassword: $("login-password"),
@@ -92,6 +93,10 @@
     formSignup: $("form-signup"),
     signupUsername: $("signup-username"),
     signupEmail: $("signup-email"),
+    btnSendSignupOtp: $("btn-send-signup-otp"),
+    signupOtpField: $("signup-otp-field"),
+    signupOtpCode: $("signup-otp-code"),
+    errSignupOtp: $("err-signup-otp"),
     signupPassword: $("signup-password"),
     signupConfirm: $("signup-confirm"),
     btnSubmitSignup: $("btn-submit-signup"),
@@ -99,6 +104,18 @@
     errSignupEmail: $("err-signup-email"),
     errSignupPassword: $("err-signup-password"),
     errSignupConfirm: $("err-signup-confirm"),
+    formForgot: $("form-forgot"),
+    forgotSmtpWarning: $("forgot-smtp-warning"),
+    forgotEmail: $("forgot-email"),
+    btnSendForgotOtp: $("btn-send-forgot-otp"),
+    forgotOtpCode: $("forgot-otp-code"),
+    forgotNewPw: $("forgot-new-password"),
+    forgotConfirmPw: $("forgot-confirm-password"),
+    btnSubmitForgot: $("btn-submit-forgot"),
+    errForgotEmail: $("err-forgot-email"),
+    errForgotOtp: $("err-forgot-otp"),
+    errForgotNewPw: $("err-forgot-new-pw"),
+    errForgotConfirmPw: $("err-forgot-confirm-pw"),
     accountAvatarLg: $("account-avatar-lg"),
     accountUsername: $("account-username"),
     accountRoleBadge: $("account-role-badge"),
@@ -129,6 +146,18 @@
     statAiSub: $("stat-ai-sub"),
     chkAdminRequireAuth: $("chk-admin-require-auth"),
     chkAdminAllowReg: $("chk-admin-allow-reg"),
+    chkAdminRequireOtp: $("chk-admin-require-otp"),
+    adminSmtpStatus: $("admin-smtp-status"),
+    formAdminSmtp: $("form-admin-smtp"),
+    smtpUser: $("smtp-user"),
+    smtpPass: $("smtp-pass"),
+    smtpFromName: $("smtp-from-name"),
+    smtpHost: $("smtp-host"),
+    smtpPort: $("smtp-port"),
+    smtpTestTo: $("smtp-test-to"),
+    btnSaveSmtp: $("btn-save-smtp"),
+    btnTestSmtp: $("btn-test-smtp"),
+    adminSmtpMsg: $("admin-smtp-msg"),
     btnRefreshAdmin: $("btn-refresh-admin"),
     formAdminCreateUser: $("form-admin-create-user"),
     adminNewUsername: $("admin-new-username"),
@@ -333,7 +362,7 @@
     els.viewUpload.hidden = viewName !== "upload";
     els.viewConverting.hidden = viewName !== "converting";
     els.viewDownload.hidden = viewName !== "download";
-    els.viewAuth.hidden = viewName !== "login" && viewName !== "signup";
+    els.viewAuth.hidden = viewName !== "login" && viewName !== "signup" && viewName !== "forgot";
     els.viewAccount.hidden = viewName !== "account";
     els.viewAdmin.hidden = viewName !== "admin";
     els.toolBarWrap.hidden = viewName !== "upload";
@@ -362,7 +391,7 @@
         history.replaceState({ view: "download", jobId }, "", hashTarget);
       }
       window.scrollTo({ top: 0, behavior: "smooth" });
-    } else if (viewName === "login" || viewName === "signup") {
+    } else if (viewName === "login" || viewName === "signup" || viewName === "forgot") {
       switchAuthTab(viewName);
       const target = `#${viewName}`;
       if (pushHash && location.hash !== target) {
@@ -509,7 +538,18 @@
       const meta = getModeMeta(state.mode);
       els.fileInput.setAttribute("accept", meta.accept);
       updateCapabilityBanner();
+      updateAuthOtpVisibility();
     } catch (_) {}
+  }
+
+  function updateAuthOtpVisibility() {
+    const cap = state.capabilities || {};
+    const needOtp = Boolean(cap.email_otp_required);
+    if (els.btnSendSignupOtp) els.btnSendSignupOtp.hidden = !needOtp;
+    if (els.signupOtpField) els.signupOtpField.hidden = !needOtp;
+    if (els.forgotSmtpWarning) {
+      els.forgotSmtpWarning.hidden = Boolean(cap.smtp_configured);
+    }
   }
 
   /**
@@ -2888,13 +2928,22 @@
   function clearAuthErrors() {
     els.authErrorBox.hidden = true;
     els.authErrorBox.textContent = "";
+    if (els.authSuccessBox) {
+      els.authSuccessBox.hidden = true;
+      els.authSuccessBox.textContent = "";
+    }
     [
       [els.loginIdentifier, els.errLoginIdentifier],
       [els.loginPassword, els.errLoginPassword],
       [els.signupUsername, els.errSignupUsername],
       [els.signupEmail, els.errSignupEmail],
+      [els.signupOtpCode, els.errSignupOtp],
       [els.signupPassword, els.errSignupPassword],
       [els.signupConfirm, els.errSignupConfirm],
+      [els.forgotEmail, els.errForgotEmail],
+      [els.forgotOtpCode, els.errForgotOtp],
+      [els.forgotNewPw, els.errForgotNewPw],
+      [els.forgotConfirmPw, els.errForgotConfirmPw],
     ].forEach(([inp, err]) => setFieldError(inp, err, ""));
   }
 
@@ -2903,8 +2952,13 @@
     [els.loginPassword, els.errLoginPassword],
     [els.signupUsername, els.errSignupUsername],
     [els.signupEmail, els.errSignupEmail],
+    [els.signupOtpCode, els.errSignupOtp],
     [els.signupPassword, els.errSignupPassword],
     [els.signupConfirm, els.errSignupConfirm],
+    [els.forgotEmail, els.errForgotEmail],
+    [els.forgotOtpCode, els.errForgotOtp],
+    [els.forgotNewPw, els.errForgotNewPw],
+    [els.forgotConfirmPw, els.errForgotConfirmPw],
   ].forEach(([inp, err]) => {
     if (inp) {
       inp.addEventListener("input", () => setFieldError(inp, err, ""));
@@ -2914,10 +2968,73 @@
   function switchAuthTab(tabName) {
     clearAuthErrors();
     const isSignup = tabName === "signup";
-    els.tabAuthLogin.classList.toggle("active", !isSignup);
+    const isForgot = tabName === "forgot";
+    els.tabAuthLogin.classList.toggle("active", !isSignup && !isForgot);
     els.tabAuthSignup.classList.toggle("active", isSignup);
-    els.formLogin.hidden = isSignup;
+    els.formLogin.hidden = isSignup || isForgot;
     els.formSignup.hidden = !isSignup;
+    if (els.formForgot) els.formForgot.hidden = !isForgot;
+    updateAuthOtpVisibility();
+  }
+
+  function startOtpCooldown(btn, seconds = 60) {
+    if (!btn) return;
+    if (btn._otpTimer) clearInterval(btn._otpTimer);
+    let left = Math.max(5, Math.round(seconds));
+    btn.disabled = true;
+    btn.textContent = `Gửi lại (${left}s)`;
+    btn._otpTimer = setInterval(() => {
+      left--;
+      if (left <= 0) {
+        clearInterval(btn._otpTimer);
+        btn._otpTimer = null;
+        btn.disabled = false;
+        btn.textContent = "Gửi mã OTP";
+      } else {
+        btn.textContent = `Gửi lại (${left}s)`;
+      }
+    }, 1000);
+  }
+
+  async function requestEmailOtp(emailInput, errEmailEl, btn, purpose) {
+    clearAuthErrors();
+    const emailVal = (emailInput && emailInput.value ? emailInput.value : "").trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(emailVal)) {
+      setFieldError(emailInput, errEmailEl, "Vui lòng nhập địa chỉ Gmail hợp lệ trước khi gửi mã.");
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = "Đang gửi…";
+    try {
+      const res = await fetch("/api/auth/otp/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: emailVal, purpose }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        els.authErrorBox.textContent = data.error || "Không gửi được mã OTP.";
+        els.authErrorBox.hidden = false;
+        if (data.field_errors && data.field_errors.email) {
+          setFieldError(emailInput, errEmailEl, data.field_errors.email);
+        }
+        btn.disabled = false;
+        btn.textContent = "Gửi mã OTP";
+      } else {
+        if (els.authSuccessBox) {
+          els.authSuccessBox.textContent =
+            data.message || `Đã gửi mã OTP 6 số tới ${emailVal}.`;
+          els.authSuccessBox.hidden = false;
+        }
+        showToast("✓ Đã gửi mã OTP qua Gmail!");
+        startOtpCooldown(btn, data.cooldown_seconds || 60);
+      }
+    } catch (_) {
+      els.authErrorBox.textContent = "Lỗi kết nối máy chủ khi gửi mã OTP.";
+      els.authErrorBox.hidden = false;
+      btn.disabled = false;
+      btn.textContent = "Gửi mã OTP";
+    }
   }
 
   function formatDateVi(isoStr) {
@@ -3128,6 +3245,29 @@
           if (st.settings) {
             if (els.chkAdminRequireAuth) els.chkAdminRequireAuth.checked = Boolean(st.settings.require_auth);
             if (els.chkAdminAllowReg) els.chkAdminAllowReg.checked = Boolean(st.settings.allow_registration);
+            if (els.chkAdminRequireOtp) els.chkAdminRequireOtp.checked = Boolean(st.settings.require_email_otp);
+          }
+        })
+        .catch(() => {});
+
+      // Load Admin Gmail SMTP config (masked password)
+      fetch("/api/admin/smtp", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((smtp) => {
+          if (!smtp) return;
+          if (els.smtpUser) els.smtpUser.value = smtp.username || "";
+          if (els.smtpPass) {
+            els.smtpPass.value = "";
+            els.smtpPass.placeholder = smtp.has_password
+              ? "•••••••••••• (Đã lưu — để trống nếu giữ nguyên)"
+              : "Mật khẩu ứng dụng Google (16 ký tự)";
+          }
+          if (els.smtpFromName) els.smtpFromName.value = smtp.from_name || "AutoSuite";
+          if (els.smtpHost) els.smtpHost.value = smtp.host || "smtp.gmail.com";
+          if (els.smtpPort) els.smtpPort.value = String(smtp.port || 587);
+          if (els.adminSmtpStatus) {
+            els.adminSmtpStatus.textContent = smtp.configured ? "✓ Đã sẵn sàng" : "Chưa cấu hình";
+            els.adminSmtpStatus.className = smtp.configured ? "role-badge ok" : "role-badge";
           }
         })
         .catch(() => {});
@@ -3359,8 +3499,10 @@
     clearAuthErrors();
     const uVal = els.signupUsername.value.trim();
     const eVal = els.signupEmail.value.trim();
+    const otpVal = (els.signupOtpCode && els.signupOtpCode.value ? els.signupOtpCode.value : "").replace(/\s+/g, "");
     const pVal = els.signupPassword.value;
     const cVal = els.signupConfirm.value;
+    const needOtp = Boolean(state.capabilities && state.capabilities.email_otp_required);
     let clientErr = false;
     if (uVal.length < 3) {
       setFieldError(els.signupUsername, els.errSignupUsername, "Tên người dùng cần tối thiểu 3 ký tự.");
@@ -3368,6 +3510,10 @@
     }
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(eVal)) {
       setFieldError(els.signupEmail, els.errSignupEmail, "Vui lòng nhập địa chỉ email hợp lệ.");
+      clientErr = true;
+    }
+    if (needOtp && !/^\d{6}$/.test(otpVal)) {
+      setFieldError(els.signupOtpCode, els.errSignupOtp, "Vui lòng bấm 'Gửi mã OTP' và nhập đủ 6 chữ số.");
       clientErr = true;
     }
     if (pVal.length < 6) {
@@ -3389,6 +3535,7 @@
         body: JSON.stringify({
           username: uVal,
           email: eVal,
+          otp_code: otpVal,
           password: pVal,
           confirm_password: cVal,
         }),
@@ -3402,6 +3549,8 @@
             setFieldError(els.signupUsername, els.errSignupUsername, data.field_errors.username);
           if (data.field_errors.email)
             setFieldError(els.signupEmail, els.errSignupEmail, data.field_errors.email);
+          if (data.field_errors.otp_code)
+            setFieldError(els.signupOtpCode, els.errSignupOtp, data.field_errors.otp_code);
           if (data.field_errors.password)
             setFieldError(els.signupPassword, els.errSignupPassword, data.field_errors.password);
           if (data.field_errors.confirm_password)
@@ -3521,6 +3670,7 @@
         body: JSON.stringify({
           require_auth: Boolean(els.chkAdminRequireAuth && els.chkAdminRequireAuth.checked),
           allow_registration: Boolean(els.chkAdminAllowReg && els.chkAdminAllowReg.checked),
+          require_email_otp: Boolean(els.chkAdminRequireOtp && els.chkAdminRequireOtp.checked),
         }),
       });
       const data = await res.json();
@@ -3542,6 +3692,171 @@
   if (els.chkAdminAllowReg) {
     els.chkAdminAllowReg.addEventListener("change", saveAdminSecuritySettings);
   }
+  if (els.chkAdminRequireOtp) {
+    els.chkAdminRequireOtp.addEventListener("change", saveAdminSecuritySettings);
+  }
+
+  if (els.btnSendSignupOtp) {
+    els.btnSendSignupOtp.addEventListener("click", () => {
+      requestEmailOtp(els.signupEmail, els.errSignupEmail, els.btnSendSignupOtp, "register");
+    });
+  }
+  if (els.btnSendForgotOtp) {
+    els.btnSendForgotOtp.addEventListener("click", () => {
+      requestEmailOtp(els.forgotEmail, els.errForgotEmail, els.btnSendForgotOtp, "reset");
+    });
+  }
+
+  if (els.formForgot) {
+    els.formForgot.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      clearAuthErrors();
+      const eVal = els.forgotEmail.value.trim().toLowerCase();
+      const otpVal = (els.forgotOtpCode.value || "").replace(/\s+/g, "");
+      const pVal = els.forgotNewPw.value;
+      const cVal = els.forgotConfirmPw.value;
+      let clientErr = false;
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(eVal)) {
+        setFieldError(els.forgotEmail, els.errForgotEmail, "Vui lòng nhập địa chỉ email hợp lệ.");
+        clientErr = true;
+      }
+      if (!/^\d{6}$/.test(otpVal)) {
+        setFieldError(els.forgotOtpCode, els.errForgotOtp, "Mã OTP phải gồm đúng 6 chữ số.");
+        clientErr = true;
+      }
+      if (pVal.length < 6) {
+        setFieldError(els.forgotNewPw, els.errForgotNewPw, "Mật khẩu mới cần tối thiểu 6 ký tự.");
+        clientErr = true;
+      }
+      if (pVal !== cVal) {
+        setFieldError(els.forgotConfirmPw, els.errForgotConfirmPw, "Xác nhận mật khẩu mới chưa khớp.");
+        clientErr = true;
+      }
+      if (clientErr) return;
+
+      els.btnSubmitForgot.disabled = true;
+      els.btnSubmitForgot.textContent = "Đang đặt lại mật khẩu…";
+      try {
+        const res = await fetch("/api/auth/forgot-password/reset", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: eVal,
+            otp_code: otpVal,
+            new_password: pVal,
+            confirm_password: cVal,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          els.authErrorBox.textContent = data.error || "Không đặt lại được mật khẩu.";
+          els.authErrorBox.hidden = false;
+          if (data.field_errors) {
+            if (data.field_errors.email)
+              setFieldError(els.forgotEmail, els.errForgotEmail, data.field_errors.email);
+            if (data.field_errors.otp_code)
+              setFieldError(els.forgotOtpCode, els.errForgotOtp, data.field_errors.otp_code);
+            if (data.field_errors.new_password)
+              setFieldError(els.forgotNewPw, els.errForgotNewPw, data.field_errors.new_password);
+            if (data.field_errors.confirm_password)
+              setFieldError(els.forgotConfirmPw, els.errForgotConfirmPw, data.field_errors.confirm_password);
+          }
+        } else {
+          els.formForgot.reset();
+          showToast("✓ Đã đặt lại mật khẩu thành công! Mời bạn đăng nhập.");
+          navigateView("login", true);
+          if (els.loginIdentifier) els.loginIdentifier.value = eVal;
+          if (els.authSuccessBox) {
+            els.authSuccessBox.textContent =
+              data.message || "Đặt lại mật khẩu thành công! Bạn có thể đăng nhập bằng mật khẩu mới.";
+            els.authSuccessBox.hidden = false;
+          }
+        }
+      } catch (_) {
+        els.authErrorBox.textContent = "Lỗi kết nối máy chủ.";
+        els.authErrorBox.hidden = false;
+      } finally {
+        els.btnSubmitForgot.disabled = false;
+        els.btnSubmitForgot.textContent = "Đặt lại mật khẩu ngay";
+      }
+    });
+  }
+
+  if (els.formAdminSmtp) {
+    els.formAdminSmtp.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      els.adminSmtpMsg.hidden = true;
+      els.btnSaveSmtp.disabled = true;
+      try {
+        const payload = {
+          username: (els.smtpUser.value || "").trim(),
+          host: (els.smtpHost.value || "smtp.gmail.com").trim(),
+          port: parseInt(els.smtpPort.value || "587", 10) || 587,
+          from_name: (els.smtpFromName.value || "AutoSuite").trim(),
+        };
+        if (els.smtpPass.value && els.smtpPass.value.trim()) {
+          payload.password = els.smtpPass.value.trim();
+        }
+        const res = await fetch("/api/admin/smtp", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        els.adminSmtpMsg.hidden = false;
+        if (!res.ok) {
+          els.adminSmtpMsg.className = "alert alert-error";
+          els.adminSmtpMsg.textContent = data.error || "Không lưu được cấu hình Gmail.";
+        } else {
+          els.adminSmtpMsg.className = "alert alert-success";
+          els.adminSmtpMsg.textContent = data.smtp && data.smtp.configured
+            ? "✓ Đã lưu cấu hình Gmail SMTP và bật xác minh OTP! Hãy bấm 'Gửi mail thử' để kiểm tra."
+            : "Đã lưu cài đặt SMTP (hãy điền đủ Gmail & Mật khẩu ứng dụng 16 ký tự để kích hoạt).";
+          if (els.smtpPass) els.smtpPass.value = "";
+          await syncCapabilities();
+          loadAdminScreen();
+        }
+      } catch (_) {
+        els.adminSmtpMsg.hidden = false;
+        els.adminSmtpMsg.className = "alert alert-error";
+        els.adminSmtpMsg.textContent = "Lỗi kết nối khi lưu cấu hình Gmail.";
+      } finally {
+        els.btnSaveSmtp.disabled = false;
+      }
+    });
+  }
+
+  if (els.btnTestSmtp) {
+    els.btnTestSmtp.addEventListener("click", async () => {
+      els.adminSmtpMsg.hidden = true;
+      els.btnTestSmtp.disabled = true;
+      els.btnTestSmtp.textContent = "Đang gửi thử…";
+      try {
+        const res = await fetch("/api/admin/smtp/test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ to_email: (els.smtpTestTo && els.smtpTestTo.value || "").trim() }),
+        });
+        const data = await res.json();
+        els.adminSmtpMsg.hidden = false;
+        if (!res.ok) {
+          els.adminSmtpMsg.className = "alert alert-error";
+          els.adminSmtpMsg.textContent = data.error || "Gửi email thử nghiệm thất bại.";
+        } else {
+          els.adminSmtpMsg.className = "alert alert-success";
+          els.adminSmtpMsg.textContent = data.message || "✓ Gửi email thử nghiệm thành công!";
+          showToast("✓ Đã gửi email thử nghiệm thành công!");
+        }
+      } catch (_) {
+        els.adminSmtpMsg.hidden = false;
+        els.adminSmtpMsg.className = "alert alert-error";
+        els.adminSmtpMsg.textContent = "Lỗi kết nối máy chủ khi gửi thử.";
+      } finally {
+        els.btnTestSmtp.disabled = false;
+        els.btnTestSmtp.textContent = "✉ Gửi mail thử";
+      }
+    });
+  }
 
   // Browser History Back / Forward Support
   async function syncFromLocationHash() {
@@ -3550,6 +3865,8 @@
       navigateView("login", false);
     } else if (h === "#signup") {
       navigateView("signup", false);
+    } else if (h === "#forgot") {
+      navigateView("forgot", false);
     } else if (h === "#account") {
       await loadAccountScreen();
     } else if (h === "#admin") {

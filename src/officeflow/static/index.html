@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>AutoSuite — Chuyển đổi PDF, Word &amp; OCR tốc độ cao</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%232563eb'/%3E%3Cpath d='M10 11h10l6 6v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z' fill='%23fff'/%3E%3Cpath d='M20 11v6h6' fill='%2393c5fd'/%3E%3Cpath d='M12 21h10M12 17h6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=14">
+  <link rel="stylesheet" href="/static/styles.css?v=15">
 </head>
 <body>
   <div id="drag-overlay" class="drag-overlay" hidden aria-hidden="true">
@@ -557,6 +557,7 @@
         </div>
 
         <div id="auth-error-box" class="alert alert-error" hidden></div>
+        <div id="auth-success-box" class="alert alert-success" hidden></div>
 
         <!-- Login Form -->
         <form id="form-login" class="auth-form" novalidate>
@@ -580,10 +581,13 @@
             <span id="err-login-password" class="field-error"></span>
           </div>
 
-          <label class="checkbox-row">
-            <input type="checkbox" id="login-remember" checked>
-            <span>Ghi nhớ đăng nhập (7 ngày)</span>
-          </label>
+          <div class="auth-options-row">
+            <label class="checkbox-row">
+              <input type="checkbox" id="login-remember" checked>
+              <span>Ghi nhớ đăng nhập (7 ngày)</span>
+            </label>
+            <a href="#forgot" id="link-forgot-pw" class="btn-link">Quên mật khẩu?</a>
+          </div>
 
           <button type="submit" id="btn-submit-login" class="btn btn-cobalt btn-hero">
             Đăng nhập
@@ -608,9 +612,18 @@
           </div>
 
           <div class="form-field">
-            <label for="signup-email">Địa chỉ Email</label>
-            <input type="email" id="signup-email" autocomplete="email" maxlength="120" required placeholder="vd: an.nguyen@example.com">
+            <label for="signup-email">Địa chỉ Email (Gmail)</label>
+            <div class="otp-email-row">
+              <input type="email" id="signup-email" autocomplete="email" maxlength="120" required placeholder="vd: an.nguyen@gmail.com">
+              <button type="button" id="btn-send-signup-otp" class="btn-mini otp-send-btn" hidden>Gửi mã OTP</button>
+            </div>
             <span id="err-signup-email" class="field-error"></span>
+          </div>
+
+          <div id="signup-otp-field" class="form-field" hidden>
+            <label for="signup-otp-code">Mã xác minh Gmail (6 chữ số)</label>
+            <input type="text" id="signup-otp-code" class="otp-code-input" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="Nhập 6 số gửi về Gmail">
+            <span id="err-signup-otp" class="field-error"></span>
           </div>
 
           <div class="form-field">
@@ -637,6 +650,59 @@
 
           <div class="auth-footer-switch">
             Đã có tài khoản? <a href="#login" class="btn-link">Đăng nhập ngay</a>
+          </div>
+        </form>
+
+        <!-- Forgot Password via Gmail OTP Form -->
+        <form id="form-forgot" class="auth-form" hidden novalidate>
+          <div class="auth-head">
+            <h2>Khôi phục mật khẩu qua Gmail</h2>
+            <p>Nhập địa chỉ Gmail đã đăng ký để nhận mã OTP 6 chữ số và đặt lại mật khẩu mới.</p>
+          </div>
+
+          <div id="forgot-smtp-warning" class="alert alert-warning" hidden>
+            Máy chủ chưa cấu hình Gmail SMTP. Hãy nhờ Quản trị viên vào mục <strong>Quản trị → Cấu hình Gmail gửi OTP</strong> để bật tính năng này.
+          </div>
+
+          <div class="form-field">
+            <label for="forgot-email">Địa chỉ Gmail đã đăng ký</label>
+            <div class="otp-email-row">
+              <input type="email" id="forgot-email" autocomplete="email" maxlength="120" required placeholder="vd: an.nguyen@gmail.com">
+              <button type="button" id="btn-send-forgot-otp" class="btn-mini otp-send-btn">Gửi mã OTP</button>
+            </div>
+            <span id="err-forgot-email" class="field-error"></span>
+          </div>
+
+          <div class="form-field">
+            <label for="forgot-otp-code">Mã xác minh OTP (6 chữ số)</label>
+            <input type="text" id="forgot-otp-code" class="otp-code-input" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="Nhập 6 số gửi về Gmail">
+            <span id="err-forgot-otp" class="field-error"></span>
+          </div>
+
+          <div class="form-field">
+            <label for="forgot-new-password">Mật khẩu mới (tối thiểu 6 ký tự)</label>
+            <div class="pw-input-wrap">
+              <input type="password" id="forgot-new-password" autocomplete="new-password" minlength="6" maxlength="100" required placeholder="Nhập mật khẩu mới">
+              <button type="button" class="btn-pw-toggle" data-pw-target="forgot-new-password" aria-label="Hiện/ẩn mật khẩu">👁</button>
+            </div>
+            <span id="err-forgot-new-pw" class="field-error"></span>
+          </div>
+
+          <div class="form-field">
+            <label for="forgot-confirm-password">Xác nhận mật khẩu mới</label>
+            <div class="pw-input-wrap">
+              <input type="password" id="forgot-confirm-password" autocomplete="new-password" minlength="6" maxlength="100" required placeholder="Nhập lại mật khẩu mới">
+              <button type="button" class="btn-pw-toggle" data-pw-target="forgot-confirm-password" aria-label="Hiện/ẩn mật khẩu">👁</button>
+            </div>
+            <span id="err-forgot-confirm-pw" class="field-error"></span>
+          </div>
+
+          <button type="submit" id="btn-submit-forgot" class="btn btn-cobalt btn-hero">
+            Đặt lại mật khẩu ngay
+          </button>
+
+          <div class="auth-footer-switch">
+            Nhớ mật khẩu rồi? <a href="#login" class="btn-link">← Quay lại Đăng nhập</a>
           </div>
         </form>
       </div>
@@ -771,7 +837,43 @@
             <input type="checkbox" id="chk-admin-allow-reg" checked>
             <span>Cho phép khách <strong>tự đăng ký tài khoản mới</strong></span>
           </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="chk-admin-require-otp">
+            <span><strong>Bắt buộc xác minh OTP Gmail</strong> khi đăng ký</span>
+          </label>
         </div>
+
+        <details id="drawer-admin-smtp" class="drawer smtp-drawer">
+          <summary class="drawer-summary">
+            <span>📧 Cấu hình Gmail gửi mã OTP &amp; Quên mật khẩu</span>
+            <span id="admin-smtp-status" class="role-badge">Chưa cấu hình</span>
+          </summary>
+          <div class="drawer-body">
+            <form id="form-admin-smtp" class="smtp-form" novalidate>
+              <div class="admin-create-grid">
+                <input type="email" id="smtp-user" placeholder="Gmail gửi (vd: yourname@gmail.com)" maxlength="120" autocomplete="off">
+                <input type="password" id="smtp-pass" placeholder="Mật khẩu ứng dụng Google (16 ký tự)" maxlength="64" autocomplete="new-password">
+                <input type="text" id="smtp-from-name" placeholder="Tên hiển thị (AutoSuite)" maxlength="60" value="AutoSuite">
+                <input type="text" id="smtp-host" placeholder="SMTP Host (smtp.gmail.com)" maxlength="120" value="smtp.gmail.com">
+                <input type="number" id="smtp-port" placeholder="Port (587)" min="1" max="65535" value="587">
+              </div>
+              <div class="smtp-actions-row">
+                <button type="submit" id="btn-save-smtp" class="btn btn-cobalt btn-admin-create">💾 Lưu cấu hình Gmail</button>
+                <div class="smtp-test-group">
+                  <input type="email" id="smtp-test-to" placeholder="Email nhận thử (để trống = gửi về Gmail trên)" maxlength="120">
+                  <button type="button" id="btn-test-smtp" class="btn-mini">✉ Gửi mail thử</button>
+                </div>
+              </div>
+              <div id="admin-smtp-msg" class="alert" hidden></div>
+              <p class="smtp-guide">
+                <strong>Hướng dẫn lấy Mật khẩu ứng dụng Gmail (miễn phí, 1 phút):</strong>
+                1) Bật <em>Xác minh 2 bước</em> trong Tài khoản Google →
+                2) Mở <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">myaccount.google.com/apppasswords</a> →
+                3) Tạo mật khẩu tên <code>AutoSuite</code>, dán 16 ký tự vào ô trên rồi bấm <strong>Lưu</strong> &amp; <strong>Gửi mail thử</strong>.
+              </p>
+            </form>
+          </div>
+        </details>
 
         <form id="form-admin-create-user" class="admin-create-form" novalidate>
           <div class="admin-create-grid">
@@ -816,6 +918,6 @@
     </footer>
   </main>
 
-  <script src="/static/app.js?v=14" defer></script>
+  <script src="/static/app.js?v=15" defer></script>
 </body>
 </html>

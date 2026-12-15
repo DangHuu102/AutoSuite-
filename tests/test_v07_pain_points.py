@@ -166,7 +166,7 @@ class TestV07PdfTools(unittest.TestCase):
 
 class TestV07SecurityAdminAndChaining(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.tmp_dir = Path(self._tmp.name)
         self._orig_auth = webapp._auth_service
         self._orig_reg_lim = webapp._register_limiter

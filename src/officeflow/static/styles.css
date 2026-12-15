@@ -2645,3 +2645,112 @@ html[data-mode="watermarkpdf"] {
   border-radius: 6px;
   background: #f1f5f9;
 }
+
+/* Gmail OTP & Forgot Password + Admin SMTP Config */
+.auth-options-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.otp-email-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: stretch;
+}
+
+.otp-email-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.otp-send-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 0 0.85rem;
+  font-weight: 700;
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-color: #93c5fd;
+  border-radius: 10px;
+}
+
+.otp-send-btn:hover:not(:disabled) {
+  background: #dbeafe;
+  border-color: #60a5fa;
+}
+
+.otp-send-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.otp-code-input {
+  letter-spacing: 0.35em;
+  font-weight: 750;
+  font-size: 1.05rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.smtp-drawer {
+  margin: 0 0 0.9rem;
+  border-color: #dbeafe;
+}
+
+.smtp-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.smtp-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.smtp-test-group {
+  display: flex;
+  flex: 1;
+  min-width: 240px;
+  gap: 0.45rem;
+  align-items: stretch;
+}
+
+.smtp-test-group input {
+  flex: 1;
+  min-width: 0;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 9px;
+  padding: 0.45rem 0.68rem;
+  font: inherit;
+  font-size: 0.84rem;
+  background: #fff;
+}
+
+.smtp-guide {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--muted);
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  border-radius: 9px;
+  padding: 0.55rem 0.75rem;
+}
+
+.smtp-guide a {
+  color: #1d4ed8;
+  font-weight: 650;
+}
+
+.role-badge.ok {
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
+}

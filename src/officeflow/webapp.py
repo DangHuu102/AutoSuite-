@@ -489,6 +489,7 @@ _executor_lock = threading.Lock()
 _chat_limiter: Any = None
 _register_limiter: Any = None
 _upload_limiter: Any = None
+_otp_limiter: Any = None
 _chat_limiter_lock = threading.Lock()
 
 
@@ -560,6 +561,17 @@ def _get_register_limiter():
 
                 _register_limiter = ChatRateLimiter(max_requests=15, window_seconds=900.0)
     return _register_limiter
+
+
+def _get_otp_limiter():
+    global _otp_limiter
+    if _otp_limiter is None:
+        with _chat_limiter_lock:
+            if _otp_limiter is None:
+                from .doc_chat import ChatRateLimiter
+
+                _otp_limiter = ChatRateLimiter(max_requests=10, window_seconds=900.0)
+    return _otp_limiter
 
 
 def _get_upload_limiter():
@@ -1031,6 +1043,9 @@ async def api_capabilities(_request: Request) -> Response:
             "openai_key_configured": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
             "require_auth": bool(sec.get("require_auth", False)),
             "allow_registration": bool(sec.get("allow_registration", True)),
+            "smtp_configured": bool(sec.get("smtp_configured", False)),
+            "require_email_otp": bool(sec.get("require_email_otp", False)),
+            "email_otp_required": bool(sec.get("email_otp_required", False)),
         },
         headers={"Cache-Control": "no-store"},
     )
@@ -2168,6 +2183,77 @@ async def api_auth_logout(request: Request) -> Response:
     return resp
 
 
+async def api_auth_send_otp(request: Request) -> Response:
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("Invalid body")
+    except Exception:
+        return JSONResponse({"error": "Dữ liệu yêu cầu mã OTP không hợp lệ."}, status_code=400)
+
+    email = str(body.get("email") or "").strip().lower()
+    purpose = str(body.get("purpose") or "register").strip().lower()
+
+    auth_svc = _get_auth_service()
+    if purpose == "register":
+        sec = await run_in_threadpool(auth_svc.get_security_settings)
+        if not sec.get("allow_registration", True):
+            return JSONResponse(
+                {"error": "Quản trị viên hiện đang tạm đóng chức năng tự đăng ký tài khoản mới."},
+                status_code=403,
+            )
+
+    client_ip = _get_client_ip(request)
+    ok_otp, retry_after = _get_otp_limiter().check_and_record(f"otp:{client_ip}")
+    if not ok_otp:
+        return JSONResponse(
+            {"error": f"Bạn yêu cầu gửi mã OTP quá nhiều lần. Vui lòng thử lại sau {retry_after} giây."},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    from .auth import ValidationError
+    from .mailer import MailDeliveryError
+
+    try:
+        result = await run_in_threadpool(auth_svc.request_email_otp, email, purpose)
+    except ValidationError as exc:
+        status = 429 if "đợi" in str(exc).lower() else 400
+        return JSONResponse(
+            {"error": str(exc), "field_errors": exc.field_errors}, status_code=status
+        )
+    except MailDeliveryError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
+
+    return JSONResponse(result, status_code=200, headers={"Cache-Control": "no-store"})
+
+
+async def api_auth_forgot_reset(request: Request) -> Response:
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("Invalid body")
+    except Exception:
+        return JSONResponse({"error": "Dữ liệu đặt lại mật khẩu không hợp lệ."}, status_code=400)
+
+    from .auth import ForgotResetInputModel, ValidationError
+
+    try:
+        dto = ForgotResetInputModel.from_dict(body)
+        auth_svc = _get_auth_service()
+        await run_in_threadpool(auth_svc.reset_password_with_otp, dto)
+    except ValidationError as exc:
+        return JSONResponse(
+            {"error": str(exc), "field_errors": exc.field_errors}, status_code=400
+        )
+
+    return JSONResponse(
+        {"ok": True, "message": "Đã đặt lại mật khẩu thành công! Bạn có thể đăng nhập ngay bây giờ."},
+        status_code=200,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 async def api_account_change_password(request: Request) -> Response:
     user, err = _require_auth(request)
     if err is not None:
@@ -2318,14 +2404,100 @@ async def api_admin_update_settings(request: Request) -> Response:
 
     req_auth = body.get("require_auth")
     allow_reg = body.get("allow_registration")
+    req_otp = body.get("require_email_otp")
     auth_svc = _get_auth_service()
     updated = await run_in_threadpool(
         lambda: auth_svc.update_security_settings(
             require_auth=bool(req_auth) if req_auth is not None else None,
             allow_registration=bool(allow_reg) if allow_reg is not None else None,
+            require_email_otp=bool(req_otp) if req_otp is not None else None,
         )
     )
     return JSONResponse({"ok": True, "settings": updated}, headers={"Cache-Control": "no-store"})
+
+
+async def api_admin_get_smtp(request: Request) -> Response:
+    admin, err = _require_role(request, "Admin")
+    if err is not None or admin is None:
+        return err or JSONResponse({"error": "Không có quyền truy cập."}, status_code=403)
+    auth_svc = _get_auth_service()
+    cfg = await run_in_threadpool(auth_svc.get_smtp_config)
+    sec = await run_in_threadpool(auth_svc.get_security_settings)
+    return JSONResponse(
+        {
+            **cfg.to_safe_dict(),
+            "require_email_otp": bool(sec.get("require_email_otp", False)),
+            "email_otp_required": bool(sec.get("email_otp_required", False)),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def api_admin_update_smtp(request: Request) -> Response:
+    admin, err = _require_role(request, "Admin")
+    if err is not None or admin is None:
+        return err or JSONResponse({"error": "Không có quyền truy cập."}, status_code=403)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("Invalid body")
+    except Exception:
+        return JSONResponse({"error": "Dữ liệu cấu hình Gmail SMTP không hợp lệ."}, status_code=400)
+
+    from .auth import ValidationError
+
+    auth_svc = _get_auth_service()
+    try:
+        updated = await run_in_threadpool(
+            lambda: auth_svc.update_smtp_config(
+                host=str(body["host"]) if "host" in body and body["host"] is not None else None,
+                port=body.get("port") if "port" in body and body["port"] not in (None, "") else None,
+                username=str(body["username"]) if "username" in body and body["username"] is not None else None,
+                password=str(body["password"]) if "password" in body and body["password"] is not None else None,
+                from_name=str(body["from_name"]) if "from_name" in body and body["from_name"] is not None else None,
+                require_email_otp=(
+                    bool(body["require_email_otp"])
+                    if "require_email_otp" in body and body["require_email_otp"] is not None
+                    else None
+                ),
+            )
+        )
+    except ValidationError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    return JSONResponse({"ok": True, "smtp": updated}, headers={"Cache-Control": "no-store"})
+
+
+async def api_admin_test_smtp(request: Request) -> Response:
+    admin, err = _require_role(request, "Admin")
+    if err is not None or admin is None:
+        return err or JSONResponse({"error": "Không có quyền truy cập."}, status_code=403)
+    to_email = ""
+    try:
+        raw = await request.body()
+        if raw:
+            parsed = json.loads(raw.decode("utf-8"))
+            if isinstance(parsed, dict):
+                to_email = str(parsed.get("to_email") or "").strip().lower()
+    except Exception:
+        pass
+
+    from .mailer import MailDeliveryError, send_test_email
+
+    auth_svc = _get_auth_service()
+    cfg = await run_in_threadpool(auth_svc.get_smtp_config)
+    target = to_email or cfg.username or admin.email
+    if not target or "@" not in target:
+        return JSONResponse({"error": "Vui lòng nhập địa chỉ email nhận thử nghiệm."}, status_code=400)
+    try:
+        await run_in_threadpool(send_test_email, cfg, target)
+    except MailDeliveryError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    return JSONResponse(
+        {"ok": True, "message": f"Đã gửi email thử nghiệm thành công tới {target}!"},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 async def api_admin_update_status(request: Request) -> Response:
@@ -2445,11 +2617,16 @@ routes = [
     Route("/api/auth/register", endpoint=api_auth_register, methods=["POST"]),
     Route("/api/auth/login", endpoint=api_auth_login, methods=["POST"]),
     Route("/api/auth/logout", endpoint=api_auth_logout, methods=["POST"]),
+    Route("/api/auth/otp/send", endpoint=api_auth_send_otp, methods=["POST"]),
+    Route("/api/auth/forgot-password/reset", endpoint=api_auth_forgot_reset, methods=["POST"]),
     Route("/api/account/password", endpoint=api_account_change_password, methods=["POST"]),
     Route("/api/account/history", endpoint=api_account_history, methods=["GET"]),
     Route("/api/account/history/{history_id}", endpoint=api_account_delete_history, methods=["DELETE"]),
     Route("/api/admin/stats", endpoint=api_admin_stats, methods=["GET"]),
     Route("/api/admin/settings", endpoint=api_admin_update_settings, methods=["PATCH"]),
+    Route("/api/admin/smtp", endpoint=api_admin_get_smtp, methods=["GET"]),
+    Route("/api/admin/smtp", endpoint=api_admin_update_smtp, methods=["PATCH"]),
+    Route("/api/admin/smtp/test", endpoint=api_admin_test_smtp, methods=["POST"]),
     Route("/api/admin/users", endpoint=api_admin_list_users, methods=["GET"]),
     Route("/api/admin/users", endpoint=api_admin_create_user, methods=["POST"]),
     Route("/api/admin/users/{user_id}/role", endpoint=api_admin_update_role, methods=["PATCH"]),

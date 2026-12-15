@@ -31,6 +31,11 @@ COOKIE_NAME = "autosuite_session"
 SESSION_TTL_DEFAULT = 2 * 60 * 60       # 2 hours (matches sliding cookie convention)
 SESSION_TTL_REMEMBER = 7 * 24 * 60 * 60 # 7 days when Remember Me is checked
 VALID_ROLES = frozenset({"User", "Admin"})
+OTP_TTL_SECONDS = 10 * 60               # 10 minutes
+OTP_RESEND_COOLDOWN = 60                # 60 seconds between sends
+OTP_MAX_ATTEMPTS = 5
+VALID_OTP_PURPOSES = frozenset({"register", "reset"})
+_OTP_CODE_RE = re.compile(r"^\d{6}$")
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]{2,}$")
 _USERNAME_RE = re.compile(r"^[\w.\-\u00C0-\u1EF9 ]{3,40}$", re.UNICODE)
@@ -66,6 +71,7 @@ class UserEntity:
     role: str
     created_at: str
     is_disabled: bool = False
+    email_verified: bool = False
 
 
 @dataclass(slots=True)
@@ -76,6 +82,7 @@ class UserViewModel:
     role: str
     created_at: str
     is_disabled: bool = False
+    email_verified: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -85,6 +92,7 @@ class UserViewModel:
             "role": self.role,
             "created_at": self.created_at,
             "is_disabled": self.is_disabled,
+            "email_verified": self.email_verified,
         }
 
     @classmethod
@@ -96,6 +104,7 @@ class UserViewModel:
             role=entity.role,
             created_at=entity.created_at,
             is_disabled=entity.is_disabled,
+            email_verified=entity.email_verified,
         )
 
 
@@ -141,6 +150,7 @@ class RegisterInputModel:
     email: str
     password: str
     confirm_password: str
+    otp_code: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "RegisterInputModel":
@@ -148,6 +158,7 @@ class RegisterInputModel:
         email = str(data.get("email") or "").strip().lower()
         password = str(data.get("password") or "")
         confirm = str(data.get("confirm_password") or "")
+        otp_code = "".join(str(data.get("otp_code") or "").split())
 
         errors: dict[str, str] = {}
         if not username:
@@ -179,6 +190,7 @@ class RegisterInputModel:
             email=email,
             password=password,
             confirm_password=confirm,
+            otp_code=otp_code,
         )
 
 
@@ -228,6 +240,40 @@ class ChangePasswordInputModel:
             raise ValidationError(next(iter(errors.values())), errors)
 
         return cls(current_password=cur, new_password=new, confirm_password=confirm)
+
+
+@dataclass(slots=True)
+class ForgotResetInputModel:
+    email: str
+    otp_code: str
+    new_password: str
+    confirm_password: str
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ForgotResetInputModel":
+        email = str(data.get("email") or "").strip().lower()
+        otp_code = "".join(str(data.get("otp_code") or "").split())
+        new_pw = str(data.get("new_password") or "")
+        confirm = str(data.get("confirm_password") or "")
+
+        errors: dict[str, str] = {}
+        if not email or len(email) > 120 or not _EMAIL_RE.match(email):
+            errors["email"] = "Vui lòng nhập địa chỉ email hợp lệ."
+        if not _OTP_CODE_RE.match(otp_code):
+            errors["otp_code"] = "Mã xác minh OTP phải gồm đúng 6 chữ số."
+        if len(new_pw) < 6 or len(new_pw) > 100:
+            errors["new_password"] = "Mật khẩu mới phải từ 6 đến 100 ký tự."
+        if confirm != new_pw:
+            errors["confirm_password"] = "Xác nhận mật khẩu mới không khớp."
+        if errors:
+            raise ValidationError(next(iter(errors.values())), errors)
+
+        return cls(
+            email=email,
+            otp_code=otp_code,
+            new_password=new_pw,
+            confirm_password=confirm,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -406,6 +452,7 @@ class AuthRepository:
                         password_hash TEXT NOT NULL,
                         role TEXT NOT NULL DEFAULT 'User',
                         is_disabled INTEGER NOT NULL DEFAULT 0,
+                        email_verified INTEGER NOT NULL DEFAULT 0,
                         created_at TEXT NOT NULL
                     );
 
@@ -413,6 +460,20 @@ class AuthRepository:
                         key TEXT PRIMARY KEY,
                         value TEXT NOT NULL
                     );
+
+                    CREATE TABLE IF NOT EXISTS email_otps (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        email TEXT NOT NULL,
+                        purpose TEXT NOT NULL,
+                        code_hash TEXT NOT NULL,
+                        expires_at INTEGER NOT NULL,
+                        attempts INTEGER NOT NULL DEFAULT 0,
+                        consumed INTEGER NOT NULL DEFAULT 0,
+                        created_at INTEGER NOT NULL
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_otp_email_purpose
+                    ON email_otps(email, purpose, id DESC);
 
                     CREATE TABLE IF NOT EXISTS conversion_history (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -438,6 +499,10 @@ class AuthRepository:
                     conn.execute(
                         "ALTER TABLE users ADD COLUMN is_disabled INTEGER NOT NULL DEFAULT 0"
                     )
+                if "email_verified" not in cols:
+                    conn.execute(
+                        "ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0"
+                    )
                 conn.commit()
             finally:
                 conn.close()
@@ -456,6 +521,7 @@ class AuthRepository:
             role=str(row["role"]),
             created_at=str(row["created_at"]),
             is_disabled=bool(row["is_disabled"]) if "is_disabled" in keys else False,
+            email_verified=bool(row["email_verified"]) if "email_verified" in keys else False,
         )
 
     def count_users(self) -> int:
@@ -537,16 +603,30 @@ class AuthRepository:
             return self._row_to_user(row)
 
     def create_user(
-        self, username: str, email: str, password_hash: str, role: str
+        self,
+        username: str,
+        email: str,
+        password_hash: str,
+        role: str,
+        *,
+        email_verified: bool = False,
     ) -> UserEntity:
         created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with self._connect() as conn:
             cur = conn.execute(
                 """
-                INSERT INTO users (username, username_lower, email, password_hash, role, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO users (username, username_lower, email, password_hash, role, email_verified, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (username, username.lower(), email.lower(), password_hash, role, created_at),
+                (
+                    username,
+                    username.lower(),
+                    email.lower(),
+                    password_hash,
+                    role,
+                    1 if email_verified else 0,
+                    created_at,
+                ),
             )
             conn.commit()
             uid = int(cur.lastrowid)
@@ -557,7 +637,68 @@ class AuthRepository:
             password_hash=password_hash,
             role=role,
             created_at=created_at,
+            email_verified=bool(email_verified),
         )
+
+    def get_latest_otp(self, email: str, purpose: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM email_otps
+                WHERE email = ? AND purpose = ?
+                ORDER BY id DESC LIMIT 1
+                """,
+                (email.strip().lower(), purpose),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def create_otp(
+        self,
+        email: str,
+        purpose: str,
+        code_hash: str,
+        expires_at: int,
+        created_at: int,
+    ) -> int:
+        key = email.strip().lower()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE email_otps SET consumed = 1 WHERE email = ? AND purpose = ? AND consumed = 0",
+                (key, purpose),
+            )
+            # Prune expired rows older than 24h to keep DB small
+            conn.execute("DELETE FROM email_otps WHERE expires_at < ?", (created_at - 86400,))
+            cur = conn.execute(
+                """
+                INSERT INTO email_otps (email, purpose, code_hash, expires_at, attempts, consumed, created_at)
+                VALUES (?, ?, ?, ?, 0, 0, ?)
+                """,
+                (key, purpose, code_hash, int(expires_at), int(created_at)),
+            )
+            conn.commit()
+            return int(cur.lastrowid)
+
+    def delete_otp(self, otp_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM email_otps WHERE id = ?", (int(otp_id),))
+            conn.commit()
+
+    def increment_otp_attempts(self, otp_id: int) -> int:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE email_otps SET attempts = attempts + 1 WHERE id = ?",
+                (int(otp_id),),
+            )
+            row = conn.execute(
+                "SELECT attempts FROM email_otps WHERE id = ?", (int(otp_id),)
+            ).fetchone()
+            conn.commit()
+            return int(row["attempts"]) if row else 0
+
+    def consume_otp(self, otp_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute("UPDATE email_otps SET consumed = 1 WHERE id = ?", (int(otp_id),))
+            conn.commit()
 
     def update_password_hash(self, user_id: int, new_hash: str) -> None:
         with self._connect() as conn:
@@ -738,12 +879,231 @@ class AuthService:
         except sqlite3.IntegrityError:
             return None
 
+    def _hash_otp(self, email: str, purpose: str, code: str) -> str:
+        msg = f"{email.strip().lower()}:{purpose}:{code}".encode("utf-8")
+        return hmac.new(self.tokens._get_secret(), msg, hashlib.sha256).hexdigest()
+
+    def get_smtp_config(self):
+        from .mailer import resolve_smtp_config
+
+        return resolve_smtp_config(self.repo)
+
+    def update_smtp_config(
+        self,
+        *,
+        host: str | None = None,
+        port: int | None = None,
+        username: str | None = None,
+        password: str | None = None,
+        from_name: str | None = None,
+        require_email_otp: bool | None = None,
+    ) -> dict[str, Any]:
+        if host is not None:
+            clean_host = host.strip()[:120] or "smtp.gmail.com"
+            self.repo.set_setting("smtp_host", clean_host)
+        if port is not None:
+            try:
+                p = int(port)
+            except (TypeError, ValueError) as exc:
+                raise ValidationError("Cổng SMTP không hợp lệ (thường là 587 hoặc 465).") from exc
+            if p < 1 or p > 65535:
+                raise ValidationError("Cổng SMTP phải nằm trong khoảng 1–65535.")
+            self.repo.set_setting("smtp_port", str(p))
+        if username is not None:
+            u = username.strip().lower()
+            if u and not _EMAIL_RE.match(u):
+                raise ValidationError("Địa chỉ Gmail gửi OTP không hợp lệ.")
+            self.repo.set_setting("smtp_user", u)
+        if password is not None:
+            raw_pw = password.strip()
+            if raw_pw == "__CLEAR__":
+                self.repo.set_setting("smtp_pass", "")
+            elif raw_pw:
+                self.repo.set_setting("smtp_pass", raw_pw)
+        if from_name is not None:
+            self.repo.set_setting("smtp_from_name", (from_name.strip()[:60] or "AutoSuite"))
+
+        cfg = self.get_smtp_config()
+        if require_email_otp is not None:
+            self.repo.set_setting("require_email_otp", "1" if require_email_otp else "0")
+        elif cfg.configured and self.repo.get_setting("require_email_otp", "") == "":
+            # Automatically turn on Gmail OTP verification once Admin saves SMTP for the first time
+            self.repo.set_setting("require_email_otp", "1")
+
+        return {
+            **cfg.to_safe_dict(),
+            "require_email_otp": self.get_security_settings()["require_email_otp"],
+            "email_otp_required": self.get_security_settings()["email_otp_required"],
+        }
+
+    def request_email_otp(
+        self,
+        email: str,
+        purpose: str,
+        *,
+        sender: Any | None = None,
+    ) -> dict[str, Any]:
+        from .mailer import send_otp_email
+
+        clean_email = (email or "").strip().lower()
+        clean_purpose = (purpose or "").strip().lower()
+        if clean_purpose not in VALID_OTP_PURPOSES:
+            raise ValidationError("Mục đích gửi mã OTP không hợp lệ.")
+        if not clean_email or len(clean_email) > 120 or not _EMAIL_RE.match(clean_email):
+            raise ValidationError(
+                "Vui lòng nhập địa chỉ email hợp lệ.",
+                {"email": "Vui lòng nhập địa chỉ email hợp lệ."},
+            )
+
+        smtp_cfg = self.get_smtp_config()
+        if sender is None and not smtp_cfg.configured:
+            from .mailer import MailDeliveryError
+
+            raise MailDeliveryError(
+                "Hệ thống chưa cấu hình Gmail SMTP để gửi mã xác minh. "
+                "Quản trị viên hãy vào Quản trị → Cấu hình Gmail gửi OTP để điền Gmail & Mật khẩu ứng dụng."
+            )
+
+        now = int(time.time())
+        latest = self.repo.get_latest_otp(clean_email, clean_purpose)
+        if latest is not None and not latest["consumed"]:
+            elapsed = now - int(latest["created_at"])
+            if 0 <= elapsed < OTP_RESEND_COOLDOWN:
+                wait = OTP_RESEND_COOLDOWN - elapsed
+                raise ValidationError(
+                    f"Vui lòng đợi {wait} giây trước khi yêu cầu gửi lại mã OTP mới."
+                )
+
+        if clean_purpose == "register":
+            existing = self.repo.get_user_by_identifier(clean_email)
+            if existing is not None:
+                raise ValidationError(
+                    "Email này đã được đăng ký tài khoản.",
+                    {"email": "Email này đã được đăng ký tài khoản."},
+                )
+        else:
+            # Forgot password: anti-enumeration — only send if account exists and is active
+            existing = self.repo.get_user_by_identifier(clean_email)
+            if existing is None or existing.email != clean_email or existing.is_disabled:
+                return {
+                    "ok": True,
+                    "sent": False,
+                    "cooldown_seconds": OTP_RESEND_COOLDOWN,
+                    "ttl_minutes": OTP_TTL_SECONDS // 60,
+                    "message": "Nếu email này đã đăng ký, mã OTP 6 số đã được gửi tới hộp thư của bạn (kiểm tra cả mục Spam).",
+                }
+
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        code_hash = self._hash_otp(clean_email, clean_purpose, code)
+        otp_id = self.repo.create_otp(
+            email=clean_email,
+            purpose=clean_purpose,
+            code_hash=code_hash,
+            expires_at=now + OTP_TTL_SECONDS,
+            created_at=now,
+        )
+
+        send_fn = sender or send_otp_email
+        try:
+            send_fn(smtp_cfg, clean_email, code, clean_purpose, OTP_TTL_SECONDS // 60)
+        except Exception:
+            self.repo.delete_otp(otp_id)
+            raise
+
+        msg = (
+            f"Đã gửi mã xác minh 6 số tới {clean_email} (hiệu lực {OTP_TTL_SECONDS // 60} phút)."
+            if clean_purpose == "register"
+            else "Nếu email này đã đăng ký, mã OTP 6 số đã được gửi tới hộp thư của bạn (kiểm tra cả mục Spam)."
+        )
+        return {
+            "ok": True,
+            "sent": True,
+            "cooldown_seconds": OTP_RESEND_COOLDOWN,
+            "ttl_minutes": OTP_TTL_SECONDS // 60,
+            "message": msg,
+        }
+
+    def verify_email_otp(self, email: str, purpose: str, code: str) -> None:
+        clean_email = (email or "").strip().lower()
+        clean_code = "".join(str(code or "").split())
+        if not _OTP_CODE_RE.match(clean_code):
+            raise ValidationError(
+                "Vui lòng nhập đủ mã xác minh OTP gồm 6 chữ số đã gửi về email.",
+                {"otp_code": "Mã OTP phải gồm đúng 6 chữ số."},
+            )
+
+        latest = self.repo.get_latest_otp(clean_email, purpose)
+        now = int(time.time())
+        if latest is None or latest["consumed"]:
+            raise ValidationError(
+                "Chưa có mã OTP hợp lệ cho email này. Hãy bấm 'Gửi mã OTP' trước.",
+                {"otp_code": "Chưa có mã OTP hoặc mã đã được sử dụng."},
+            )
+        if int(latest["expires_at"]) < now:
+            self.repo.consume_otp(int(latest["id"]))
+            raise ValidationError(
+                "Mã xác minh OTP đã hết hạn (10 phút). Hãy bấm gửi mã mới.",
+                {"otp_code": "Mã OTP đã hết hạn."},
+            )
+        if int(latest["attempts"]) >= OTP_MAX_ATTEMPTS:
+            self.repo.consume_otp(int(latest["id"]))
+            raise ValidationError(
+                "Bạn đã nhập sai mã OTP quá 5 lần. Vui lòng yêu cầu gửi mã mới.",
+                {"otp_code": "Mã OTP đã bị vô hiệu hóa do nhập sai nhiều lần."},
+            )
+
+        expected_hash = str(latest["code_hash"])
+        actual_hash = self._hash_otp(clean_email, purpose, clean_code)
+        if not hmac.compare_digest(actual_hash, expected_hash):
+            attempts = self.repo.increment_otp_attempts(int(latest["id"]))
+            remaining = max(0, OTP_MAX_ATTEMPTS - attempts)
+            if remaining == 0:
+                self.repo.consume_otp(int(latest["id"]))
+                raise ValidationError(
+                    "Mã OTP không đúng và đã bị hủy sau 5 lần sai. Hãy gửi mã mới.",
+                    {"otp_code": "Sai quá 5 lần — hãy gửi lại mã mới."},
+                )
+            raise ValidationError(
+                f"Mã xác minh OTP chưa đúng (còn {remaining} lần thử).",
+                {"otp_code": f"Mã OTP chưa đúng (còn {remaining} lần thử)."},
+            )
+
+        self.repo.consume_otp(int(latest["id"]))
+
+    def reset_password_with_otp(self, dto: ForgotResetInputModel) -> None:
+        self.verify_email_otp(dto.email, "reset", dto.otp_code)
+        user = self.repo.get_user_by_identifier(dto.email)
+        if user is None or user.email != dto.email:
+            raise ValidationError("Không tìm thấy tài khoản tương ứng với email này.")
+        if user.is_disabled:
+            raise ValidationError("Tài khoản này đang bị Quản trị viên tạm khóa.")
+        self.repo.update_password_hash(user.id, hash_password(dto.new_password))
+        # Clear any brute-force login lockout keys for this account
+        with self._rate_lock:
+            for key in list(self._failed_attempts.keys()):
+                if key.endswith(f":{user.email.lower()}") or key.endswith(
+                    f":{user.username.lower()}"
+                ):
+                    self._failed_attempts.pop(key, None)
+
     def register(self, dto: RegisterInputModel) -> tuple[UserViewModel, str, int]:
+        sec = self.get_security_settings()
+        email_verified = False
+        if sec.get("email_otp_required"):
+            self.verify_email_otp(dto.email, "register", dto.otp_code)
+            email_verified = True
+
         # First registered account automatically becomes Admin for out-of-the-box RBAC testing
         assigned_role = "Admin" if self.repo.count_users() == 0 else "User"
         pw_hash = hash_password(dto.password)
         try:
-            user = self.repo.create_user(dto.username, dto.email, pw_hash, assigned_role)
+            user = self.repo.create_user(
+                dto.username,
+                dto.email,
+                pw_hash,
+                assigned_role,
+                email_verified=email_verified,
+            )
         except sqlite3.IntegrityError as exc:
             msg = str(exc).lower()
             if "email" in msg:
@@ -892,18 +1252,34 @@ class AuthService:
         else:
             require_auth = self.repo.get_setting("require_auth", "0") == "1"
         allow_reg = self.repo.get_setting("allow_registration", "1") != "0"
+        smtp_configured = self.get_smtp_config().configured
+        raw_otp = self.repo.get_setting("require_email_otp", "")
+        if raw_otp == "":
+            # If SMTP was provided via env vars, require OTP automatically; otherwise off until configured
+            require_email_otp = smtp_configured
+        else:
+            require_email_otp = raw_otp == "1"
         return {
             "require_auth": require_auth,
             "allow_registration": allow_reg,
+            "smtp_configured": smtp_configured,
+            "require_email_otp": require_email_otp,
+            "email_otp_required": bool(require_email_otp and smtp_configured),
         }
 
     def update_security_settings(
-        self, *, require_auth: bool | None = None, allow_registration: bool | None = None
+        self,
+        *,
+        require_auth: bool | None = None,
+        allow_registration: bool | None = None,
+        require_email_otp: bool | None = None,
     ) -> dict[str, bool]:
         if require_auth is not None:
             self.repo.set_setting("require_auth", "1" if require_auth else "0")
         if allow_registration is not None:
             self.repo.set_setting("allow_registration", "1" if allow_registration else "0")
+        if require_email_otp is not None:
+            self.repo.set_setting("require_email_otp", "1" if require_email_otp else "0")
         return self.get_security_settings()
 
     def delete_user(self, actor_id: int, target_user_id: int) -> bool:

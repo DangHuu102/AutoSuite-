@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>AutoSuite — Chuyển đổi PDF, Word &amp; OCR tốc độ cao</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%232563eb'/%3E%3Cpath d='M10 11h10l6 6v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z' fill='%23fff'/%3E%3Cpath d='M20 11v6h6' fill='%2393c5fd'/%3E%3Cpath d='M12 21h10M12 17h6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=15">
+  <link rel="stylesheet" href="/static/styles.css?v=16">
 </head>
 <body>
   <div id="drag-overlay" class="drag-overlay" hidden aria-hidden="true">
@@ -66,49 +66,61 @@
       <span id="step-pill-3" class="step-pill"><span class="step-num">3</span> Tải xuống</span>
     </nav>
 
-    <!-- Tool Switcher Bar (8 Color-Coded Modes like iLovePDF / Smallpdf) -->
+    <!-- Tool Switcher Bar (5 Core Modes + Clean PDF Tools Dropdown) -->
     <section id="tool-bar-wrap" class="tool-bar-wrap" aria-label="Chế độ chuyển đổi">
-      <div class="tool-tabs" role="tablist">
-        <button type="button" role="tab" aria-selected="true" data-mode="auto" class="tool-tab active">
-          <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 10.7l-5.1 3.7 1.9 5.8L12 16.5 7.2 20.2l1.9-5.8L4 10.7l6.1-1.9L12 3z"/></svg>
-          <span>Tự động</span>
-        </button>
-        <button type="button" role="tab" aria-selected="false" data-mode="office2pdf" class="tool-tab">
-          <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-          <span>Word / Office → PDF</span>
-        </button>
-        <button type="button" role="tab" aria-selected="false" data-mode="pdf2word" class="tool-tab">
-          <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M8 7h8M8 11h6"/></svg>
-          <span>PDF → Word</span>
-        </button>
-        <button type="button" role="tab" aria-selected="false" data-mode="ocr2pdf" class="tool-tab">
-          <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
-          <span>Scan / Ảnh → PDF</span>
-        </button>
-        <button type="button" role="tab" aria-selected="false" data-mode="merge" class="tool-tab">
-          <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="2"/><path d="M7 21h12a2 2 0 0 0 2-2V7"/></svg>
-          <span>Ghép PDF / Ảnh</span>
-        </button>
-        <button type="button" role="tab" aria-selected="false" data-mode="compresspdf" class="tool-tab">
-          <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
-          <span>Nén PDF</span>
-        </button>
-        <button type="button" role="tab" aria-selected="false" data-mode="splitpdf" class="tool-tab">
-          <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
-          <span>Tách / Xoay PDF</span>
-        </button>
-        <button type="button" role="tab" aria-selected="false" data-mode="pdf2img" class="tool-tab">
-          <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-          <span>PDF → Ảnh</span>
-        </button>
-        <button type="button" role="tab" aria-selected="false" data-mode="securitypdf" class="tool-tab">
-          <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-          <span>Khóa / Mở PDF</span>
-        </button>
-        <button type="button" role="tab" aria-selected="false" data-mode="watermarkpdf" class="tool-tab">
-          <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-          <span>Đóng dấu / Số trang</span>
-        </button>
+      <div class="tool-bar-row">
+        <div class="tool-tabs" role="tablist">
+          <button type="button" role="tab" aria-selected="true" data-mode="auto" class="tool-tab active">
+            <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 10.7l-5.1 3.7 1.9 5.8L12 16.5 7.2 20.2l1.9-5.8L4 10.7l6.1-1.9L12 3z"/></svg>
+            <span>Tự động</span>
+          </button>
+          <button type="button" role="tab" aria-selected="false" data-mode="office2pdf" class="tool-tab">
+            <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            <span>Word / Office → PDF</span>
+          </button>
+          <button type="button" role="tab" aria-selected="false" data-mode="pdf2word" class="tool-tab">
+            <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M8 7h8M8 11h6"/></svg>
+            <span>PDF → Word</span>
+          </button>
+          <button type="button" role="tab" aria-selected="false" data-mode="ocr2pdf" class="tool-tab">
+            <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
+            <span>Scan / Ảnh → PDF</span>
+          </button>
+          <button type="button" role="tab" aria-selected="false" data-mode="merge" class="tool-tab">
+            <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="2"/><path d="M7 21h12a2 2 0 0 0 2-2V7"/></svg>
+            <span>Ghép PDF / Ảnh</span>
+          </button>
+        </div>
+
+        <div id="more-tools-wrap" class="more-tools-wrap">
+          <button type="button" id="btn-more-tools" class="tool-tab more-tools-trigger" aria-haspopup="true" aria-expanded="false">
+            <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+            <span id="more-tools-label">Công cụ PDF</span>
+            <span class="more-caret" aria-hidden="true">▾</span>
+          </button>
+          <div id="more-tools-menu" class="more-tools-menu" role="menu" hidden>
+            <button type="button" role="menuitem" data-mode="compresspdf" class="tool-tab more-menu-item">
+              <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+              <span>Nén PDF</span>
+            </button>
+            <button type="button" role="menuitem" data-mode="splitpdf" class="tool-tab more-menu-item">
+              <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+              <span>Tách / Xoay PDF</span>
+            </button>
+            <button type="button" role="menuitem" data-mode="pdf2img" class="tool-tab more-menu-item">
+              <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+              <span>PDF → Ảnh</span>
+            </button>
+            <button type="button" role="menuitem" data-mode="securitypdf" class="tool-tab more-menu-item">
+              <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              <span>Khóa / Mở PDF</span>
+            </button>
+            <button type="button" role="menuitem" data-mode="watermarkpdf" class="tool-tab more-menu-item">
+              <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+              <span>Đóng dấu / Số trang</span>
+            </button>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -905,6 +917,17 @@
           </table>
         </div>
 
+        <details id="drawer-admin-audit" class="drawer section-gap">
+          <summary class="drawer-summary">
+            <span>🛡 Nhật ký thao tác Quản trị (Audit Log)</span>
+            <span class="drawer-chevron" aria-hidden="true">▾</span>
+          </summary>
+          <div class="drawer-body">
+            <div id="admin-audit-empty" class="muted-meta" hidden>Chưa có nhật ký thao tác nào.</div>
+            <ul id="admin-audit-list" class="audit-log-list"></ul>
+          </div>
+        </details>
+
         <div class="section-gap">
           <label class="checkbox-row">
             <input type="checkbox" id="chk-admin-advanced-tools">
@@ -914,10 +937,56 @@
       </div>
     </section>
     <footer class="trust-footer">
-      <span>AutoSuite v0.7 · Bảo vệ &amp; Đóng dấu PDF · Chuyển tiếp chuỗi công cụ · Chatbot Streaming · Xử lý tại máy chủ riêng an toàn</span>
+      <span>AutoSuite v0.8 · Chuyển đổi tốc độ cao · OTP Gmail &amp; Quên mật khẩu · Trợ lý AI trực tuyến · Bảo mật tại máy chủ riêng</span>
     </footer>
   </main>
 
-  <script src="/static/app.js?v=15" defer></script>
+  <!-- Floating Site-Wide AI Chatbot Widget -->
+  <div id="floating-chat-root" class="fchat-root">
+    <button type="button" id="fab-ai-chat" class="fchat-fab" aria-label="Mở Trợ lý AI AutoSuite" aria-expanded="false">
+      <span class="fchat-fab-ico" aria-hidden="true">💬</span>
+      <span class="fchat-fab-text">Trợ lý AI</span>
+    </button>
+
+    <section id="floating-chat-panel" class="fchat-panel" hidden aria-label="Trợ lý AI AutoSuite">
+      <header class="fchat-header">
+        <div>
+          <div class="fchat-title">✨ Trợ lý AI AutoSuite</div>
+          <div id="fchat-subtitle" class="fchat-sub">Hỏi cách dùng hoặc đính kèm PDF/Word để tóm tắt</div>
+        </div>
+        <div class="fchat-header-actions">
+          <button type="button" id="btn-fchat-clear" class="fchat-icon-btn" title="Xóa cuộc trò chuyện">🗑</button>
+          <button type="button" id="btn-fchat-close" class="fchat-icon-btn" title="Đóng">✕</button>
+        </div>
+      </header>
+
+      <div id="fchat-doc-pill" class="fchat-doc-pill" hidden>
+        <span id="fchat-doc-name" class="fchat-doc-name"></span>
+        <button type="button" id="btn-fchat-detach" class="fchat-detach-btn" title="Bỏ tệp đính kèm">×</button>
+      </div>
+
+      <div id="fchat-chips" class="fchat-chips">
+        <button type="button" class="doc-chat-chip fchat-chip" data-fprompt="Hướng dẫn chuyển Word sang PDF nhanh nhất?">Word → PDF</button>
+        <button type="button" class="doc-chat-chip fchat-chip" data-fprompt="Làm sao chuyển ảnh chụp sang PDF tìm kiếm chữ được?">Ảnh OCR</button>
+        <button type="button" class="doc-chat-chip fchat-chip" data-fprompt="Tóm tắt 5 ý chính quan trọng nhất trong tài liệu này.">Tóm tắt tệp</button>
+      </div>
+
+      <div id="fchat-messages" class="fchat-messages">
+        <div class="chat-empty-hint">
+          Hỏi bất kỳ điều gì về AutoSuite, hoặc bấm biểu tượng <strong>📎</strong> bên dưới để tải file PDF/Word/TXT lên hỏi đáp &amp; tóm tắt trực tiếp!
+        </div>
+      </div>
+
+      <form id="form-fchat" class="fchat-form" novalidate>
+        <input type="file" id="fchat-file-input" accept=".pdf,.docx,.txt,.md,.csv" hidden>
+        <button type="button" id="btn-fchat-attach" class="fchat-attach-btn" title="Đính kèm PDF / Word / TXT để hỏi đáp">📎</button>
+        <input type="text" id="input-fchat" class="fchat-input" placeholder="Nhập câu hỏi hoặc yêu cầu…" maxlength="1000" autocomplete="off">
+        <button type="submit" id="btn-fchat-send" class="btn btn-cobalt fchat-send-btn">Gửi</button>
+        <button type="button" id="btn-fchat-stop" class="btn btn-reset fchat-send-btn" hidden>Dừng</button>
+      </form>
+    </section>
+  </div>
+
+  <script src="/static/app.js?v=16" defer></script>
 </body>
 </html>

@@ -493,6 +493,56 @@ _otp_limiter: Any = None
 _chat_limiter_lock = threading.Lock()
 
 
+class _EphemeralChatDocStore:
+    """Bounded in-memory store for files attached directly to the floating AI chatbot."""
+
+    def __init__(self, max_items: int = 16, ttl_seconds: float = 1800.0) -> None:
+        self.max_items = max_items
+        self.ttl_seconds = ttl_seconds
+        self._items: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def put(self, doc_name: str, pages: list[Any], owner_id: int | None) -> str:
+        import secrets
+
+        doc_id = secrets.token_hex(16)
+        now = time.monotonic()
+        with self._lock:
+            self._prune(now)
+            self._items[doc_id] = {
+                "doc_name": doc_name,
+                "pages": pages,
+                "owner_id": owner_id,
+                "last_accessed": now,
+            }
+            while len(self._items) > self.max_items:
+                self._items.popitem(last=False)
+        return doc_id
+
+    def get(self, doc_id: str, owner_id: int | None) -> dict[str, Any] | None:
+        if not _HEX_ID_RE.match(doc_id or ""):
+            return None
+        now = time.monotonic()
+        with self._lock:
+            self._prune(now)
+            item = self._items.get(doc_id)
+            if item is None:
+                return None
+            if item["owner_id"] is not None and item["owner_id"] != owner_id:
+                return None
+            item["last_accessed"] = now
+            self._items.move_to_end(doc_id)
+            return item
+
+    def _prune(self, now: float) -> None:
+        for k, v in list(self._items.items()):
+            if (now - v["last_accessed"]) > self.ttl_seconds:
+                self._items.pop(k, None)
+
+
+_chat_doc_store = _EphemeralChatDocStore()
+
+
 def _get_client_ip(request: Request) -> str:
     """Resolve real client IP behind Cloudflare Tunnel / local reverse proxy safely."""
     peer = (request.client.host if request.client else "").strip()
@@ -1871,6 +1921,187 @@ async def api_job_chat(request: Request) -> Response:
     )
 
 
+async def api_chat_upload(request: Request) -> Response:
+    """Upload a PDF/DOCX/TXT directly into the floating AI chatbot for instant Q&A."""
+    from .doc_chat import extract_document_pages
+
+    current_user = getattr(request.state, "user", None)
+    limiter_key = f"u:{current_user.id}" if current_user is not None else f"ip:{_get_client_ip(request)}"
+    ok_up, retry_after = _get_upload_limiter().check_and_record(limiter_key)
+    if not ok_up:
+        return JSONResponse(
+            {"error": f"Bạn thao tác quá nhanh. Vui lòng thử lại sau {retry_after} giây."},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    try:
+        async with request.form(max_files=1, max_fields=8, max_part_size=65_536) as form:
+            up = form.get("file")
+            if up is None or not hasattr(up, "read"):
+                return JSONResponse({"error": "Vui lòng chọn 1 tệp PDF, Word (.docx) hoặc TXT."}, status_code=400)
+            orig_name = Path(str(getattr(up, "filename", "") or "tai-lieu.pdf")).name
+            ext = Path(orig_name).suffix.lower()
+            if ext not in {".pdf", ".docx", ".txt", ".md", ".csv"}:
+                return JSONResponse(
+                    {"error": "Trợ lý chat hỗ trợ đọc trực tiếp tệp .pdf, .docx, .txt, .md, .csv."},
+                    status_code=400,
+                )
+
+            max_chat_bytes = 20 * 1024 * 1024
+            tmp_fd, tmp_name = tempfile.mkstemp(prefix="as-chat-", suffix=ext)
+            tmp_path = Path(tmp_name)
+            written = 0
+            try:
+                with os.fdopen(tmp_fd, "wb") as fh:
+                    while True:
+                        chunk = await up.read(65_536)
+                        if not chunk:
+                            break
+                        written += len(chunk)
+                        if written > max_chat_bytes:
+                            return JSONResponse(
+                                {"error": "Tệp đính kèm chat tối đa 20 MB."},
+                                status_code=413,
+                            )
+                        fh.write(chunk)
+                if written == 0:
+                    return JSONResponse({"error": "Tệp rỗng (0 B)."}, status_code=400)
+                pages = await run_in_threadpool(extract_document_pages, tmp_path)
+            finally:
+                _safe_unlink(tmp_path)
+    except Exception:
+        return JSONResponse({"error": "Không đọc được tệp đính kèm."}, status_code=400)
+
+    if not pages:
+        return JSONResponse(
+            {
+                "error": "Tệp chưa có lớp chữ (PDF ảnh scan hoặc đang khóa mật khẩu). Hãy dùng tab Scan/OCR trước rồi hỏi đáp."
+            },
+            status_code=422,
+        )
+
+    owner_id = current_user.id if current_user is not None else None
+    doc_id = _chat_doc_store.put(orig_name, pages, owner_id)
+    return JSONResponse(
+        {
+            "ok": True,
+            "doc_id": doc_id,
+            "doc_name": orig_name,
+            "page_count": len(pages),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def api_chat_assistant(request: Request) -> Response:
+    """Floating site-wide AI Chatbot (Ollama local / AutoSuite guide / attached doc Q&A)."""
+    from .doc_chat import stream_assistant_reply
+
+    current_user = getattr(request.state, "user", None)
+    limiter_key = f"u:{current_user.id}" if current_user is not None else f"ip:{_get_client_ip(request)}"
+    ok, retry_after = _get_chat_limiter().check_and_record(limiter_key)
+    if not ok:
+        return JSONResponse(
+            {"error": f"Bạn gửi quá nhiều câu hỏi liên tiếp. Vui lòng thử lại sau {retry_after} giây."},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("Invalid body")
+    except Exception:
+        return JSONResponse({"error": "Dữ liệu câu hỏi không hợp lệ."}, status_code=400)
+
+    question = str(body.get("message") or "").strip()
+    if not question:
+        return JSONResponse({"error": "Vui lòng nhập câu hỏi."}, status_code=400)
+    history = body.get("history") if isinstance(body.get("history"), list) else []
+    provider = str(body.get("provider") or "auto").strip().lower()
+    doc_id = str(body.get("doc_id") or "").strip()
+
+    pages = None
+    doc_name = ""
+    if doc_id:
+        owner_id = current_user.id if current_user is not None else None
+        ctx = _chat_doc_store.get(doc_id, owner_id)
+        if ctx is None:
+            return JSONResponse(
+                {"error": "Tệp đính kèm trong khung chat đã hết hạn. Vui lòng đính kèm lại."},
+                status_code=404,
+            )
+        pages = ctx["pages"]
+        doc_name = ctx["doc_name"]
+
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue()
+    stop_flag = threading.Event()
+
+    def _enqueue(item: tuple[str, Any] | None) -> None:
+        if stop_flag.is_set() and item is not None:
+            return
+        if loop.is_closed():
+            stop_flag.set()
+            return
+        try:
+            loop.call_soon_threadsafe(queue.put_nowait, item)
+        except RuntimeError:
+            stop_flag.set()
+
+    def _producer() -> None:
+        try:
+            meta, token_iter = stream_assistant_reply(
+                question,
+                history,
+                provider=provider,
+                pages=pages,
+                doc_name=doc_name,
+            )
+            _enqueue(("meta", meta))
+            for delta in token_iter:
+                if stop_flag.is_set():
+                    break
+                if delta:
+                    _enqueue(("delta", {"text": delta}))
+            _enqueue(("done", {"ok": True}))
+        except Exception:
+            _enqueue(("error", {"error": "Trợ lý AI đang bận, vui lòng thử lại sau giây lát."}))
+        finally:
+            _enqueue(None)
+
+    _get_chat_executor().submit(_producer)
+
+    async def _sse_stream():
+        try:
+            while True:
+                if await request.is_disconnected():
+                    stop_flag.set()
+                    break
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=1.0)
+                except asyncio.TimeoutError:
+                    yield ": keep-alive\n\n"
+                    continue
+                if item is None:
+                    break
+                ev_name, ev_data = item
+                yield f"event: {ev_name}\ndata: {json.dumps(ev_data, ensure_ascii=False)}\n\n"
+        finally:
+            stop_flag.set()
+
+    return StreamingResponse(
+        _sse_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
+
+
 async def api_output_text(request: Request) -> Response:
     """Return full extracted text of a PDF/DOCX output (JSON or downloadable .TXT)."""
     from .doc_chat import extract_document_pages
@@ -2270,13 +2501,21 @@ async def api_account_change_password(request: Request) -> Response:
     try:
         dto = ChangePasswordInputModel.from_dict(body)
         auth_svc = _get_auth_service()
-        await run_in_threadpool(auth_svc.change_password, user.id, dto)
+        new_token, new_ttl = await run_in_threadpool(auth_svc.change_password, user.id, dto)
     except ValidationError as exc:
         return JSONResponse(
             {"error": str(exc), "field_errors": exc.field_errors}, status_code=400
         )
 
-    return JSONResponse({"ok": True, "message": "Đã cập nhật mật khẩu thành công."}, headers={"Cache-Control": "no-store"})
+    resp = JSONResponse(
+        {
+            "ok": True,
+            "message": "Đã cập nhật mật khẩu thành công (các thiết bị cũ đã được đăng xuất).",
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+    _set_auth_cookie(resp, request, new_token, new_ttl)
+    return resp
 
 
 async def api_account_history(request: Request) -> Response:
@@ -2349,6 +2588,14 @@ async def api_admin_create_user(request: Request) -> Response:
             {"error": str(exc), "field_errors": exc.field_errors}, status_code=400
         )
 
+    await run_in_threadpool(
+        auth_svc.repo.add_audit_log,
+        admin.id,
+        admin.username,
+        "create_user",
+        created.username,
+        f"Tạo tài khoản {created.role} ({created.email})",
+    )
     return JSONResponse(
         {"ok": True, "user": created.to_dict()},
         status_code=201,
@@ -2413,7 +2660,24 @@ async def api_admin_update_settings(request: Request) -> Response:
             require_email_otp=bool(req_otp) if req_otp is not None else None,
         )
     )
+    await run_in_threadpool(
+        auth_svc.repo.add_audit_log,
+        admin.id,
+        admin.username,
+        "update_settings",
+        "security",
+        f"require_auth={updated['require_auth']}, allow_reg={updated['allow_registration']}, otp={updated['require_email_otp']}",
+    )
     return JSONResponse({"ok": True, "settings": updated}, headers={"Cache-Control": "no-store"})
+
+
+async def api_admin_audit_logs(request: Request) -> Response:
+    admin, err = _require_role(request, "Admin")
+    if err is not None or admin is None:
+        return err or JSONResponse({"error": "Không có quyền truy cập."}, status_code=403)
+    auth_svc = _get_auth_service()
+    items = await run_in_threadpool(auth_svc.repo.list_audit_logs, 40)
+    return JSONResponse({"items": items}, headers={"Cache-Control": "no-store"})
 
 
 async def api_admin_get_smtp(request: Request) -> Response:
@@ -2465,6 +2729,14 @@ async def api_admin_update_smtp(request: Request) -> Response:
     except ValidationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
+    await run_in_threadpool(
+        auth_svc.repo.add_audit_log,
+        admin.id,
+        admin.username,
+        "update_smtp",
+        updated.get("username") or "smtp",
+        f"configured={updated.get('configured')}, host={updated.get('host')}:{updated.get('port')}",
+    )
     return JSONResponse({"ok": True, "smtp": updated}, headers={"Cache-Control": "no-store"})
 
 
@@ -2523,6 +2795,14 @@ async def api_admin_update_status(request: Request) -> Response:
     except LookupError as exc:
         return JSONResponse({"error": str(exc)}, status_code=404)
 
+    await run_in_threadpool(
+        auth_svc.repo.add_audit_log,
+        admin.id,
+        admin.username,
+        "lock_user" if disabled else "unlock_user",
+        updated.username,
+        "Tạm khóa tài khoản" if disabled else "Mở khóa tài khoản",
+    )
     return JSONResponse({"ok": True, "user": updated.to_dict()}, headers={"Cache-Control": "no-store"})
 
 
@@ -2556,6 +2836,14 @@ async def api_admin_reset_password(request: Request) -> Response:
     except LookupError as exc:
         return JSONResponse({"error": str(exc)}, status_code=404)
 
+    await run_in_threadpool(
+        auth_svc.repo.add_audit_log,
+        admin.id,
+        admin.username,
+        "reset_password",
+        f"user#{target_id}",
+        "Cấp mật khẩu tạm & đăng xuất phiên cũ",
+    )
     return JSONResponse(
         {"ok": True, "temporary_password": temp_pw},
         headers={"Cache-Control": "no-store"},
@@ -2583,6 +2871,14 @@ async def api_admin_update_role(request: Request) -> Response:
     except LookupError as exc:
         return JSONResponse({"error": str(exc)}, status_code=404)
 
+    await run_in_threadpool(
+        auth_svc.repo.add_audit_log,
+        admin.id,
+        admin.username,
+        "update_role",
+        updated.username,
+        f"Đổi vai trò sang {new_role}",
+    )
     return JSONResponse({"user": updated.to_dict()}, headers={"Cache-Control": "no-store"})
 
 
@@ -2605,6 +2901,15 @@ async def api_admin_delete_user(request: Request) -> Response:
     except LookupError as exc:
         return JSONResponse({"error": str(exc)}, status_code=404)
 
+    if deleted:
+        await run_in_threadpool(
+            auth_svc.repo.add_audit_log,
+            admin.id,
+            admin.username,
+            "delete_user",
+            f"user#{target_id}",
+            "Xóa tài khoản vĩnh viễn",
+        )
     return JSONResponse({"ok": True, "deleted": deleted}, headers={"Cache-Control": "no-store"})
 
 
@@ -2623,6 +2928,7 @@ routes = [
     Route("/api/account/history", endpoint=api_account_history, methods=["GET"]),
     Route("/api/account/history/{history_id}", endpoint=api_account_delete_history, methods=["DELETE"]),
     Route("/api/admin/stats", endpoint=api_admin_stats, methods=["GET"]),
+    Route("/api/admin/audit-logs", endpoint=api_admin_audit_logs, methods=["GET"]),
     Route("/api/admin/settings", endpoint=api_admin_update_settings, methods=["PATCH"]),
     Route("/api/admin/smtp", endpoint=api_admin_get_smtp, methods=["GET"]),
     Route("/api/admin/smtp", endpoint=api_admin_update_smtp, methods=["PATCH"]),
@@ -2680,6 +2986,8 @@ routes = [
     Route("/api/ai/models", endpoint=api_ai_models, methods=["GET"]),
     Route("/api/jobs/{job_id}/ai-classify", endpoint=api_ai_classify, methods=["POST"]),
     Route("/api/chat/status", endpoint=api_chat_status, methods=["GET"]),
+    Route("/api/chat/upload", endpoint=api_chat_upload, methods=["POST"]),
+    Route("/api/chat/assistant", endpoint=api_chat_assistant, methods=["POST"]),
     Route("/api/jobs/{job_id}/chat", endpoint=api_job_chat, methods=["POST"]),
     Mount("/static", app=StaticFiles(directory=str(STATIC_DIR), check_dir=False), name="static"),
 ]

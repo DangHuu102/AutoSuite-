@@ -166,6 +166,27 @@
     adminNewRole: $("admin-new-role"),
     btnAdminCreateUser: $("btn-admin-create-user"),
     adminCreateMsg: $("admin-create-msg"),
+    adminAuditEmpty: $("admin-audit-empty"),
+    adminAuditList: $("admin-audit-list"),
+    btnMoreTools: $("btn-more-tools"),
+    moreToolsLabel: $("more-tools-label"),
+    moreToolsMenu: $("more-tools-menu"),
+    fabAiChat: $("fab-ai-chat"),
+    fchatPanel: $("floating-chat-panel"),
+    fchatSubtitle: $("fchat-subtitle"),
+    btnFchatClear: $("btn-fchat-clear"),
+    btnFchatClose: $("btn-fchat-close"),
+    fchatDocPill: $("fchat-doc-pill"),
+    fchatDocName: $("fchat-doc-name"),
+    btnFchatDetach: $("btn-fchat-detach"),
+    fchatChips: $("fchat-chips"),
+    fchatMessages: $("fchat-messages"),
+    formFchat: $("form-fchat"),
+    fchatFileInput: $("fchat-file-input"),
+    btnFchatAttach: $("btn-fchat-attach"),
+    inputFchat: $("input-fchat"),
+    btnFchatSend: $("btn-fchat-send"),
+    btnFchatStop: $("btn-fchat-stop"),
     adminUsersTbody: $("admin-users-tbody"),
     heroTitle: $("hero-title"),
     heroSub: $("hero-subtitle"),
@@ -502,14 +523,33 @@
     }
   }
 
+  const MORE_TOOL_LABELS = {
+    compresspdf: "Nén PDF",
+    splitpdf: "Tách / Xoay PDF",
+    pdf2img: "PDF → Ảnh",
+    securitypdf: "Khóa / Mở PDF",
+    watermarkpdf: "Đóng dấu / Số trang",
+  };
+
+  function closeMoreToolsMenu() {
+    if (els.moreToolsMenu) els.moreToolsMenu.hidden = true;
+    if (els.btnMoreTools) els.btnMoreTools.setAttribute("aria-expanded", "false");
+  }
+
   function setMode(newMode) {
     state.mode = newMode;
     document.documentElement.dataset.mode = newMode;
-    document.querySelectorAll(".tool-tab").forEach((btn) => {
+    document.querySelectorAll(".tool-tab[data-mode]").forEach((btn) => {
       const active = btn.dataset.mode === newMode;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-selected", active ? "true" : "false");
     });
+    if (els.btnMoreTools && els.moreToolsLabel) {
+      const isMore = Boolean(MORE_TOOL_LABELS[newMode]);
+      els.btnMoreTools.classList.toggle("active", isMore);
+      els.moreToolsLabel.textContent = isMore ? MORE_TOOL_LABELS[newMode] : "Công cụ PDF";
+    }
+    closeMoreToolsMenu();
     const meta = getModeMeta(newMode);
     els.heroTitle.textContent = meta.title;
     els.heroSub.textContent = meta.sub;
@@ -930,8 +970,14 @@
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "choice-pill active";
-      btn.textContent = route.switchSuggestion.btnLabel;
-      btn.addEventListener("click", () => setMode(route.switchSuggestion.targetMode));
+      btn.textContent = `${route.switchSuggestion.btnLabel} & Chạy ngay →`;
+      btn.addEventListener("click", () => {
+        setMode(route.switchSuggestion.targetMode);
+        const rechecked = inspectAndRenderStaging();
+        if (rechecked && !rechecked.fatalInvalid) {
+          startConversion();
+        }
+      });
       els.smartSwitchBanner.append(span, btn);
       els.smartSwitchBanner.hidden = false;
     } else {
@@ -1977,6 +2023,57 @@
         metaDiv.textContent = `Nguồn: ${out.source_label} · ${isImg ? "" : `${out.page_count || 1} trang · `}${detail} · ${formatBytes(out.byte_size || 0)}`;
         mainDiv.append(group, metaDiv);
 
+        // Batch per-file quick text export & zero re-upload chaining tools
+        if (!isImg) {
+          const extraRow = document.createElement("div");
+          extraRow.className = "batch-extra-row";
+
+          const copyBtn = document.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.className = "btn-mini";
+          copyBtn.textContent = "📋 Chép chữ";
+          copyBtn.addEventListener("click", async () => {
+            copyBtn.disabled = true;
+            try {
+              const r = await fetch(`/api/jobs/${job.job_id}/outputs/${out.output_id}/text`, { cache: "no-store" });
+              const d = await r.json();
+              if (!r.ok || !d.has_text) {
+                showToast("Tệp này chưa có lớp chữ (hãy OCR trước).", true);
+              } else {
+                await navigator.clipboard.writeText(d.text);
+                showToast(`✓ Đã sao chép chữ của ${out.final_name}!`);
+              }
+            } catch (_) {
+              showToast("Không sao chép được tự động — hãy bấm tải .TXT.", true);
+            } finally {
+              copyBtn.disabled = false;
+            }
+          });
+
+          const txtLink = document.createElement("a");
+          txtLink.className = "btn-mini";
+          txtLink.href = `/api/jobs/${job.job_id}/outputs/${out.output_id}/text?download=1`;
+          txtLink.setAttribute("download", `${cleanStemClient(stripExt(out.final_name, outExt))}.txt`);
+          txtLink.textContent = "⬇ .TXT";
+          extraRow.append(copyBtn, txtLink);
+
+          if (!isDocx) {
+            [
+              ["compress", "🗜 Nén"],
+              ["docx", "📝 Word"],
+              ["watermark", "✍ Đóng dấu"],
+            ].forEach(([act, lbl]) => {
+              const cBtn = document.createElement("button");
+              cBtn.type = "button";
+              cBtn.className = "btn-mini chain-btn";
+              cBtn.textContent = lbl;
+              cBtn.addEventListener("click", () => triggerChainFromOutput(job.job_id, out.output_id, act));
+              extraRow.appendChild(cBtn);
+            });
+          }
+          mainDiv.appendChild(extraRow);
+        }
+
         const actWrap = document.createElement("div");
         actWrap.className = "batch-item-actions";
 
@@ -2658,9 +2755,26 @@
       if (els.inputDocChat) sendDocChatMessage(els.inputDocChat.value);
     });
   }
-  document.querySelectorAll(".tool-tab").forEach((btn) => {
+  document.querySelectorAll(".tool-tab[data-mode]").forEach((btn) => {
     btn.addEventListener("click", () => setMode(btn.dataset.mode));
   });
+
+  if (els.btnMoreTools && els.moreToolsMenu) {
+    els.btnMoreTools.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const willOpen = els.moreToolsMenu.hidden;
+      els.moreToolsMenu.hidden = !willOpen;
+      els.btnMoreTools.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    });
+    document.addEventListener("click", (ev) => {
+      if (!els.moreToolsMenu.hidden && !els.moreToolsMenu.contains(ev.target) && ev.target !== els.btnMoreTools) {
+        closeMoreToolsMenu();
+      }
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") closeMoreToolsMenu();
+    });
+  }
 
   document.querySelectorAll("[data-pdf-route]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -3268,6 +3382,29 @@
           if (els.adminSmtpStatus) {
             els.adminSmtpStatus.textContent = smtp.configured ? "✓ Đã sẵn sàng" : "Chưa cấu hình";
             els.adminSmtpStatus.className = smtp.configured ? "role-badge ok" : "role-badge";
+          }
+        })
+        .catch(() => {});
+
+      // Load Admin Audit Logs
+      fetch("/api/admin/audit-logs", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((al) => {
+          if (!al || !els.adminAuditList) return;
+          const items = al.items || [];
+          els.adminAuditList.innerHTML = "";
+          if (els.adminAuditEmpty) els.adminAuditEmpty.hidden = items.length > 0;
+          for (const row of items) {
+            const li = document.createElement("li");
+            li.className = "audit-log-item";
+            const main = document.createElement("span");
+            main.className = "audit-log-main";
+            main.textContent = `[${row.actor_username}] ${row.action} → ${row.target}${row.detail ? ` (${row.detail})` : ""}`;
+            const tm = document.createElement("span");
+            tm.className = "audit-log-time";
+            tm.textContent = formatDateVi(row.created_at);
+            li.append(main, tm);
+            els.adminAuditList.appendChild(li);
           }
         })
         .catch(() => {});
@@ -3896,6 +4033,240 @@
       inspectAndRenderStaging();
       navigateView("upload", false);
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Floating Site-Wide AI Assistant Chatbot (Available on Every Screen)
+  // -------------------------------------------------------------------------
+  const fchatState = {
+    history: [],
+    docId: "",
+    docName: "",
+    abortCtrl: null,
+  };
+
+  function stopFloatingChat() {
+    if (fchatState.abortCtrl) {
+      try { fchatState.abortCtrl.abort(); } catch (_) {}
+      fchatState.abortCtrl = null;
+    }
+    if (els.btnFchatSend) els.btnFchatSend.hidden = false;
+    if (els.btnFchatStop) els.btnFchatStop.hidden = true;
+    if (els.inputFchat) els.inputFchat.disabled = false;
+  }
+
+  function appendFloatingBubble(role, text, metaLabel) {
+    if (!els.fchatMessages) return null;
+    const empty = els.fchatMessages.querySelector(".chat-empty-hint");
+    if (empty) empty.remove();
+    const bubble = document.createElement("div");
+    bubble.className = `chat-bubble ${role}`;
+    let metaEl = null;
+    let copyBtn = null;
+    if (role === "assistant") {
+      const row = document.createElement("div");
+      row.className = "chat-bubble-meta-row";
+      metaEl = document.createElement("div");
+      metaEl.className = "chat-bubble-meta";
+      metaEl.style.marginBottom = "0";
+      metaEl.textContent = metaLabel || "Trợ lý AI";
+      copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "chat-copy-btn";
+      copyBtn.textContent = "Sao chép";
+      copyBtn.hidden = true;
+      row.append(metaEl, copyBtn);
+      bubble.appendChild(row);
+    }
+    const body = document.createElement("div");
+    if (role === "assistant") renderFormattedChatText(body, text || "");
+    else body.textContent = text || "";
+    bubble.appendChild(body);
+    els.fchatMessages.appendChild(bubble);
+    els.fchatMessages.scrollTop = els.fchatMessages.scrollHeight;
+    return { bubble, metaEl, copyBtn, body };
+  }
+
+  async function sendFloatingChat(rawText) {
+    const q = (rawText || "").trim();
+    if (!q) return;
+    stopFloatingChat();
+    if (els.inputFchat) {
+      els.inputFchat.value = "";
+      els.inputFchat.disabled = true;
+    }
+    if (els.btnFchatSend) els.btnFchatSend.hidden = true;
+    if (els.btnFchatStop) els.btnFchatStop.hidden = false;
+
+    appendFloatingBubble("user", q);
+    const ui = appendFloatingBubble("assistant", "Đang suy nghĩ…", "Trợ lý AI AutoSuite");
+    const ctrl = new AbortController();
+    fchatState.abortCtrl = ctrl;
+    let full = "";
+
+    try {
+      const res = await fetch("/api/chat/assistant", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: q,
+          history: fchatState.history.slice(-10),
+          doc_id: fchatState.docId || "",
+        }),
+        signal: ctrl.signal,
+      });
+      if (!res.ok) {
+        let err = "Không thể kết nối Trợ lý AI.";
+        try { const j = await res.json(); if (j && j.error) err = j.error; } catch (_) {}
+        ui.bubble.className = "chat-bubble error";
+        ui.body.textContent = err;
+        return;
+      }
+      const reader = res.body.getReader();
+      const dec = new TextDecoder("utf-8");
+      let buf = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let splitIdx;
+        while ((splitIdx = buf.indexOf("\n\n")) !== -1) {
+          const frame = buf.slice(0, splitIdx);
+          buf = buf.slice(splitIdx + 2);
+          let evName = "message";
+          const dataLines = [];
+          for (const ln of frame.split(/\r?\n/)) {
+            if (ln.startsWith("event:")) evName = ln.slice(6).trim();
+            else if (ln.startsWith("data:")) dataLines.push(ln.slice(5).trimStart());
+          }
+          if (!dataLines.length) continue;
+          let payload = null;
+          try { payload = JSON.parse(dataLines.join("\n")); } catch (_) {}
+          if (!payload) continue;
+          if (evName === "meta" && ui.metaEl && payload.engine_label) {
+            ui.metaEl.textContent = payload.engine_label;
+          } else if (evName === "delta" && payload.text) {
+            full += payload.text;
+            renderFormattedChatText(ui.body, full);
+            els.fchatMessages.scrollTop = els.fchatMessages.scrollHeight;
+          } else if (evName === "error" && payload.error) {
+            ui.bubble.className = "chat-bubble error";
+            ui.body.textContent = payload.error;
+          }
+        }
+      }
+      if (full.trim()) {
+        const clean = full.trim();
+        fchatState.history.push({ role: "user", content: q });
+        fchatState.history.push({ role: "assistant", content: clean });
+        if (fchatState.history.length > 12) fchatState.history = fchatState.history.slice(-12);
+        if (ui.copyBtn) {
+          ui.copyBtn.hidden = false;
+          ui.copyBtn.onclick = async () => {
+            try {
+              await navigator.clipboard.writeText(clean.replace(/\*\*/g, ""));
+              ui.copyBtn.textContent = "Đã chép ✓";
+              setTimeout(() => { ui.copyBtn.textContent = "Sao chép"; }, 1800);
+            } catch (_) {}
+          };
+        }
+      }
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        if (!full.trim()) ui.body.textContent = "Đã dừng trả lời.";
+      } else {
+        ui.bubble.className = "chat-bubble error";
+        ui.body.textContent = "Kết nối trợ lý bị gián đoạn. Vui lòng thử lại.";
+      }
+    } finally {
+      stopFloatingChat();
+      if (els.inputFchat) els.inputFchat.focus();
+    }
+  }
+
+  if (els.fabAiChat && els.fchatPanel) {
+    els.fabAiChat.addEventListener("click", () => {
+      const willOpen = els.fchatPanel.hidden;
+      els.fchatPanel.hidden = !willOpen;
+      els.fabAiChat.setAttribute("aria-expanded", willOpen ? "true" : "false");
+      if (willOpen && els.inputFchat) els.inputFchat.focus();
+    });
+  }
+  if (els.btnFchatClose && els.fchatPanel) {
+    els.btnFchatClose.addEventListener("click", () => {
+      els.fchatPanel.hidden = true;
+      if (els.fabAiChat) els.fabAiChat.setAttribute("aria-expanded", "false");
+    });
+  }
+  if (els.btnFchatClear && els.fchatMessages) {
+    els.btnFchatClear.addEventListener("click", () => {
+      stopFloatingChat();
+      fchatState.history = [];
+      els.fchatMessages.innerHTML =
+        '<div class="chat-empty-hint">Hỏi bất kỳ điều gì về AutoSuite, hoặc bấm biểu tượng <strong>📎</strong> bên dưới để tải file PDF/Word/TXT lên hỏi đáp &amp; tóm tắt trực tiếp!</div>';
+    });
+  }
+  if (els.btnFchatStop) {
+    els.btnFchatStop.addEventListener("click", stopFloatingChat);
+  }
+  if (els.fchatChips) {
+    els.fchatChips.querySelectorAll(".fchat-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const p = chip.getAttribute("data-fprompt");
+        if (p) sendFloatingChat(p);
+      });
+    });
+  }
+  if (els.formFchat) {
+    els.formFchat.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      if (els.inputFchat) sendFloatingChat(els.inputFchat.value);
+    });
+  }
+  if (els.btnFchatAttach && els.fchatFileInput) {
+    els.btnFchatAttach.addEventListener("click", () => {
+      els.fchatFileInput.value = "";
+      els.fchatFileInput.click();
+    });
+    els.fchatFileInput.addEventListener("change", async () => {
+      const file = els.fchatFileInput.files && els.fchatFileInput.files[0];
+      if (!file) return;
+      els.btnFchatAttach.disabled = true;
+      showToast(`Đang đọc tệp "${file.name}" cho Trợ lý AI…`);
+      try {
+        const fd = new FormData();
+        fd.append("file", file, file.name);
+        const res = await fetch("/api/chat/upload", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast(data.error || "Không đọc được tệp đính kèm.", true);
+        } else {
+          fchatState.docId = data.doc_id;
+          fchatState.docName = data.doc_name;
+          fchatState.history = [];
+          if (els.fchatDocName) els.fchatDocName.textContent = `📄 ${data.doc_name} (${data.page_count} trang)`;
+          if (els.fchatDocPill) els.fchatDocPill.hidden = false;
+          appendFloatingBubble(
+            "assistant",
+            `Đã đọc xong **${data.doc_name}** (${data.page_count} trang). Bạn muốn mình tóm tắt hay tìm thông tin gì trong tài liệu này?`,
+            "Đã sẵn sàng hỏi đáp tệp"
+          );
+          showToast(`✓ Đã đính kèm "${data.doc_name}" vào khung chat!`);
+        }
+      } catch (_) {
+        showToast("Lỗi kết nối khi tải tệp vào khung chat.", true);
+      } finally {
+        els.btnFchatAttach.disabled = false;
+      }
+    });
+  }
+  if (els.btnFchatDetach) {
+    els.btnFchatDetach.addEventListener("click", () => {
+      fchatState.docId = "";
+      fchatState.docName = "";
+      if (els.fchatDocPill) els.fchatDocPill.hidden = true;
+      showToast("Đã gỡ tệp đính kèm khỏi khung chat.");
+    });
   }
 
   window.addEventListener("hashchange", syncFromLocationHash);

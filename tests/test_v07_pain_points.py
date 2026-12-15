@@ -45,12 +45,14 @@ def _asgi(
     path: str,
     *,
     json_body: dict[str, Any] | None = None,
+    body: bytes | None = None,
     headers: dict[str, str] | None = None,
     cookies: dict[str, str] | None = None,
     client_host: str = "127.0.0.1",
 ) -> _Resp:
     raw_path, _, qs = path.partition("?")
-    body = json.dumps(json_body).encode("utf-8") if json_body is not None else b""
+    payload = body if body is not None else (json.dumps(json_body).encode("utf-8") if json_body is not None else b"")
+    body = payload
     hdrs: list[tuple[bytes, bytes]] = [(b"host", b"127.0.0.1:8501")]
     if json_body is not None:
         hdrs.append((b"content-type", b"application/json"))

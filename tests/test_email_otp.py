@@ -36,7 +36,7 @@ class TestEmailOtpUnit(unittest.TestCase):
         self.assertTrue(res["has_password"])
         self.assertNotIn("password", res)
         self.assertTrue(res["email_otp_required"])
-        cfg = resolve_smtp_config(self.svc.repo)
+        cfg = self.svc.get_smtp_config()
         self.assertEqual(cfg.password, "abcdefghijklmnop")
 
     def test_signup_otp_lifecycle_cooldown_attempts_and_single_use(self) -> None:

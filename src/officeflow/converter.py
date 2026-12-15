@@ -36,6 +36,58 @@ _FILTERS = {
     ".odp": ("impress_pdf_Export", _IMPRESS_OPTIONS),
 }
 DEFAULT_TIMEOUT_SECONDS = 180
+_TEMPLATE_PROFILE_LOCK = threading.Lock()
+
+
+def _template_profile_dir() -> Path:
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        return base / "OfficeFlow" / "lo-template-profile"
+    base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    return base / "officeflow" / "lo-template-profile"
+
+
+def _seed_isolated_profile(profile_dir: Path) -> bool:
+    """Copy warm pre-initialized LibreOffice user profile to avoid cold-start overhead."""
+    tpl = _template_profile_dir()
+    ready_marker = tpl / ".ready"
+    if not ready_marker.is_file():
+        return False
+    try:
+        shutil.copytree(
+            tpl,
+            profile_dir,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns(".lock", "*.lock", ".ready", "backup", "temp"),
+        )
+        return True
+    except OSError:
+        return False
+
+
+def _save_template_profile(profile_dir: Path) -> None:
+    """Save a successful LibreOffice profile once so subsequent runs start 2-4x faster."""
+    tpl = _template_profile_dir()
+    ready_marker = tpl / ".ready"
+    if ready_marker.is_file():
+        return
+    with _TEMPLATE_PROFILE_LOCK:
+        if ready_marker.is_file():
+            return
+        tmp_dst = tpl.with_name(f"{tpl.name}.tmp-{os.getpid()}")
+        try:
+            _rmtree_force(tmp_dst)
+            tpl.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(
+                profile_dir,
+                tmp_dst,
+                ignore=shutil.ignore_patterns(".lock", "*.lock", "backup", "temp"),
+            )
+            (tmp_dst / ".ready").write_text("ok", encoding="utf-8")
+            _rmtree_force(tpl)
+            tmp_dst.rename(tpl)
+        except OSError:
+            _rmtree_force(tmp_dst)
 
 
 class ConversionError(RuntimeError):
@@ -125,6 +177,7 @@ class LibreOfficeConverter:
         cancel_event: threading.Event | None = None,
     ) -> tuple[int, str, str, Path | None]:
         profile_dir = Path(tempfile.mkdtemp(prefix="lo-p-"))
+        used_warm_tpl = _seed_isolated_profile(profile_dir)
         expected_pdf = output_dir / f"{source_path.stem}.pdf"
         env = os.environ.copy()
         env["SAL_DISABLE_OPENCL"] = "1"
@@ -191,6 +244,8 @@ class LibreOfficeConverter:
                     continue
 
             found_pdf = _locate_converted_pdf(output_dir, expected_pdf)
+            if (proc.returncode or 0) == 0 and found_pdf is not None and not used_warm_tpl:
+                _save_template_profile(profile_dir)
             return proc.returncode or 0, stdout or "", stderr or "", found_pdf
         finally:
             _rmtree_force(profile_dir)

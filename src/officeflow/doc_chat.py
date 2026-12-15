@@ -207,6 +207,20 @@ def extract_document_pages(file_path: Path) -> list[PageChunk]:
             return []
         return pages
 
+    if ext in {".txt", ".md", ".csv"}:
+        try:
+            raw = file_path.read_text(encoding="utf-8", errors="replace").strip()
+            if not raw:
+                return []
+            step = 2400
+            for idx, start in enumerate(range(0, min(len(raw), step * MAX_PAGES_INDEXED), step), start=1):
+                chunk = raw[start : start + step].strip()
+                if chunk:
+                    pages.append(PageChunk(page_num=idx, text=chunk[:MAX_CHARS_PER_PAGE]))
+        except OSError:
+            return []
+        return pages
+
     return []
 
 
@@ -687,4 +701,152 @@ def stream_document_answer(
             "has_text": True,
         },
         iter([answer]),
+    )
+
+
+_ASSISTANT_SYSTEM_PROMPT = (
+    "Bạn là Trợ lý AI tích hợp sẵn trong ứng dụng văn phòng AutoSuite. "
+    "Hãy trả lời ngắn gọn, thân thiện, rõ ràng bằng tiếng Việt (hoặc ngôn ngữ người dùng hỏi).\n"
+    "Các tính năng của AutoSuite mà bạn hỗ trợ hướng dẫn:\n"
+    "- Tự động nhận diện: Thả bất kỳ tệp Word (.doc/.docx), Excel, PowerPoint, PDF, Ảnh (.png/.jpg/.heic) để tự chuyển.\n"
+    "- Word / Office → PDF: Chuyển .doc, .docx, .xls, .xlsx, .ppt, .pptx, .rtf, .odt sang PDF chuẩn.\n"
+    "- PDF → Word: Chuyển PDF sang .docx giữ nguyên bố cục/bảng biểu hoặc trích chữ OCR để sửa.\n"
+    "- Scan / Ảnh → PDF OCR: Căn trang A4 + nhận diện chữ tiếng Việt/Anh tìm kiếm được.\n"
+    "- Ghép PDF / Ảnh: Ghép nhiều PDF hoặc nhiều ảnh thành 1 file PDF duy nhất.\n"
+    "- Công cụ PDF nâng cao (trong menu Công cụ PDF): Nén PDF, Tách/Xoay trang PDF, PDF → Ảnh PNG/JPG, Khóa/Mở mật khẩu AES-256, Đóng dấu chìm & Đánh số trang.\n"
+    "- Tài khoản & Quên mật khẩu: Hỗ trợ xác minh mã OTP 6 số qua Gmail và đặt lại mật khẩu.\n"
+    "Nếu người dùng muốn tóm tắt hoặc hỏi nội dung tệp, nhắc họ có thể bấm biểu tượng kẹp ghim (📎) ngay trong khung chat để tải file PDF/Word/TXT lên hỏi trực tiếp."
+)
+
+
+def _instant_help_answer(question: str) -> str:
+    q = _fold_ascii(question)
+    if any(k in q for k in ("word", "docx", "doc", "excel", "ppt", "powerpoint")) and "pdf" in q:
+        if "pdf sang word" in q or "sang word" in q or "thanh word" in q:
+            return (
+                "Để chuyển **PDF sang Word (.docx)**:\n"
+                "- Chọn tab **PDF → Word** (hoặc thả thẳng tệp `.pdf` vào tab **Tự động**).\n"
+                "- Chọn *Giữ nguyên bố cục & ảnh* nếu là slide/hồ sơ đẹp, hoặc *Chỉ trích chữ & bảng (OCR)* nếu muốn gõ chỉnh sửa nội dung.\n"
+                "- Bấm **Chuyển sang Word (.docx)** và tải về máy!"
+            )
+        return (
+            "Để chuyển **Word / Excel / PowerPoint sang PDF**:\n"
+            "- Thả tệp `.doc`, `.docx`, `.xlsx`, `.pptx` vào tab **Tự động** hoặc **Word / Office → PDF**.\n"
+            "- Bấm nút xanh **Chuyển sang PDF ngay** — hệ thống giữ nguyên dàn trang in và xuất PDF chuẩn."
+        )
+    if any(k in q for k in ("anh", "scan", "ocr", "heic", "chup")):
+        return (
+            "Để chuyển **Ảnh chụp / Scan sang PDF có lớp chữ OCR**:\n"
+            "- Chọn tab **Scan / Ảnh → PDF** (hỗ trợ PNG, JPG, WEBP, ảnh iPhone HEIC và dán trực tiếp bằng `Ctrl+V`).\n"
+            "- Nếu có nhiều ảnh, bạn có thể kéo thả sắp xếp thứ tự trang rồi ghép thành 1 PDF chuẩn A4."
+        )
+    if any(k in q for k in ("nen", "giam dung luong", "compress")):
+        return (
+            "Để **Nén giảm dung lượng PDF**:\n"
+            "- Mở menu **Công cụ PDF ▾** trên thanh công cụ → chọn **Nén PDF**.\n"
+            "- Thả file `.pdf`, chọn mức *Cân bằng* hoặc *Nén mạnh* rồi bấm chạy."
+        )
+    if any(k in q for k in ("khoa", "mat khau", "pass", "mo khoa", "protect", "unlock")):
+        return (
+            "Để **Đặt mật khẩu (AES-256) hoặc Gỡ mật khẩu PDF**:\n"
+            "- Mở menu **Công cụ PDF ▾** → chọn **Khóa / Mở PDF**.\n"
+            "- Nhập mật khẩu muốn đặt (hoặc mật khẩu gốc hiện tại nếu cần gỡ khóa) rồi bấm xử lý.\n"
+            "- Lưu ý: Gỡ mật khẩu yêu cầu đúng mật khẩu hiện tại, không thể mở trộm file của người khác."
+        )
+    if any(k in q for k in ("dong dau", "watermark", "so trang", "tach", "xoay", "ghep")):
+        return (
+            "Các công cụ chỉnh sửa PDF nằm ở:\n"
+            "- **Ghép PDF / Ảnh**: ngay trên thanh công cụ chính.\n"
+            "- **Tách / Xoay PDF**, **PDF → Ảnh**, **Đóng dấu / Số trang**: bấm vào menu **Công cụ PDF ▾** ở cuối thanh công cụ."
+        )
+    if any(k in q for k in ("quen mat khau", "otp", "gmail", "dang ky", "tai khoan")):
+        return (
+            "Về **Tài khoản & OTP Gmail**:\n"
+            "- Bấm **Đăng nhập** → chọn **Quên mật khẩu?** để nhận mã OTP 6 số qua Gmail và đặt lại mật khẩu mới.\n"
+            "- Quản trị viên (Admin) có thể vào **Quản trị → Cấu hình Gmail gửi mã OTP** để kết nối Gmail App Password miễn phí."
+        )
+    if any(k in q for k in ("tom tat", "doc file", "hoi dap", "phan tich")):
+        return (
+            "Bạn có thể **tóm tắt & hỏi đáp tài liệu ngay tại đây**:\n"
+            "- Bấm nút **📎 Đính kèm tệp** ở góc dưới khung chat để tải lên tệp `.pdf`, `.docx` hoặc `.txt`.\n"
+            "- Sau đó gõ yêu cầu (VD: *Tóm tắt 5 ý chính*, *Liệt kê số liệu & ngày tháng*) — mình sẽ đọc và trích dẫn `[Trang N]` chính xác!"
+        )
+    return (
+        "Xin chào! Mình là **Trợ lý AI AutoSuite**. Mình có thể giúp bạn:\n"
+        "- **Hướng dẫn nhanh**: Chuyển Word/Excel/PPT ↔ PDF, Scan ảnh OCR, Ghép/Nén/Tách/Khóa/Đóng dấu PDF.\n"
+        "- **Đọc & Tóm tắt tài liệu**: Bấm biểu tượng **📎** bên dưới để đính kèm tệp `.pdf`, `.docx` hoặc `.txt` và hỏi đáp trực tiếp!"
+    )
+
+
+def stream_assistant_reply(
+    question: str,
+    history: Sequence[dict[str, str]] | None = None,
+    *,
+    provider: str = "auto",
+    ollama_model: str = "",
+    pages: Sequence[PageChunk] | None = None,
+    doc_name: str = "",
+) -> tuple[dict[str, Any], Iterator[str]]:
+    """Standalone floating AI assistant (with optional attached document Q&A)."""
+    clean_q = (question or "").strip()[:MAX_USER_MESSAGE_CHARS]
+    if not clean_q:
+        raise ValueError("Vui lòng nhập câu hỏi hoặc yêu cầu.")
+
+    if pages:
+        return stream_document_answer(
+            doc_name=doc_name or "tai-lieu",
+            pages=pages,
+            question=clean_q,
+            history=history,
+            provider=provider,
+            cloud_consent=False,
+        )
+
+    backend = detect_chat_backend()
+    chosen_provider = (provider or "auto").strip().lower()
+    if chosen_provider == "auto":
+        chosen_provider = "ollama" if backend["ollama_running"] else "instant"
+
+    if chosen_provider == "ollama" and backend["ollama_running"]:
+        model = (ollama_model or "").strip() or str(backend["preferred_ollama_model"] or "")
+        if model:
+            messages: list[dict[str, str]] = [{"role": "system", "content": _ASSISTANT_SYSTEM_PROMPT}]
+            if history:
+                for turn in list(history)[-(MAX_HISTORY_TURNS * 2) :]:
+                    role = str(turn.get("role") or "").strip().lower()
+                    content = str(turn.get("content") or "").strip()[:800]
+                    if role in {"user", "assistant"} and content:
+                        messages.append({"role": role, "content": content})
+            messages.append({"role": "user", "content": clean_q})
+
+            def _gen() -> Iterator[str]:
+                yielded = False
+                try:
+                    for tok in _stream_ollama(model, messages):
+                        yielded = True
+                        yield tok
+                except Exception:
+                    if not yielded:
+                        yield _instant_help_answer(clean_q)
+                    else:
+                        raise
+
+            return (
+                {
+                    "engine": "ollama",
+                    "engine_label": f"Ollama · {model}",
+                    "cited_pages": [],
+                    "has_text": True,
+                },
+                _gen(),
+            )
+
+    return (
+        {
+            "engine": "instant_help",
+            "engine_label": "Trợ lý hướng dẫn AutoSuite",
+            "cited_pages": [],
+            "has_text": True,
+        },
+        iter([_instant_help_answer(clean_q)]),
     )

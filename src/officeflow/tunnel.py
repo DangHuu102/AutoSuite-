@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.request
 
 PORT = 8501
@@ -68,45 +69,75 @@ def main() -> int:
     atexit.register(_clear_tunnel_files)
     _clear_tunnel_files()
 
-    cmd = [
-        str(cf_exe),
-        "tunnel",
-        "--url",
-        f"http://127.0.0.1:{PORT}",
-        "--no-autoupdate",
-    ]
-    print("Đang mở đường hầm HTTPS công khai (Cloudflare Tunnel)...", flush=True)
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    named_token = (
+        os.environ.get("OFFICEFLOW_CLOUDFLARE_TOKEN")
+        or os.environ.get("CLOUDFLARE_TUNNEL_TOKEN")
+        or ""
+    ).strip()
+    custom_host = (os.environ.get("OFFICEFLOW_TUNNEL_HOSTNAME") or "").strip().lower()
 
-    announced = False
+    if named_token:
+        cmd = [str(cf_exe), "tunnel", "--no-autoupdate", "run", "--token", named_token]
+        if custom_host:
+            _tunnel_host_file().write_text(custom_host, encoding="utf-8")
+            _tunnel_url_file().write_text(f"https://{custom_host}", encoding="utf-8")
+        print("Đang khởi chạy Cloudflare Named Tunnel (tên miền cố định)...", flush=True)
+    else:
+        cmd = [
+            str(cf_exe),
+            "tunnel",
+            "--url",
+            f"http://127.0.0.1:{PORT}",
+            "--no-autoupdate",
+        ]
+        print("Đang mở đường hầm HTTPS công khai (Cloudflare Tunnel)...", flush=True)
+
+    backoff = 3.0
     try:
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            m = _TRYCLOUDFLARE_RE.search(line)
-            if m and not announced:
-                host = m.group(1).lower()
-                url = f"https://{host}"
-                _tunnel_host_file().write_text(host, encoding="utf-8")
-                _tunnel_url_file().write_text(url, encoding="utf-8")
-                announced = True
-                print("", flush=True)
-                print("=" * 68, flush=True)
-                print(f"  LINK CÔNG KHAI AUTOSUITE: {url}", flush=True)
-                print("  Gửi link này cho bạn cùng nhóm mở trực tiếp (đầy đủ Word/OCR/AI)!", flush=True)
-                print("  Giữ cửa sổ này mở khi đang dùng — đóng cửa sổ để tắt link.", flush=True)
-                print("=" * 68, flush=True)
-                print("", flush=True)
-        return proc.wait()
-    except KeyboardInterrupt:
-        proc.terminate()
-        return 0
+        while True:
+            _ensure_local_server()
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            announced = False
+            started_at = time.monotonic()
+            try:
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    if not named_token:
+                        m = _TRYCLOUDFLARE_RE.search(line)
+                        if m and not announced:
+                            host = m.group(1).lower()
+                            url = f"https://{host}"
+                            _tunnel_host_file().write_text(host, encoding="utf-8")
+                            _tunnel_url_file().write_text(url, encoding="utf-8")
+                            announced = True
+                            print("", flush=True)
+                            print("=" * 68, flush=True)
+                            print(f"  LINK CÔNG KHAI AUTOSUITE: {url}", flush=True)
+                            print("  Gửi link này cho bạn cùng nhóm mở trực tiếp (đầy đủ Word/OCR/AI)!", flush=True)
+                            print("  Tự động nối lại nếu rớt mạng — đóng cửa sổ để tắt link.", flush=True)
+                            print("=" * 68, flush=True)
+                            print("", flush=True)
+                rc = proc.wait()
+            except KeyboardInterrupt:
+                proc.terminate()
+                return 0
+
+            # Reset backoff if tunnel stayed alive for > 60s
+            if (time.monotonic() - started_at) > 60.0:
+                backoff = 3.0
+            print(
+                f"Đường hầm Cloudflare vừa ngắt (mã {rc}). Tự động nối lại sau {int(backoff)} giây...",
+                flush=True,
+            )
+            time.sleep(backoff)
+            backoff = min(15.0, backoff * 1.5)
     finally:
         _clear_tunnel_files()
 

@@ -41,12 +41,13 @@ class SmtpConfig:
         }
 
 
-def resolve_smtp_config(repo: Any | None = None) -> SmtpConfig:
+def resolve_smtp_config(repo: Any | None = None, decryptor: Any | None = None) -> SmtpConfig:
     """Resolve SMTP settings from SQLite app_settings first, then environment variables."""
     db_host = repo.get_setting("smtp_host", "") if repo is not None else ""
     db_port = repo.get_setting("smtp_port", "") if repo is not None else ""
     db_user = repo.get_setting("smtp_user", "") if repo is not None else ""
-    db_pass = repo.get_setting("smtp_pass", "") if repo is not None else ""
+    db_pass_raw = repo.get_setting("smtp_pass", "") if repo is not None else ""
+    db_pass = decryptor(db_pass_raw) if (db_pass_raw and callable(decryptor)) else db_pass_raw
     db_name = repo.get_setting("smtp_from_name", "") if repo is not None else ""
 
     host = (

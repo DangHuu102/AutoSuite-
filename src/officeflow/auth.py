@@ -72,6 +72,7 @@ class UserEntity:
     created_at: str
     is_disabled: bool = False
     email_verified: bool = False
+    token_version: int = 1
 
 
 @dataclass(slots=True)
@@ -355,13 +356,19 @@ class SessionTokenManager:
             return self._secret
 
     def create_token(
-        self, user_id: int, role: str, *, remember_me: bool = False
+        self,
+        user_id: int,
+        role: str,
+        *,
+        remember_me: bool = False,
+        token_version: int = 1,
     ) -> tuple[str, int]:
         now = int(time.time())
         ttl = SESSION_TTL_REMEMBER if remember_me else SESSION_TTL_DEFAULT
         payload = {
             "uid": int(user_id),
             "role": role,
+            "tv": int(token_version or 1),
             "rem": bool(remember_me),
             "iat": now,
             "exp": now + ttl,
@@ -371,6 +378,64 @@ class SessionTokenManager:
             hmac.new(self._get_secret(), body.encode("ascii"), hashlib.sha256).digest()
         )
         return f"{body}.{sig}", ttl
+
+    def _derive_key(self, purpose: bytes) -> bytes:
+        return hmac.new(self._get_secret(), purpose, hashlib.sha256).digest()
+
+    def encrypt_secret(self, plaintext: str) -> str:
+        """Authenticated symmetric encryption (HMAC-SHA256 CTR + MAC) with zero external deps."""
+        raw = (plaintext or "").encode("utf-8")
+        if not raw:
+            return ""
+        nonce = secrets.token_bytes(16)
+        enc_key = self._derive_key(b"autosuite-enc-v1")
+        mac_key = self._derive_key(b"autosuite-mac-v1")
+        keystream = bytearray()
+        counter = 0
+        while len(keystream) < len(raw):
+            block = hmac.new(
+                enc_key, nonce + counter.to_bytes(4, "big"), hashlib.sha256
+            ).digest()
+            keystream.extend(block)
+            counter += 1
+        ct = bytes(a ^ b for a, b in zip(raw, keystream[: len(raw)]))
+        mac = hmac.new(mac_key, b"enc1|" + nonce + ct, hashlib.sha256).hexdigest()
+        return f"enc1${nonce.hex()}${ct.hex()}${mac}"
+
+    def decrypt_secret(self, stored: str) -> str:
+        """Decrypt an `enc1$...` value; passes legacy plaintext through safely."""
+        val = (stored or "").strip()
+        if not val:
+            return ""
+        if not val.startswith("enc1$"):
+            return val
+        parts = val.split("$")
+        if len(parts) != 4:
+            return ""
+        _, nonce_hex, ct_hex, mac_hex = parts
+        try:
+            nonce = bytes.fromhex(nonce_hex)
+            ct = bytes.fromhex(ct_hex)
+        except ValueError:
+            return ""
+        mac_key = self._derive_key(b"autosuite-mac-v1")
+        expected_mac = hmac.new(mac_key, b"enc1|" + nonce + ct, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(mac_hex, expected_mac):
+            return ""
+        enc_key = self._derive_key(b"autosuite-enc-v1")
+        keystream = bytearray()
+        counter = 0
+        while len(keystream) < len(ct):
+            block = hmac.new(
+                enc_key, nonce + counter.to_bytes(4, "big"), hashlib.sha256
+            ).digest()
+            keystream.extend(block)
+            counter += 1
+        pt = bytes(a ^ b for a, b in zip(ct, keystream[: len(ct)]))
+        try:
+            return pt.decode("utf-8")
+        except UnicodeDecodeError:
+            return ""
 
     def verify_token(self, token: str) -> tuple[dict[str, Any] | None, bool]:
         """Return (payload, needs_sliding_refresh) if valid, else (None, False)."""
@@ -453,8 +518,22 @@ class AuthRepository:
                         role TEXT NOT NULL DEFAULT 'User',
                         is_disabled INTEGER NOT NULL DEFAULT 0,
                         email_verified INTEGER NOT NULL DEFAULT 0,
+                        token_version INTEGER NOT NULL DEFAULT 1,
                         created_at TEXT NOT NULL
                     );
+
+                    CREATE TABLE IF NOT EXISTS admin_audit_logs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        actor_id INTEGER,
+                        actor_username TEXT NOT NULL,
+                        action TEXT NOT NULL,
+                        target TEXT NOT NULL DEFAULT '',
+                        detail TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_audit_created
+                    ON admin_audit_logs(id DESC);
 
                     CREATE TABLE IF NOT EXISTS app_settings (
                         key TEXT PRIMARY KEY,
@@ -503,6 +582,10 @@ class AuthRepository:
                     conn.execute(
                         "ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0"
                     )
+                if "token_version" not in cols:
+                    conn.execute(
+                        "ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1"
+                    )
                 conn.commit()
             finally:
                 conn.close()
@@ -522,6 +605,7 @@ class AuthRepository:
             created_at=str(row["created_at"]),
             is_disabled=bool(row["is_disabled"]) if "is_disabled" in keys else False,
             email_verified=bool(row["email_verified"]) if "email_verified" in keys else False,
+            token_version=int(row["token_version"]) if "token_version" in keys and row["token_version"] else 1,
         )
 
     def count_users(self) -> int:
@@ -541,13 +625,57 @@ class AuthRepository:
 
     def set_user_disabled(self, user_id: int, disabled: bool) -> UserEntity | None:
         with self._connect() as conn:
-            conn.execute(
-                "UPDATE users SET is_disabled = ? WHERE id = ?",
-                (1 if disabled else 0, int(user_id)),
-            )
+            if disabled:
+                conn.execute(
+                    "UPDATE users SET is_disabled = 1, token_version = token_version + 1 WHERE id = ?",
+                    (int(user_id),),
+                )
+            else:
+                conn.execute(
+                    "UPDATE users SET is_disabled = 0 WHERE id = ?",
+                    (int(user_id),),
+                )
             conn.commit()
             row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
             return self._row_to_user(row)
+
+    def add_audit_log(
+        self,
+        actor_id: int | None,
+        actor_username: str,
+        action: str,
+        target: str = "",
+        detail: str = "",
+    ) -> None:
+        created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO admin_audit_logs (actor_id, actor_username, action, target, detail, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(actor_id) if actor_id is not None else None,
+                    (actor_username or "system")[:60],
+                    (action or "")[:60],
+                    (target or "")[:120],
+                    (detail or "")[:240],
+                    created_at,
+                ),
+            )
+            conn.execute(
+                "DELETE FROM admin_audit_logs WHERE id NOT IN (SELECT id FROM admin_audit_logs ORDER BY id DESC LIMIT 200)"
+            )
+            conn.commit()
+
+    def list_audit_logs(self, limit: int = 40) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, actor_id, actor_username, action, target, detail, created_at "
+                "FROM admin_audit_logs ORDER BY id DESC LIMIT ?",
+                (max(1, min(100, int(limit))),),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def get_setting(self, key: str, default: str = "") -> str:
         with self._connect() as conn:
@@ -700,13 +828,17 @@ class AuthRepository:
             conn.execute("UPDATE email_otps SET consumed = 1 WHERE id = ?", (int(otp_id),))
             conn.commit()
 
-    def update_password_hash(self, user_id: int, new_hash: str) -> None:
+    def update_password_hash(self, user_id: int, new_hash: str) -> int:
         with self._connect() as conn:
             conn.execute(
-                "UPDATE users SET password_hash = ? WHERE id = ?",
+                "UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?",
                 (new_hash, int(user_id)),
             )
+            row = conn.execute(
+                "SELECT token_version FROM users WHERE id = ?", (int(user_id),)
+            ).fetchone()
             conn.commit()
+            return int(row["token_version"]) if row else 1
 
     def list_users(self) -> list[UserEntity]:
         with self._connect() as conn:
@@ -886,7 +1018,7 @@ class AuthService:
     def get_smtp_config(self):
         from .mailer import resolve_smtp_config
 
-        return resolve_smtp_config(self.repo)
+        return resolve_smtp_config(self.repo, decryptor=self.tokens.decrypt_secret)
 
     def update_smtp_config(
         self,
@@ -919,7 +1051,7 @@ class AuthService:
             if raw_pw == "__CLEAR__":
                 self.repo.set_setting("smtp_pass", "")
             elif raw_pw:
-                self.repo.set_setting("smtp_pass", raw_pw)
+                self.repo.set_setting("smtp_pass", self.tokens.encrypt_secret(raw_pw))
         if from_name is not None:
             self.repo.set_setting("smtp_from_name", (from_name.strip()[:60] or "AutoSuite"))
 
@@ -1117,7 +1249,9 @@ class AuthService:
                 ) from exc
             raise ValidationError("Tài khoản đã tồn tại.") from exc
 
-        token, ttl = self.tokens.create_token(user.id, user.role, remember_me=False)
+        token, ttl = self.tokens.create_token(
+            user.id, user.role, remember_me=False, token_version=user.token_version
+        )
         return UserViewModel.from_entity(user), token, ttl
 
     def login(self, dto: LoginInputModel, client_key: str = "local") -> tuple[UserViewModel, str, int]:
@@ -1133,14 +1267,17 @@ class AuthService:
 
         self._clear_failures(rate_key)
         token, ttl = self.tokens.create_token(
-            user.id, user.role, remember_me=dto.remember_me
+            user.id,
+            user.role,
+            remember_me=dto.remember_me,
+            token_version=user.token_version,
         )
         return UserViewModel.from_entity(user), token, ttl
 
     def authenticate_cookie(
         self, cookie_value: str | None
     ) -> tuple[UserViewModel | None, tuple[str, int] | None]:
-        """Validate session cookie against DB and return (user, refreshed_cookie_or_None)."""
+        """Validate session cookie against DB (including token_version revocation)."""
         if not cookie_value:
             return None, None
         payload, needs_refresh = self.tokens.verify_token(cookie_value)
@@ -1149,14 +1286,20 @@ class AuthService:
         user = self.repo.get_user_by_id(int(payload["uid"]))
         if user is None or user.is_disabled:
             return None, None
+        cookie_tv = int(payload.get("tv") or 1)
+        if cookie_tv != int(user.token_version or 1):
+            return None, None
         refreshed: tuple[str, int] | None = None
         if needs_refresh or payload.get("role") != user.role:
             refreshed = self.tokens.create_token(
-                user.id, user.role, remember_me=bool(payload.get("rem", False))
+                user.id,
+                user.role,
+                remember_me=bool(payload.get("rem", False)),
+                token_version=user.token_version,
             )
         return UserViewModel.from_entity(user), refreshed
 
-    def change_password(self, user_id: int, dto: ChangePasswordInputModel) -> None:
+    def change_password(self, user_id: int, dto: ChangePasswordInputModel) -> tuple[str, int]:
         user = self.repo.get_user_by_id(user_id)
         if user is None:
             raise ValidationError("Không tìm thấy tài khoản.")
@@ -1165,7 +1308,9 @@ class AuthService:
                 "Mật khẩu hiện tại không đúng.",
                 {"current_password": "Mật khẩu hiện tại không đúng."},
             )
-        self.repo.update_password_hash(user.id, hash_password(dto.new_password))
+        new_tv = self.repo.update_password_hash(user.id, hash_password(dto.new_password))
+        # Return fresh cookie token for the current session while invalidating all other devices
+        return self.tokens.create_token(user.id, user.role, remember_me=False, token_version=new_tv)
 
     def set_user_role(self, actor_id: int, target_user_id: int, new_role: str) -> UserViewModel:
         if new_role not in VALID_ROLES:

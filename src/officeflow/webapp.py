@@ -117,11 +117,29 @@ def build_content_disposition(
     return f'{disposition}; filename="{ascii_fallback}"; filename*=UTF-8\'\'{quoted_utf8}'
 
 
+_TUNNEL_HOST_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{2,120}$")
+
+
+def _active_tunnel_host() -> str:
+    base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    host_file = base / "OfficeFlow" / "tunnel-host.txt"
+    try:
+        raw = host_file.read_text(encoding="utf-8").strip().lower()
+        if raw and _TUNNEL_HOST_RE.match(raw):
+            return raw
+    except OSError:
+        pass
+    return ""
+
+
 def _allowed_hosts() -> set[str]:
     raw = os.environ.get("OFFICEFLOW_ALLOWED_HOSTS", "").strip()
     if raw == "*":
         return {"*"}
     extra = {item.strip().lower() for item in raw.split(",") if item.strip()}
+    tunnel_host = _active_tunnel_host()
+    if tunnel_host:
+        extra.add(tunnel_host)
     return set(_DEFAULT_LOCAL_HOSTS) | extra
 
 

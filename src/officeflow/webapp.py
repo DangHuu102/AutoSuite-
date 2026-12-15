@@ -476,7 +476,57 @@ _ai_executor: ThreadPoolExecutor | None = None
 _chat_executor: ThreadPoolExecutor | None = None
 _executor_lock = threading.Lock()
 _chat_limiter: Any = None
+_register_limiter: Any = None
+_upload_limiter: Any = None
 _chat_limiter_lock = threading.Lock()
+
+
+def _get_client_ip(request: Request) -> str:
+    """Resolve real client IP behind Cloudflare Tunnel / local reverse proxy safely."""
+    peer = (request.client.host if request.client else "").strip()
+    if peer in {"127.0.0.1", "::1", "localhost"}:
+        cf_ip = request.headers.get("cf-connecting-ip", "").strip()
+        if cf_ip and len(cf_ip) <= 64:
+            return cf_ip
+        xff = request.headers.get("x-forwarded-for", "").strip()
+        if xff:
+            first = xff.split(",", 1)[0].strip()
+            if first and len(first) <= 64:
+                return first
+    return peer or "local"
+
+
+def _process_rss_mb() -> float:
+    try:
+        if os.name == "nt":
+            class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+                _fields_ = [
+                    ("cb", ctypes.c_ulong),
+                    ("PageFaultCount", ctypes.c_ulong),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+
+            counters = _PROCESS_MEMORY_COUNTERS()
+            counters.cb = ctypes.sizeof(_PROCESS_MEMORY_COUNTERS)
+            handle = ctypes.windll.kernel32.GetCurrentProcess()
+            if ctypes.windll.psapi.GetProcessMemoryInfo(
+                handle, ctypes.byref(counters), counters.cb
+            ):
+                return round(counters.WorkingSetSize / (1024 * 1024), 1)
+        else:
+            import resource
+
+            return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 1)
+    except Exception:
+        pass
+    return 0.0
 
 
 def _get_chat_limiter():
@@ -488,6 +538,28 @@ def _get_chat_limiter():
 
                 _chat_limiter = ChatRateLimiter(max_requests=25, window_seconds=300.0)
     return _chat_limiter
+
+
+def _get_register_limiter():
+    global _register_limiter
+    if _register_limiter is None:
+        with _chat_limiter_lock:
+            if _register_limiter is None:
+                from .doc_chat import ChatRateLimiter
+
+                _register_limiter = ChatRateLimiter(max_requests=15, window_seconds=900.0)
+    return _register_limiter
+
+
+def _get_upload_limiter():
+    global _upload_limiter
+    if _upload_limiter is None:
+        with _chat_limiter_lock:
+            if _upload_limiter is None:
+                from .doc_chat import ChatRateLimiter
+
+                _upload_limiter = ChatRateLimiter(max_requests=25, window_seconds=600.0)
+    return _upload_limiter
 
 
 def _get_convert_executor() -> ThreadPoolExecutor:
@@ -831,7 +903,15 @@ def _run_conversion_worker(record: JobRecord) -> None:
 
         pdf_op = getattr(job, "pdf_operation", "auto")
         is_docx = job.target_format == "docx"
-        is_pdf_tool = pdf_op in {"merge_pdf", "compress_pdf", "split_pdf", "pdf_to_img"}
+        is_pdf_tool = pdf_op in {
+            "merge_pdf",
+            "compress_pdf",
+            "split_pdf",
+            "pdf_to_img",
+            "protect_pdf",
+            "unlock_pdf",
+            "watermark_pdf",
+        }
         need_office = (not is_docx and not is_pdf_tool) and any(
             s.extension in OFFICE_EXTENSIONS for s in valid_sources
         )
@@ -924,6 +1004,7 @@ async def api_capabilities(_request: Request) -> Response:
     from .ocr import SUPPORTED_OCR_LANGUAGES, find_ocrmypdf, find_tesseract
     from .validation import IMAGE_EXTENSIONS, OFFICE_EXTENSIONS, REJECTED_EXTENSIONS, ensure_heif_support
 
+    sec = await run_in_threadpool(_get_auth_service().get_security_settings)
     return JSONResponse(
         {
             "max_files_per_batch": _MAX_FILES,
@@ -937,18 +1018,30 @@ async def api_capabilities(_request: Request) -> Response:
             "ocr_ready": bool(find_ocrmypdf() and find_tesseract()),
             "heic_ready": bool(ensure_heif_support()),
             "openai_key_configured": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
+            "require_auth": bool(sec.get("require_auth", False)),
+            "allow_registration": bool(sec.get("allow_registration", True)),
         },
         headers={"Cache-Control": "no-store"},
     )
 
 
 async def api_create_job(request: Request) -> Response:
-    if os.environ.get("OFFICEFLOW_REQUIRE_AUTH", "").strip() in {"1", "true", "yes"}:
-        if getattr(request.state, "user", None) is None:
-            return JSONResponse(
-                {"error": "Vui lòng đăng nhập để sử dụng chức năng chuyển đổi."},
-                status_code=401,
-            )
+    sec = await run_in_threadpool(_get_auth_service().get_security_settings)
+    current_user = getattr(request.state, "user", None)
+    if sec.get("require_auth") and current_user is None:
+        return JSONResponse(
+            {"error": "Quản trị viên đã bật chế độ yêu cầu đăng nhập. Vui lòng đăng nhập để xử lý tệp."},
+            status_code=401,
+        )
+
+    limiter_key = f"u:{current_user.id}" if current_user is not None else f"ip:{_get_client_ip(request)}"
+    ok_up, retry_after = _get_upload_limiter().check_and_record(limiter_key)
+    if not ok_up:
+        return JSONResponse(
+            {"error": f"Bạn gửi quá nhiều lượt xử lý liên tiếp. Vui lòng thử lại sau {retry_after} giây."},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
 
     content_length = request.headers.get("content-length")
     if content_length:
@@ -992,6 +1085,10 @@ async def api_create_job(request: Request) -> Response:
             split_each_raw = str(form.get("split_each_page") or "false").strip().lower()
             split_each_page = split_each_raw in {"1", "true", "yes", "on"}
             image_format = str(form.get("image_format") or "png").strip().lower()
+            pdf_password = str(form.get("pdf_password") or "")[:100]
+            watermark_text = str(form.get("watermark_text") or "").strip()[:80]
+            add_pg_raw = str(form.get("add_page_numbers") or "false").strip().lower()
+            add_page_numbers = add_pg_raw in {"1", "true", "yes", "on"}
 
             def _stage_sync():
                 return create_batch_job(
@@ -1008,6 +1105,9 @@ async def api_create_job(request: Request) -> Response:
                     rotation=rotation,
                     split_each_page=split_each_page,
                     image_format=image_format,
+                    pdf_password=pdf_password,
+                    watermark_text=watermark_text,
+                    add_page_numbers=add_page_numbers,
                 )
 
             try:
@@ -1656,8 +1756,7 @@ async def api_job_chat(request: Request) -> Response:
 
     try:
         user = getattr(request.state, "user", None)
-        client_host = request.client.host if request.client else "local"
-        limiter_key = f"u:{user.id}" if user is not None else f"ip:{client_host}"
+        limiter_key = f"u:{user.id}" if user is not None else f"ip:{_get_client_ip(request)}"
         allowed_chat, retry_after = _get_chat_limiter().check_and_record(limiter_key)
         if not allowed_chat:
             return JSONResponse(
@@ -1746,6 +1845,189 @@ async def api_job_chat(request: Request) -> Response:
     )
 
 
+async def api_output_text(request: Request) -> Response:
+    """Return full extracted text of a PDF/DOCX output (JSON or downloadable .TXT)."""
+    from .doc_chat import extract_document_pages
+
+    job_id = request.path_params.get("job_id", "")
+    output_id = request.path_params.get("output_id", "")
+    record, err = _get_authorized_job(request, job_id)
+    if err is not None or record is None:
+        return err or JSONResponse({"error": "Phiên tài liệu không tồn tại."}, status_code=404)
+    if not _HEX_ID_RE.match(output_id):
+        return JSONResponse({"error": "Mã tệp đầu ra không hợp lệ."}, status_code=400)
+
+    with record.lock:
+        output = next((o for o in record.job.outputs if o.output_id == output_id), None)
+        if output is None:
+            return JSONResponse({"error": "Không tìm thấy tệp kết quả."}, status_code=404)
+        staged_file = _safe_staged_output_path(record.job, output)
+        if staged_file is None:
+            return JSONResponse({"error": "Tệp tạm không còn khả dụng."}, status_code=404)
+        if staged_file.suffix.casefold() not in {".pdf", ".docx"}:
+            return JSONResponse({"error": "Chỉ trích xuất chữ cho tệp PDF và Word (.docx)."}, status_code=400)
+        doc_name = record.edited_names.get(output.output_id) or output.final_name
+        cached_pages = record.doc_pages_cache.get(output.output_id)
+        record.in_use += 1
+
+    try:
+        if cached_pages is None:
+            pages = await run_in_threadpool(extract_document_pages, staged_file)
+            with record.lock:
+                record.doc_pages_cache[output.output_id] = pages
+        else:
+            pages = cached_pages
+    finally:
+        with record.lock:
+            record.in_use = max(0, record.in_use - 1)
+
+    full_text = "\n\n".join(
+        f"--- Trang {p.page_num} ---\n{p.text}" if len(pages) > 1 else p.text for p in pages
+    ).strip()
+
+    if request.query_params.get("download", "").strip() in {"1", "true", "yes"}:
+        stem = Path(doc_name).stem or "tai-lieu"
+        return Response(
+            content=full_text.encode("utf-8"),
+            media_type="text/plain; charset=utf-8",
+            headers={
+                "Content-Disposition": build_content_disposition("attachment", f"{stem}.txt"),
+                "Cache-Control": "no-store",
+            },
+        )
+
+    return JSONResponse(
+        {"text": full_text, "page_count": len(pages), "has_text": bool(full_text)},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def api_chain_job(request: Request) -> Response:
+    """Start a follow-up conversion directly from an existing output (zero re-upload!)."""
+    job_id = request.path_params.get("job_id", "")
+    record, err = _get_authorized_job(request, job_id)
+    if err is not None or record is None:
+        return err or JSONResponse({"error": "Lô chuyển đổi không tồn tại."}, status_code=404)
+
+    current_user = getattr(request.state, "user", None)
+    limiter_key = f"u:{current_user.id}" if current_user is not None else f"ip:{_get_client_ip(request)}"
+    ok_up, retry_after = _get_upload_limiter().check_and_record(limiter_key)
+    if not ok_up:
+        return JSONResponse(
+            {"error": f"Bạn gửi quá nhiều lượt xử lý liên tiếp. Vui lòng thử lại sau {retry_after} giây."},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("Invalid body")
+    except Exception:
+        return JSONResponse({"error": "Dữ liệu yêu cầu không hợp lệ."}, status_code=400)
+
+    output_id = str(body.get("output_id") or "").strip()
+    target_format = str(body.get("target_format") or "pdf").strip().lower()
+    pdf_operation = str(body.get("pdf_operation") or "auto").strip().lower()
+    compress_level = str(body.get("compress_level") or "balanced").strip().lower()
+    word_mode = str(body.get("word_mode") or "layout").strip().lower()
+    page_ranges = str(body.get("page_ranges") or "").strip()
+    try:
+        rotation = int(body.get("rotation") or 0)
+    except (TypeError, ValueError):
+        rotation = 0
+    split_each_page = bool(body.get("split_each_page", False))
+    image_format = str(body.get("image_format") or "png").strip().lower()
+    pdf_password = str(body.get("pdf_password") or "")[:100]
+    watermark_text = str(body.get("watermark_text") or "").strip()[:80]
+    add_page_numbers = bool(body.get("add_page_numbers", False))
+
+    with record.lock:
+        if record.status != "review" or not record.job.outputs:
+            return JSONResponse({"error": "Lô nguồn chưa sẵn sàng."}, status_code=409)
+        if output_id:
+            if not _HEX_ID_RE.match(output_id):
+                return JSONResponse({"error": "Mã tệp đầu ra không hợp lệ."}, status_code=400)
+            output = next((o for o in record.job.outputs if o.output_id == output_id), None)
+        else:
+            output = record.job.outputs[0]
+        if output is None:
+            return JSONResponse({"error": "Không tìm thấy tệp kết quả."}, status_code=404)
+        staged_file = _safe_staged_output_path(record.job, output)
+        if staged_file is None:
+            return JSONResponse({"error": "Tệp tạm không còn khả dụng."}, status_code=404)
+        source_name = record.edited_names.get(output.output_id) or output.final_name
+        record.in_use += 1
+
+    from .batch import create_batch_job
+    from .staging import cleanup_batch_staging
+
+    class _LocalFileAdapter:
+        def __init__(self, path: Path, name: str) -> None:
+            self._fh = path.open("rb")
+            self.name = name
+            self.size = path.stat().st_size
+
+        def read(self, n: int = -1) -> bytes:
+            return self._fh.read(n)
+
+        def close(self) -> None:
+            self._fh.close()
+
+    try:
+        adapter = _LocalFileAdapter(staged_file, source_name)
+        try:
+            new_job = await run_in_threadpool(
+                lambda: create_batch_job(
+                    [adapter],
+                    None,
+                    target_format=target_format,
+                    word_mode=word_mode,
+                    pdf_operation=pdf_operation,
+                    compress_level=compress_level,
+                    page_ranges=page_ranges,
+                    rotation=rotation,
+                    split_each_page=split_each_page,
+                    image_format=image_format,
+                    pdf_password=pdf_password,
+                    watermark_text=watermark_text,
+                    add_page_numbers=add_page_numbers,
+                )
+            )
+        finally:
+            adapter.close()
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    finally:
+        with record.lock:
+            record.in_use = max(0, record.in_use - 1)
+
+    now = time.monotonic()
+    new_record = JobRecord(
+        job=new_job,
+        created_mono=now,
+        last_accessed=now,
+        user_id=current_user.id if current_user is not None else None,
+        status="queued",
+    )
+    if not _store.put(new_record):
+        await run_in_threadpool(cleanup_batch_staging, new_job.staging_dir)
+        new_job.staging_dir = None
+        return JSONResponse(
+            {"error": "Máy chủ đang xử lý tối đa số lô đồng thời. Vui lòng thử lại sau ít giây."},
+            status_code=429,
+        )
+    try:
+        _get_convert_executor().submit(_run_conversion_worker, new_record)
+    except Exception:
+        _store.pop(new_job.batch_id)
+        return JSONResponse({"error": "Không thể khởi chạy tác vụ tiếp nối."}, status_code=503)
+
+    return JSONResponse(
+        _serialize_job(new_record), status_code=202, headers={"Cache-Control": "no-store"}
+    )
+
+
 async def api_delete_job(request: Request) -> Response:
     job_id = request.path_params.get("job_id", "")
     record, err = _get_authorized_job(request, job_id)
@@ -1795,6 +2077,23 @@ async def api_auth_me(request: Request) -> Response:
 
 
 async def api_auth_register(request: Request) -> Response:
+    auth_svc = _get_auth_service()
+    sec = await run_in_threadpool(auth_svc.get_security_settings)
+    if not sec.get("allow_registration", True):
+        return JSONResponse(
+            {"error": "Quản trị viên hiện đang tạm đóng chức năng tự đăng ký tài khoản mới."},
+            status_code=403,
+        )
+
+    client_ip = _get_client_ip(request)
+    ok_reg, retry_after = _get_register_limiter().check_and_record(f"reg:{client_ip}")
+    if not ok_reg:
+        return JSONResponse(
+            {"error": f"Bạn đăng ký quá nhiều lần. Vui lòng thử lại sau {retry_after} giây."},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+
     try:
         body = await request.json()
         if not isinstance(body, dict):
@@ -1806,7 +2105,6 @@ async def api_auth_register(request: Request) -> Response:
 
     try:
         dto = RegisterInputModel.from_dict(body)
-        auth_svc = _get_auth_service()
         user_vm, token, ttl = await run_in_threadpool(auth_svc.register, dto)
     except ValidationError as exc:
         return JSONResponse(
@@ -1832,13 +2130,14 @@ async def api_auth_login(request: Request) -> Response:
 
     from .auth import LoginInputModel, ValidationError
 
-    client_ip = request.client.host if request.client else "local"
+    client_ip = _get_client_ip(request)
     try:
         dto = LoginInputModel.from_dict(body)
         auth_svc = _get_auth_service()
         user_vm, token, ttl = await run_in_threadpool(auth_svc.login, dto, client_ip)
     except ValidationError as exc:
-        status = 429 if "quá nhiều lần" in str(exc).lower() else 401
+        low = str(exc).lower()
+        status = 429 if "quá nhiều lần" in low else (403 if "tạm khóa" in low else 401)
         return JSONResponse(
             {"error": str(exc), "field_errors": exc.field_errors}, status_code=status
         )
@@ -1889,8 +2188,14 @@ async def api_account_history(request: Request) -> Response:
         return err
     auth_svc = _get_auth_service()
     rows = await run_in_threadpool(auth_svc.repo.list_history, user.id, 50)
+    enriched: list[dict[str, Any]] = []
+    for r in rows:
+        item = r.to_dict()
+        rec = _store.peek(r.job_id)
+        item["can_reopen"] = bool(rec is not None and rec.status == "review")
+        enriched.append(item)
     return JSONResponse(
-        {"items": [r.to_dict() for r in rows]},
+        {"items": enriched},
         headers={"Cache-Control": "no-store"},
     )
 
@@ -1952,6 +2257,90 @@ async def api_admin_create_user(request: Request) -> Response:
         status_code=201,
         headers={"Cache-Control": "no-store"},
     )
+
+
+async def api_admin_stats(request: Request) -> Response:
+    admin, err = _require_role(request, "Admin")
+    if err is not None or admin is None:
+        return err or JSONResponse({"error": "Không có quyền truy cập."}, status_code=403)
+    from .converter import find_libreoffice
+    from .doc_chat import detect_chat_backend
+    from .ocr import find_ocrmypdf, find_tesseract
+    from .validation import ensure_heif_support
+
+    auth_svc = _get_auth_service()
+    db_stats = await run_in_threadpool(auth_svc.repo.get_dashboard_stats)
+    sec = await run_in_threadpool(auth_svc.get_security_settings)
+    chat_info = await run_in_threadpool(detect_chat_backend)
+    with _store._lock:
+        active_jobs = len(_store._jobs)
+        running_jobs = sum(1 for r in _store._jobs.values() if r.worker_active or r.status in {"queued", "converting"})
+
+    return JSONResponse(
+        {
+            **db_stats,
+            "active_staged_jobs": active_jobs,
+            "running_jobs": running_jobs,
+            "ram_mb": _process_rss_mb(),
+            "libreoffice_ready": bool(find_libreoffice()),
+            "ocr_ready": bool(find_ocrmypdf() and find_tesseract()),
+            "heic_ready": bool(ensure_heif_support()),
+            "ollama_running": bool(chat_info.get("ollama_running")),
+            "ollama_model": chat_info.get("preferred_ollama_model") or "",
+            "tunnel_host": _active_tunnel_host(),
+            "settings": sec,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def api_admin_update_settings(request: Request) -> Response:
+    admin, err = _require_role(request, "Admin")
+    if err is not None or admin is None:
+        return err or JSONResponse({"error": "Không có quyền truy cập."}, status_code=403)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("Invalid body")
+    except Exception:
+        return JSONResponse({"error": "Dữ liệu cài đặt không hợp lệ."}, status_code=400)
+
+    req_auth = body.get("require_auth")
+    allow_reg = body.get("allow_registration")
+    auth_svc = _get_auth_service()
+    updated = await run_in_threadpool(
+        lambda: auth_svc.update_security_settings(
+            require_auth=bool(req_auth) if req_auth is not None else None,
+            allow_registration=bool(allow_reg) if allow_reg is not None else None,
+        )
+    )
+    return JSONResponse({"ok": True, "settings": updated}, headers={"Cache-Control": "no-store"})
+
+
+async def api_admin_update_status(request: Request) -> Response:
+    admin, err = _require_role(request, "Admin")
+    if err is not None or admin is None:
+        return err or JSONResponse({"error": "Không có quyền truy cập."}, status_code=403)
+    try:
+        target_id = int(request.path_params.get("user_id", "0"))
+        body = await request.json()
+        if not isinstance(body, dict) or "is_disabled" not in body:
+            raise ValueError("Missing is_disabled")
+        disabled = bool(body["is_disabled"])
+    except Exception:
+        return JSONResponse({"error": "Dữ liệu khóa/mở tài khoản không hợp lệ."}, status_code=400)
+
+    from .auth import ValidationError
+
+    auth_svc = _get_auth_service()
+    try:
+        updated = await run_in_threadpool(auth_svc.set_user_disabled, admin.id, target_id, disabled)
+    except ValidationError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except LookupError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+
+    return JSONResponse({"ok": True, "user": updated.to_dict()}, headers={"Cache-Control": "no-store"})
 
 
 async def api_admin_reset_password(request: Request) -> Response:
@@ -2048,9 +2437,12 @@ routes = [
     Route("/api/account/password", endpoint=api_account_change_password, methods=["POST"]),
     Route("/api/account/history", endpoint=api_account_history, methods=["GET"]),
     Route("/api/account/history/{history_id}", endpoint=api_account_delete_history, methods=["DELETE"]),
+    Route("/api/admin/stats", endpoint=api_admin_stats, methods=["GET"]),
+    Route("/api/admin/settings", endpoint=api_admin_update_settings, methods=["PATCH"]),
     Route("/api/admin/users", endpoint=api_admin_list_users, methods=["GET"]),
     Route("/api/admin/users", endpoint=api_admin_create_user, methods=["POST"]),
     Route("/api/admin/users/{user_id}/role", endpoint=api_admin_update_role, methods=["PATCH"]),
+    Route("/api/admin/users/{user_id}/status", endpoint=api_admin_update_status, methods=["PATCH"]),
     Route(
         "/api/admin/users/{user_id}/reset-password",
         endpoint=api_admin_reset_password,
@@ -2060,8 +2452,14 @@ routes = [
     Route("/api/jobs", endpoint=api_create_job, methods=["POST"]),
     Route("/api/jobs/{job_id}", endpoint=api_get_job, methods=["GET"]),
     Route("/api/jobs/{job_id}", endpoint=api_delete_job, methods=["DELETE"]),
+    Route("/api/jobs/{job_id}/chain", endpoint=api_chain_job, methods=["POST"]),
     Route("/api/jobs/{job_id}/events", endpoint=api_job_events, methods=["GET"]),
     Route("/api/jobs/{job_id}/outputs", endpoint=api_update_outputs, methods=["PATCH"]),
+    Route(
+        "/api/jobs/{job_id}/outputs/{output_id}/text",
+        endpoint=api_output_text,
+        methods=["GET"],
+    ),
     Route("/api/jobs/{job_id}/download", endpoint=api_download_single, methods=["GET"]),
     Route(
         "/api/jobs/{job_id}/outputs/{output_id}/download",

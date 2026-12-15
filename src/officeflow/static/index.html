@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>AutoSuite — Chuyển đổi PDF, Word &amp; OCR tốc độ cao</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%232563eb'/%3E%3Cpath d='M10 11h10l6 6v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z' fill='%23fff'/%3E%3Cpath d='M20 11v6h6' fill='%2393c5fd'/%3E%3Cpath d='M12 21h10M12 17h6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=12">
+  <link rel="stylesheet" href="/static/styles.css?v=13">
 </head>
 <body>
   <div id="drag-overlay" class="drag-overlay" hidden aria-hidden="true">
@@ -100,6 +100,14 @@
         <button type="button" role="tab" aria-selected="false" data-mode="pdf2img" class="tool-tab">
           <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
           <span>PDF → Ảnh</span>
+        </button>
+        <button type="button" role="tab" aria-selected="false" data-mode="securitypdf" class="tool-tab">
+          <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span>Khóa / Mở PDF</span>
+        </button>
+        <button type="button" role="tab" aria-selected="false" data-mode="watermarkpdf" class="tool-tab">
+          <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          <span>Đóng dấu / Số trang</span>
         </button>
       </div>
     </section>
@@ -237,6 +245,31 @@
               <option value="eng">Chỉ Tiếng Anh</option>
             </select>
           </div>
+
+          <!-- Protect / Unlock PDF Options -->
+          <div id="opt-security-controls" class="split-controls-wrap" hidden>
+            <div class="pill-group">
+              <span class="pill-group-label">Thao tác bảo mật:</span>
+              <button type="button" data-sec-action="protect_pdf" class="choice-pill active">🔒 Đặt mật khẩu (AES-256)</button>
+              <button type="button" data-sec-action="unlock_pdf" class="choice-pill">🔓 Gỡ mật khẩu PDF</button>
+            </div>
+            <div class="inline-field">
+              <label for="input-pdf-password">Mật khẩu PDF:</label>
+              <input type="password" id="input-pdf-password" placeholder="Nhập mật khẩu khóa/mở…" maxlength="100" autocomplete="new-password">
+            </div>
+          </div>
+
+          <!-- Watermark / Page Numbers Options -->
+          <div id="opt-watermark-controls" class="split-controls-wrap" hidden>
+            <div class="inline-field">
+              <label for="input-watermark-text">Chữ đóng dấu chìm:</label>
+              <input type="text" id="input-watermark-text" placeholder="VD: BẢN NHÁP · NỘI BỘ (có thể để trống)" maxlength="80" autocomplete="off">
+            </div>
+            <label class="checkbox-row">
+              <input type="checkbox" id="chk-add-page-numbers" checked>
+              <span>Đánh số trang chân trang (Trang 1 / N)</span>
+            </label>
+          </div>
         </div>
 
         <div id="reorder-hint" class="reorder-hint" hidden>
@@ -327,6 +360,21 @@
             💬 Tóm tắt &amp; Hỏi đáp
           </button>
         </div>
+
+        <div id="single-text-tools" class="extra-action-strip" hidden>
+          <button type="button" id="btn-single-copy-text" class="btn-mini">📋 Sao chép toàn bộ chữ</button>
+          <a id="btn-single-download-txt" href="#" download class="btn-mini">⬇ Tải chữ (.TXT)</a>
+        </div>
+
+        <div id="single-chain-strip" class="chain-action-strip" hidden>
+          <span class="chain-label">Làm tiếp ngay với tệp này:</span>
+          <button type="button" class="btn-mini chain-btn" data-chain="compress">🗜 Nén nhẹ PDF</button>
+          <button type="button" class="btn-mini chain-btn" data-chain="docx">📝 Đổi sang Word</button>
+          <button type="button" class="btn-mini chain-btn" data-chain="protect">🔒 Đặt mật khẩu</button>
+          <button type="button" class="btn-mini chain-btn" data-chain="watermark">✍ Đóng dấu / Số trang</button>
+          <button type="button" class="btn-mini chain-btn" data-chain="img">🖼 Xuất ảnh PNG</button>
+        </div>
+
         <div id="single-save-feedback" class="save-feedback" hidden></div>
       </div>
 
@@ -691,6 +739,40 @@
           </div>
         </div>
 
+        <div id="admin-stats-grid" class="admin-stats-grid" hidden>
+          <div class="stat-tile">
+            <span class="stat-label">Người dùng</span>
+            <strong id="stat-users" class="stat-value">0</strong>
+            <span id="stat-users-sub" class="stat-sub"></span>
+          </div>
+          <div class="stat-tile">
+            <span class="stat-label">Lượt xử lý đã lưu</span>
+            <strong id="stat-jobs" class="stat-value">0</strong>
+            <span id="stat-bytes-sub" class="stat-sub"></span>
+          </div>
+          <div class="stat-tile">
+            <span class="stat-label">RAM / Tác vụ tạm</span>
+            <strong id="stat-ram" class="stat-value">-- MB</strong>
+            <span id="stat-active-sub" class="stat-sub"></span>
+          </div>
+          <div class="stat-tile">
+            <span class="stat-label">Động cơ hệ thống</span>
+            <strong id="stat-engines" class="stat-value">--</strong>
+            <span id="stat-ai-sub" class="stat-sub"></span>
+          </div>
+        </div>
+
+        <div class="admin-security-bar">
+          <label class="checkbox-row">
+            <input type="checkbox" id="chk-admin-require-auth">
+            <span><strong>Bắt buộc đăng nhập</strong> mới được tải tệp lên xử lý</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="chk-admin-allow-reg" checked>
+            <span>Cho phép khách <strong>tự đăng ký tài khoản mới</strong></span>
+          </label>
+        </div>
+
         <form id="form-admin-create-user" class="admin-create-form" novalidate>
           <div class="admin-create-grid">
             <input type="text" id="admin-new-username" placeholder="Tên đăng nhập (VD: nhanvien1)" maxlength="40" autocomplete="off" required>
@@ -730,10 +812,10 @@
       </div>
     </section>
     <footer class="trust-footer">
-      <span>AutoSuite v0.6 · Xử lý tại máy chủ riêng · Tệp tạm tự xóa an toàn · Hỗ trợ Word, Excel, PowerPoint, PDF, HEIC iPhone, OCR A4 &amp; Hỏi đáp tài liệu</span>
+      <span>AutoSuite v0.7 · Bảo vệ &amp; Đóng dấu PDF · Chuyển tiếp chuỗi công cụ · Chatbot Streaming · Xử lý tại máy chủ riêng an toàn</span>
     </footer>
   </main>
 
-  <script src="/static/app.js?v=12" defer></script>
+  <script src="/static/app.js?v=13" defer></script>
 </body>
 </html>

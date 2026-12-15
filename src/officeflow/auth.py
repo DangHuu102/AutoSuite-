@@ -65,6 +65,7 @@ class UserEntity:
     password_hash: str
     role: str
     created_at: str
+    is_disabled: bool = False
 
 
 @dataclass(slots=True)
@@ -74,6 +75,7 @@ class UserViewModel:
     email: str
     role: str
     created_at: str
+    is_disabled: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -82,6 +84,7 @@ class UserViewModel:
             "email": self.email,
             "role": self.role,
             "created_at": self.created_at,
+            "is_disabled": self.is_disabled,
         }
 
     @classmethod
@@ -92,6 +95,7 @@ class UserViewModel:
             email=entity.email,
             role=entity.role,
             created_at=entity.created_at,
+            is_disabled=entity.is_disabled,
         )
 
 
@@ -401,7 +405,13 @@ class AuthRepository:
                         email TEXT NOT NULL UNIQUE,
                         password_hash TEXT NOT NULL,
                         role TEXT NOT NULL DEFAULT 'User',
+                        is_disabled INTEGER NOT NULL DEFAULT 0,
                         created_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS app_settings (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
                     );
 
                     CREATE TABLE IF NOT EXISTS conversion_history (
@@ -420,6 +430,14 @@ class AuthRepository:
                     ON conversion_history(user_id, id DESC);
                     """
                 )
+                cols = {
+                    row[1]
+                    for row in conn.execute("PRAGMA table_info(users)").fetchall()
+                }
+                if "is_disabled" not in cols:
+                    conn.execute(
+                        "ALTER TABLE users ADD COLUMN is_disabled INTEGER NOT NULL DEFAULT 0"
+                    )
                 conn.commit()
             finally:
                 conn.close()
@@ -429,6 +447,7 @@ class AuthRepository:
     def _row_to_user(row: sqlite3.Row | None) -> UserEntity | None:
         if row is None:
             return None
+        keys = set(row.keys())
         return UserEntity(
             id=int(row["id"]),
             username=str(row["username"]),
@@ -436,6 +455,7 @@ class AuthRepository:
             password_hash=str(row["password_hash"]),
             role=str(row["role"]),
             created_at=str(row["created_at"]),
+            is_disabled=bool(row["is_disabled"]) if "is_disabled" in keys else False,
         )
 
     def count_users(self) -> int:
@@ -443,10 +463,64 @@ class AuthRepository:
             row = conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()
             return int(row["cnt"]) if row else 0
 
-    def count_admins(self) -> int:
+    def count_admins(self, *, active_only: bool = False) -> int:
+        sql = (
+            "SELECT COUNT(*) AS cnt FROM users WHERE role = 'Admin' AND is_disabled = 0"
+            if active_only
+            else "SELECT COUNT(*) AS cnt FROM users WHERE role = 'Admin'"
+        )
         with self._connect() as conn:
-            row = conn.execute("SELECT COUNT(*) AS cnt FROM users WHERE role = 'Admin'").fetchone()
+            row = conn.execute(sql).fetchone()
             return int(row["cnt"]) if row else 0
+
+    def set_user_disabled(self, user_id: int, disabled: bool) -> UserEntity | None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE users SET is_disabled = ? WHERE id = ?",
+                (1 if disabled else 0, int(user_id)),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+            return self._row_to_user(row)
+
+    def get_setting(self, key: str, default: str = "") -> str:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM app_settings WHERE key = ?", (key,)
+            ).fetchone()
+            return str(row["value"]) if row is not None else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO app_settings(key, value) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, str(value)),
+            )
+            conn.commit()
+
+    def get_dashboard_stats(self) -> dict[str, int]:
+        with self._connect() as conn:
+            u_row = conn.execute(
+                "SELECT COUNT(*) AS total, "
+                "SUM(CASE WHEN role = 'Admin' THEN 1 ELSE 0 END) AS admins, "
+                "SUM(CASE WHEN is_disabled = 1 THEN 1 ELSE 0 END) AS disabled "
+                "FROM users"
+            ).fetchone()
+            h_row = conn.execute(
+                "SELECT COUNT(*) AS jobs, "
+                "COALESCE(SUM(file_count), 0) AS files, "
+                "COALESCE(SUM(total_bytes), 0) AS bytes "
+                "FROM conversion_history"
+            ).fetchone()
+        return {
+            "total_users": int((u_row["total"] if u_row else 0) or 0),
+            "admin_users": int((u_row["admins"] if u_row else 0) or 0),
+            "disabled_users": int((u_row["disabled"] if u_row else 0) or 0),
+            "total_history_jobs": int((h_row["jobs"] if h_row else 0) or 0),
+            "total_history_files": int((h_row["files"] if h_row else 0) or 0),
+            "total_history_bytes": int((h_row["bytes"] if h_row else 0) or 0),
+        }
 
     def get_user_by_id(self, user_id: int) -> UserEntity | None:
         with self._connect() as conn:
@@ -694,6 +768,8 @@ class AuthService:
         if user is None or not verify_password(dto.password, user.password_hash):
             self._record_failure(rate_key)
             raise ValidationError("Email/tên đăng nhập hoặc mật khẩu không đúng.")
+        if user.is_disabled:
+            raise ValidationError("Tài khoản này đang bị Quản trị viên tạm khóa.")
 
         self._clear_failures(rate_key)
         token, ttl = self.tokens.create_token(
@@ -711,7 +787,7 @@ class AuthService:
         if payload is None:
             return None, None
         user = self.repo.get_user_by_id(int(payload["uid"]))
-        if user is None:
+        if user is None or user.is_disabled:
             return None, None
         refreshed: tuple[str, int] | None = None
         if needs_refresh or payload.get("role") != user.role:
@@ -780,13 +856,55 @@ class AuthService:
         role = "Admin" if raw_role.lower() == "admin" else "User" if raw_role.lower() == "user" else ""
         if role not in VALID_ROLES:
             raise ValidationError("Loại tài khoản không hợp lệ (chỉ chọn Admin hoặc User).")
-        entity = self.repo.create_user(
-            username=dto.username,
-            email=dto.email,
-            password_hash=hash_password(dto.password),
-            role=role,
-        )
+        try:
+            entity = self.repo.create_user(
+                username=dto.username,
+                email=dto.email,
+                password_hash=hash_password(dto.password),
+                role=role,
+            )
+        except sqlite3.IntegrityError as exc:
+            msg = str(exc).lower()
+            if "email" in msg:
+                raise ValidationError("Email này đã được sử dụng.", {"email": "Email đã tồn tại."}) from exc
+            if "username" in msg:
+                raise ValidationError("Tên người dùng này đã tồn tại.", {"username": "Tên người dùng đã tồn tại."}) from exc
+            raise ValidationError("Tài khoản đã tồn tại.") from exc
         return UserViewModel.from_entity(entity)
+
+    def set_user_disabled(self, actor_id: int, target_user_id: int, disabled: bool) -> UserViewModel:
+        if actor_id == target_user_id and disabled:
+            raise ValidationError("Bạn không thể tự khóa tài khoản đang đăng nhập.")
+        target = self.repo.get_user_by_id(target_user_id)
+        if target is None:
+            raise LookupError("Không tìm thấy người dùng.")
+        if target.role == "Admin" and disabled and self.repo.count_admins(active_only=True) <= 1:
+            raise ValidationError("Không thể khóa Quản trị viên hoạt động duy nhất của hệ thống.")
+        updated = self.repo.set_user_disabled(target_user_id, disabled)
+        if updated is None:
+            raise LookupError("Không tìm thấy người dùng.")
+        return UserViewModel.from_entity(updated)
+
+    def get_security_settings(self) -> dict[str, bool]:
+        env_req = os.environ.get("OFFICEFLOW_REQUIRE_AUTH", "").strip().lower()
+        if env_req in {"1", "true", "yes"}:
+            require_auth = True
+        else:
+            require_auth = self.repo.get_setting("require_auth", "0") == "1"
+        allow_reg = self.repo.get_setting("allow_registration", "1") != "0"
+        return {
+            "require_auth": require_auth,
+            "allow_registration": allow_reg,
+        }
+
+    def update_security_settings(
+        self, *, require_auth: bool | None = None, allow_registration: bool | None = None
+    ) -> dict[str, bool]:
+        if require_auth is not None:
+            self.repo.set_setting("require_auth", "1" if require_auth else "0")
+        if allow_registration is not None:
+            self.repo.set_setting("allow_registration", "1" if allow_registration else "0")
+        return self.get_security_settings()
 
     def delete_user(self, actor_id: int, target_user_id: int) -> bool:
         if actor_id == target_user_id:

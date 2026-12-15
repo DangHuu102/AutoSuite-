@@ -2505,3 +2505,143 @@ body {
   padding: 0.45rem 0.85rem;
   font-size: 0.86rem;
 }
+
+/* v0.7 Security PDF, Watermark, Job Chaining, Text Export & Admin Dashboard */
+html[data-mode="securitypdf"] {
+  --mode-accent: #0f766e;
+  --mode-accent-dark: #115e59;
+  --mode-accent-soft: #f0fdfa;
+  --mode-accent-border: #5eead4;
+  --mode-accent-ring: rgba(15, 118, 110, 0.14);
+}
+
+html[data-mode="watermarkpdf"] {
+  --mode-accent: #9333ea;
+  --mode-accent-dark: #7e22ce;
+  --mode-accent-soft: #faf5ff;
+  --mode-accent-border: #d8b4fe;
+  --mode-accent-ring: rgba(147, 51, 234, 0.14);
+}
+
+.extra-action-strip,
+.chain-action-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.72rem;
+  padding-top: 0.72rem;
+  border-top: 1px dashed #d1fae5;
+}
+
+.chain-label {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--muted);
+  margin-right: 0.15rem;
+}
+
+.chain-btn {
+  background: #fff;
+  border-color: #cbd5e1;
+}
+
+.chain-btn:hover {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+
+.admin-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 0.65rem;
+  margin: 0.75rem 0 0.9rem;
+}
+
+.stat-tile {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 0.72rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+}
+
+.stat-label {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--subtle);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.stat-value {
+  font-size: 1.18rem;
+  font-weight: 800;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-sub {
+  font-size: 0.77rem;
+  color: var(--muted);
+}
+
+.admin-security-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.4rem;
+  padding: 0.7rem 0.9rem;
+  border-radius: 12px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  margin-bottom: 0.85rem;
+}
+
+.role-badge.disabled {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+
+.chat-bubble-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.25rem;
+}
+
+.chat-copy-btn {
+  appearance: none;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: var(--muted);
+  border-radius: 6px;
+  padding: 0.12rem 0.45rem;
+  font-size: 0.72rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.chat-copy-btn:hover {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-color: #bfdbfe;
+}
+
+.history-reopen-btn {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #a7f3d0;
+}
+
+.history-expired-tag {
+  font-size: 0.74rem;
+  color: var(--subtle);
+  padding: 0.15rem 0.45rem;
+  border-radius: 6px;
+  background: #f1f5f9;
+}

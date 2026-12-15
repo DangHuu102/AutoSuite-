@@ -116,6 +116,9 @@ def create_batch_job(
     rotation: int = 0,
     split_each_page: bool = False,
     image_format: str = "png",
+    pdf_password: str = "",
+    watermark_text: str = "",
+    add_page_numbers: bool = False,
 ) -> BatchJob:
     """Copy selected uploads into isolated staging and run preflight checks."""
     if len(uploads) > MAX_FILES_PER_BATCH:
@@ -128,7 +131,16 @@ def create_batch_job(
         raise ValueError("Định dạng đầu ra không hợp lệ.")
     if word_mode not in {"layout", "ocr_text"}:
         word_mode = "layout"
-    if pdf_operation not in {"auto", "merge_pdf", "compress_pdf", "split_pdf", "pdf_to_img"}:
+    if pdf_operation not in {
+        "auto",
+        "merge_pdf",
+        "compress_pdf",
+        "split_pdf",
+        "pdf_to_img",
+        "protect_pdf",
+        "unlock_pdf",
+        "watermark_pdf",
+    }:
         pdf_operation = "auto"
     if pdf_operation == "pdf_to_img":
         target_format = "img"
@@ -168,6 +180,9 @@ def create_batch_job(
         rotation=int(rotation or 0) % 360,
         split_each_page=bool(split_each_page),
         image_format=img_fmt,
+        pdf_password=(pdf_password or "")[:100],
+        watermark_text=(watermark_text or "").strip()[:80],
+        add_page_numbers=bool(add_page_numbers),
     )
     job.staging_dir = create_batch_staging(job.batch_id)
     job.state = BatchState.PREFLIGHT
@@ -202,9 +217,26 @@ def create_batch_job(
                 source.byte_size = written_bytes
                 source.source_location = staged_path
                 apply_preflight(source)
+                if (
+                    pdf_operation == "unlock_pdf"
+                    and source.extension == ".pdf"
+                    and source.status is SourceStatus.SKIPPED
+                    and all(i.issue_code is IssueCode.PASSWORD_PROTECTED for i in source.issues)
+                ):
+                    source.status = SourceStatus.VALID
+                    source.issues.clear()
                 require_pdf_only = (
                     target_format == "docx"
-                    or pdf_operation in {"merge_pdf", "compress_pdf", "split_pdf", "pdf_to_img"}
+                    or pdf_operation
+                    in {
+                        "merge_pdf",
+                        "compress_pdf",
+                        "split_pdf",
+                        "pdf_to_img",
+                        "protect_pdf",
+                        "unlock_pdf",
+                        "watermark_pdf",
+                    }
                 )
                 if require_pdf_only and source.status is SourceStatus.VALID and source.extension != ".pdf":
                     source.status = SourceStatus.SKIPPED
@@ -214,6 +246,9 @@ def create_batch_job(
                         "compress_pdf": "Chế độ Nén PDF chỉ nhận tệp đầu vào là .pdf.",
                         "split_pdf": "Chế độ Tách / Xoay PDF chỉ nhận tệp đầu vào là .pdf.",
                         "pdf_to_img": "Chế độ PDF sang Ảnh chỉ nhận tệp đầu vào là .pdf.",
+                        "protect_pdf": "Chế độ Đặt mật khẩu PDF chỉ nhận tệp .pdf.",
+                        "unlock_pdf": "Chế độ Mở khóa PDF chỉ nhận tệp .pdf.",
+                        "watermark_pdf": "Chế độ Đóng dấu / Đánh số trang chỉ nhận tệp .pdf.",
                     }
                     source.issues.append(
                         ConversionIssue(
@@ -368,9 +403,25 @@ def convert_batch(
     def _is_cancelled() -> bool:
         return cancel_event is not None and cancel_event.is_set()
 
-    # Dedicated PDF Toolkit Operations (Merge PDF, Compress PDF, Split/Rotate PDF, PDF->Images)
-    if job.pdf_operation in {"merge_pdf", "compress_pdf", "split_pdf", "pdf_to_img"}:
-        from .pdf_tools import compress_pdf, merge_pdfs, pdf_to_images, split_or_rotate_pdf
+    # Dedicated PDF Toolkit Operations
+    if job.pdf_operation in {
+        "merge_pdf",
+        "compress_pdf",
+        "split_pdf",
+        "pdf_to_img",
+        "protect_pdf",
+        "unlock_pdf",
+        "watermark_pdf",
+    }:
+        from .pdf_tools import (
+            compress_pdf,
+            merge_pdfs,
+            pdf_to_images,
+            protect_pdf,
+            split_or_rotate_pdf,
+            stamp_pdf,
+            unlock_pdf,
+        )
 
         if job.pdf_operation == "merge_pdf" and sources:
             out_dir = source_output_dir(job.staging_dir, "merged-pdf")
@@ -435,6 +486,34 @@ def convert_batch(
                             split_each_page=job.split_each_page,
                             base_stem=stem,
                         )
+                    elif job.pdf_operation == "protect_pdf":
+                        items = [
+                            protect_pdf(
+                                source.source_location,
+                                out_dir / "protected.pdf",
+                                password=job.pdf_password,
+                                suggested_name=f"{stem}-khoa.pdf",
+                            )
+                        ]
+                    elif job.pdf_operation == "unlock_pdf":
+                        items = [
+                            unlock_pdf(
+                                source.source_location,
+                                out_dir / "unlocked.pdf",
+                                password=job.pdf_password,
+                                suggested_name=f"{stem}-mo-khoa.pdf",
+                            )
+                        ]
+                    elif job.pdf_operation == "watermark_pdf":
+                        items = [
+                            stamp_pdf(
+                                source.source_location,
+                                out_dir / "stamped.pdf",
+                                watermark_text=job.watermark_text,
+                                add_page_numbers=job.add_page_numbers,
+                                suggested_name=f"{stem}-dong-dau.pdf",
+                            )
+                        ]
                     else:
                         items = pdf_to_images(
                             source.source_location,

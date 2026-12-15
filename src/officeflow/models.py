@@ -108,12 +108,15 @@ class BatchJob:
     merged_pdf_name: str = "Anh-gop.pdf"
     target_format: str = "pdf"
     word_mode: str = "layout"
-    pdf_operation: str = "auto"  # auto | merge_pdf | compress_pdf | split_pdf | pdf_to_img
+    pdf_operation: str = "auto"  # auto | merge_pdf | compress_pdf | split_pdf | pdf_to_img | protect_pdf | unlock_pdf | watermark_pdf
     compress_level: str = "balanced"  # balanced | strong
     page_ranges: str = ""
     rotation: int = 0
     split_each_page: bool = False
     image_format: str = "png"
+    pdf_password: str = ""
+    watermark_text: str = ""
+    add_page_numbers: bool = False
 
     @property
     def source_count(self) -> int:

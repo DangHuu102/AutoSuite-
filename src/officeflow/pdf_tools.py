@@ -483,3 +483,189 @@ def pdf_to_images(
         pdf_doc.close()
 
     return results
+
+
+def protect_pdf(
+    source_path: Path,
+    output_path: Path,
+    *,
+    password: str,
+    suggested_name: str | None = None,
+) -> PdfToolOutput:
+    """Encrypt a PDF with AES-256 password protection."""
+    pw = (password or "").strip()
+    if not pw:
+        raise ConversionError("Vui lòng nhập mật khẩu để khóa tệp PDF.")
+    if len(pw) > 100:
+        raise ConversionError("Mật khẩu bảo vệ PDF tối đa 100 ký tự.")
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        reader = PdfReader(str(source_path), strict=False)
+        if reader.is_encrypted:
+            raise ConversionError(
+                "Tệp PDF này đã được đặt mật khẩu sẵn. Hãy dùng chức năng Mở khóa trước.",
+                IssueCode.PASSWORD_PROTECTED,
+            )
+        page_count = len(reader.pages)
+        if page_count < 1:
+            raise ConversionError("PDF không có trang hợp lệ.")
+        writer = PdfWriter()
+        for page in reader.pages:
+            writer.add_page(page)
+        try:
+            writer.encrypt(pw, algorithm="AES-256")
+        except TypeError:
+            writer.encrypt(pw)
+        with output_path.open("wb") as handle:
+            writer.write(handle)
+    except ConversionError:
+        raise
+    except (OSError, PdfReadError, ValueError) as exc:
+        raise ConversionError("Không thể đặt mật khẩu cho tệp PDF này.") from exc
+
+    return PdfToolOutput(
+        path=output_path,
+        suggested_name=suggested_name or f"{source_path.stem}-khoa.pdf",
+        page_count=page_count,
+        byte_size=output_path.stat().st_size,
+        detail_label="Đã khóa mật khẩu AES-256",
+    )
+
+
+def unlock_pdf(
+    source_path: Path,
+    output_path: Path,
+    *,
+    password: str = "",
+    suggested_name: str | None = None,
+) -> PdfToolOutput:
+    """Decrypt a password-protected PDF and save an unlocked copy."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    was_encrypted = False
+    try:
+        reader = PdfReader(str(source_path), strict=False)
+        if reader.is_encrypted:
+            was_encrypted = True
+            pw = password or ""
+            ok = reader.decrypt(pw)
+            if not ok:
+                raise ConversionError(
+                    "Mật khẩu mở khóa PDF không đúng. Vui lòng kiểm tra và thử lại.",
+                    IssueCode.PASSWORD_PROTECTED,
+                )
+        page_count = len(reader.pages)
+        if page_count < 1:
+            raise ConversionError("PDF không có trang hợp lệ.")
+        writer = PdfWriter()
+        for page in reader.pages:
+            writer.add_page(page)
+        with output_path.open("wb") as handle:
+            writer.write(handle)
+    except ConversionError:
+        raise
+    except (OSError, PdfReadError, ValueError) as exc:
+        raise ConversionError("Không thể mở khóa tệp PDF này.") from exc
+
+    return PdfToolOutput(
+        path=output_path,
+        suggested_name=suggested_name or f"{source_path.stem}-mo-khoa.pdf",
+        page_count=page_count,
+        byte_size=output_path.stat().st_size,
+        detail_label="Đã gỡ mật khẩu PDF" if was_encrypted else "Tệp không có mật khẩu",
+    )
+
+
+def _find_unicode_ttf() -> str | None:
+    candidates = [
+        Path("C:/Windows/Fonts/arial.ttf"),
+        Path("C:/Windows/Fonts/segoeui.ttf"),
+        Path("C:/Windows/Fonts/tahoma.ttf"),
+        Path("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),
+    ]
+    for path in candidates:
+        if path.is_file():
+            return str(path)
+    return None
+
+
+def stamp_pdf(
+    source_path: Path,
+    output_path: Path,
+    *,
+    watermark_text: str = "",
+    add_page_numbers: bool = False,
+    opacity: float = 0.22,
+    suggested_name: str | None = None,
+) -> PdfToolOutput:
+    """Apply diagonal Vietnamese Unicode watermark and/or bottom page numbers to a PDF."""
+    import pymupdf as fitz
+
+    wm = (watermark_text or "").strip()[:80]
+    if not wm and not add_page_numbers:
+        raise ConversionError("Hãy nhập chữ đóng dấu chìm hoặc chọn Đánh số trang.")
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    font_path = _find_unicode_ttf()
+    alpha = max(0.08, min(0.6, float(opacity or 0.22)))
+
+    try:
+        doc = fitz.open(str(source_path))
+    except Exception as exc:
+        raise ConversionError("Không mở được tệp PDF để đóng dấu / đánh số trang.") from exc
+
+    try:
+        if doc.is_encrypted:
+            raise ConversionError(
+                "PDF đang bị khóa mật khẩu. Hãy mở khóa trước khi đóng dấu.",
+                IssueCode.PASSWORD_PROTECTED,
+            )
+        total = len(doc)
+        if total < 1:
+            raise ConversionError("PDF không có trang hợp lệ.")
+
+        font_obj = fitz.Font(fontfile=font_path) if font_path else fitz.Font("helv")
+
+        for idx in range(total):
+            page = doc[idx]
+            rect = page.rect
+            if wm:
+                fontsize = max(20.0, min(54.0, min(rect.width, rect.height) / max(len(wm) * 0.52, 9.0)))
+                tw = fitz.TextWriter(rect, opacity=alpha, color=(0.35, 0.42, 0.55))
+                text_w = font_obj.text_length(wm, fontsize=fontsize)
+                center = fitz.Point(rect.width / 2.0, rect.height / 2.0)
+                origin = fitz.Point(center.x - text_w / 2.0, center.y + fontsize * 0.35)
+                tw.append(origin, wm, font=font_obj, fontsize=fontsize)
+                tw.write_text(page, morph=(center, fitz.Matrix(-38)))
+
+            if add_page_numbers:
+                label = f"Trang {idx + 1} / {total}"
+                num_size = 10.0
+                tw_num = fitz.TextWriter(rect, opacity=0.85, color=(0.28, 0.34, 0.42))
+                lbl_w = font_obj.text_length(label, fontsize=num_size)
+                pos = fitz.Point((rect.width - lbl_w) / 2.0, rect.height - 18.0)
+                tw_num.append(pos, label, font=font_obj, fontsize=num_size)
+                tw_num.write_text(page)
+
+        doc.save(str(output_path), garbage=3, deflate=True)
+    except ConversionError:
+        raise
+    except Exception as exc:
+        raise ConversionError("Không thể đóng dấu hoặc đánh số trang cho tệp PDF này.") from exc
+    finally:
+        doc.close()
+
+    parts: list[str] = []
+    if wm:
+        parts.append(f'Dấu chìm "{wm}"')
+    if add_page_numbers:
+        parts.append(f"Đánh số {total} trang")
+    return PdfToolOutput(
+        path=output_path,
+        suggested_name=suggested_name or f"{source_path.stem}-dong-dau.pdf",
+        page_count=total,
+        byte_size=output_path.stat().st_size,
+        detail_label=" · ".join(parts),
+    )

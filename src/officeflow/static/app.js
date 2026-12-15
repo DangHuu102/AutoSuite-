@@ -1111,6 +1111,12 @@
       els.btnStartConvert.textContent = `Tách / Xoay PDF ngay${countLabel}`;
     } else if (route.pdfOperation === "pdf_to_img") {
       els.btnStartConvert.textContent = `Xuất PDF sang ảnh ${state.imageFormat.toUpperCase()}${countLabel}`;
+    } else if (route.pdfOperation === "protect_pdf") {
+      els.btnStartConvert.textContent = `Đặt mật khẩu bảo vệ PDF${countLabel}`;
+    } else if (route.pdfOperation === "unlock_pdf") {
+      els.btnStartConvert.textContent = `Mở khóa mật khẩu PDF${countLabel}`;
+    } else if (route.pdfOperation === "watermark_pdf") {
+      els.btnStartConvert.textContent = `Đóng dấu / Đánh số trang PDF${countLabel}`;
     } else if (route.mergeImages) {
       els.btnStartConvert.textContent = `Ghép ${route.imageCount} ảnh thành 1 PDF chuẩn A4`;
     } else {
@@ -1149,13 +1155,19 @@
       !inspected.fatalInvalid &&
       !inspected.route.switchSuggestion &&
       !inspected.route.allowReorder &&
-      inspected.route.pdfOperation !== "split_pdf";
+      !["split_pdf", "protect_pdf", "unlock_pdf", "watermark_pdf"].includes(
+        inspected.route.pdfOperation
+      );
     if (shouldAutostart) {
       setTimeout(() => {
         if (!els.viewUpload.hidden && state.files.length > 0) {
           startConversion();
         }
       }, 220);
+    } else if (els.stagedPanel && !els.stagedPanel.hidden) {
+      try {
+        els.stagedPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      } catch (_) {}
     }
   }
 
@@ -1372,6 +1384,25 @@
       }, 180);
     };
 
+    const applySnapshotUpdate = (snap) => {
+      if (finished || !snap) return;
+      if (snap.status === "review" || snap.status === "failed" || snap.status === "cancelled") {
+        onJobFinished(snap);
+        return;
+      }
+      if (snap.sources) renderProgressChecklist(snap.sources);
+      if (snap.progress) {
+        const p = snap.progress;
+        const mappedPct = 28 + Math.round(((p.percent || 15) / 100) * 68);
+        updateProgressUI(
+          mappedPct,
+          "Đang xử lý tài liệu…",
+          null,
+          p.total > 0 ? `Đang xử lý ${p.completed}/${p.total}: ${p.current_file || ""}` : ""
+        );
+      }
+    };
+
     if (window.EventSource) {
       const sse = new EventSource(`/api/jobs/${jobId}/events`);
       state.activeSse = sse;
@@ -1406,51 +1437,82 @@
         if (finished) return;
         try { sse.close(); } catch (_) {}
         state.activeSse = null;
-        startFallbackPolling(jobId, onJobFinished);
+        startFallbackPolling(jobId, onJobFinished, applySnapshotUpdate);
       };
+
+      // Safety heartbeat poll while SSE is open (protects against proxy/antivirus SSE buffering)
+      let heartbeatErrors = 0;
+      state.pollTimer = setInterval(async () => {
+        if (finished) return;
+        const res = await fetchJobSnapshotDetailed(jobId);
+        if (res.ok) {
+          heartbeatErrors = 0;
+          applySnapshotUpdate(res.data);
+        } else if (res.fatal) {
+          cleanupActiveTransport();
+          navigateView("upload", true);
+          showToast("Lô chuyển đổi không còn tồn tại hoặc đã bị hủy.", true);
+        } else {
+          heartbeatErrors++;
+          if (heartbeatErrors >= 8) {
+            cleanupActiveTransport();
+            navigateView("upload", true);
+            showToast("Mất kết nối tới máy chủ AutoSuite. Vui lòng thử lại.", true);
+          }
+        }
+      }, 2200);
     } else {
-      startFallbackPolling(jobId, onJobFinished);
+      startFallbackPolling(jobId, onJobFinished, applySnapshotUpdate);
     }
   }
 
-  function startFallbackPolling(jobId, onDone) {
+  function startFallbackPolling(jobId, onDone, onUpdate) {
     if (state.pollTimer) clearInterval(state.pollTimer);
+    let transientErrors = 0;
     state.pollTimer = setInterval(async () => {
-      const ok = await fetchJobSnapshot(jobId, (snap) => {
+      const res = await fetchJobSnapshotDetailed(jobId);
+      if (res.ok) {
+        transientErrors = 0;
+        const snap = res.data;
         if (snap.status === "review" || snap.status === "failed" || snap.status === "cancelled") {
           onDone(snap);
-        } else {
-          if (snap.sources) renderProgressChecklist(snap.sources);
-          if (snap.progress) {
-            const p = snap.progress;
-            const mappedPct = 28 + Math.round(((p.percent || 15) / 100) * 68);
-            updateProgressUI(
-              mappedPct,
-              "Đang xử lý tài liệu…",
-              null,
-              p.total > 0 ? `Đang xử lý ${p.completed}/${p.total}: ${p.current_file || ""}` : ""
-            );
-          }
+        } else if (onUpdate) {
+          onUpdate(snap);
         }
-      });
-      if (!ok) {
+      } else if (res.fatal) {
         cleanupActiveTransport();
         navigateView("upload", true);
         showToast("Lô chuyển đổi không còn tồn tại hoặc đã bị hủy.", true);
+      } else {
+        transientErrors++;
+        if (transientErrors >= 8) {
+          cleanupActiveTransport();
+          navigateView("upload", true);
+          showToast("Mất kết nối tới máy chủ AutoSuite. Vui lòng thử lại.", true);
+        }
       }
-    }, 450);
+    }, 650);
+  }
+
+  async function fetchJobSnapshotDetailed(jobId) {
+    try {
+      const res = await fetch(`/api/jobs/${jobId}`, { cache: "no-store" });
+      if (res.status === 404 || res.status === 401 || res.status === 403) {
+        return { ok: false, fatal: true, data: null };
+      }
+      if (!res.ok) return { ok: false, fatal: false, data: null };
+      const data = await res.json();
+      return { ok: true, fatal: false, data };
+    } catch (_) {
+      return { ok: false, fatal: false, data: null };
+    }
   }
 
   async function fetchJobSnapshot(jobId, callback) {
-    try {
-      const res = await fetch(`/api/jobs/${jobId}`, { cache: "no-store" });
-      if (!res.ok) return false;
-      const data = await res.json();
-      callback(data);
-      return true;
-    } catch (_) {
-      return false;
-    }
+    const res = await fetchJobSnapshotDetailed(jobId);
+    if (!res.ok || !res.data) return false;
+    callback(res.data);
+    return true;
   }
 
   function buildSingleDownloadUrl(jobId, outputId, finalName) {

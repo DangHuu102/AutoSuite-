@@ -143,6 +143,15 @@ def _allowed_hosts() -> set[str]:
     return set(_DEFAULT_LOCAL_HOSTS) | extra
 
 
+def _normalize_netloc(netloc: str, scheme: str = "") -> str:
+    value = (netloc or "").strip().lower()
+    if scheme == "https" and value.endswith(":443"):
+        return value[:-4]
+    if scheme == "http" and value.endswith(":80"):
+        return value[:-3]
+    return value
+
+
 def _extract_hostname(netloc: str) -> str:
     value = (netloc or "").strip().lower()
     if not value or "@" in value or any(ch.isspace() for ch in value):
@@ -207,7 +216,9 @@ class LocalOriginMiddleware(BaseHTTPMiddleware):
                     return JSONResponse(
                         {"error": "Origin không hợp lệ."}, status_code=403
                     )
-                if parsed.netloc.lower() != host_header.lower():
+                if _normalize_netloc(parsed.netloc, parsed.scheme) != _normalize_netloc(
+                    host_header, parsed.scheme
+                ):
                     return JSONResponse(
                         {"error": "Origin không khớp với Host."}, status_code=403
                     )
@@ -1062,7 +1073,7 @@ async def api_create_job(request: Request) -> Response:
     try:
         async with request.form(
             max_files=_MAX_FILES,
-            max_fields=32,
+            max_fields=128,
             max_part_size=65_536,
         ) as form:
             uploads = [item for item in form.getlist("files") if hasattr(item, "read")]

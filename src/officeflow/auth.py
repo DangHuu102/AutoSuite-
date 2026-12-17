@@ -1222,6 +1222,12 @@ class AuthService:
         sec = self.get_security_settings()
         email_verified = False
         if sec.get("email_otp_required"):
+            if not sec.get("smtp_configured"):
+                raise ValidationError(
+                    "Hệ thống bắt buộc xác minh mã OTP qua Gmail, nhưng Quản trị viên chưa cấu hình Gmail SMTP. "
+                    "Hãy vào Quản trị → Cấu hình Gmail gửi mã OTP để kích hoạt.",
+                    {"otp_code": "Chưa cấu hình Gmail SMTP để gửi mã xác minh."},
+                )
             self.verify_email_otp(dto.email, "register", dto.otp_code)
             email_verified = True
 
@@ -1409,7 +1415,7 @@ class AuthService:
             "allow_registration": allow_reg,
             "smtp_configured": smtp_configured,
             "require_email_otp": require_email_otp,
-            "email_otp_required": bool(require_email_otp and smtp_configured),
+            "email_otp_required": bool(require_email_otp),
         }
 
     def update_security_settings(

@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>AutoSuite — Chuyển đổi PDF, Word &amp; OCR tốc độ cao</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%232563eb'/%3E%3Cpath d='M10 11h10l6 6v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z' fill='%23fff'/%3E%3Cpath d='M20 11v6h6' fill='%2393c5fd'/%3E%3Cpath d='M12 21h10M12 17h6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=16">
+  <link rel="stylesheet" href="/static/styles.css?v=17">
 </head>
 <body>
   <div id="drag-overlay" class="drag-overlay" hidden aria-hidden="true">
@@ -617,6 +617,10 @@
             <p>Đăng ký nhanh miễn phí để lưu lịch sử chuyển đổi tài liệu của bạn.</p>
           </div>
 
+          <div id="signup-smtp-warning" class="alert alert-warning" hidden>
+            Hệ thống bắt buộc xác minh mã OTP Gmail khi đăng ký, nhưng Quản trị viên chưa cấu hình Gmail SMTP (vào <strong>Quản trị → Cấu hình Gmail gửi mã OTP</strong> để điền Gmail &amp; App Password 16 ký tự).
+          </div>
+
           <div class="form-field">
             <label for="signup-username">Tên người dùng</label>
             <input type="text" id="signup-username" autocomplete="username" minlength="3" maxlength="40" required placeholder="vd: Nguyễn Văn An">
@@ -987,6 +991,6 @@
     </section>
   </div>
 
-  <script src="/static/app.js?v=16" defer></script>
+  <script src="/static/app.js?v=17" defer></script>
 </body>
 </html>

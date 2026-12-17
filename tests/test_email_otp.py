@@ -40,6 +40,21 @@ class TestEmailOtpUnit(unittest.TestCase):
         self.assertEqual(cfg.password, "abcdefghijklmnop")
 
     def test_signup_otp_lifecycle_cooldown_attempts_and_single_use(self) -> None:
+        # Without SMTP, enabling require_email_otp must fail-closed (block fake signups!)
+        self.svc.update_security_settings(require_email_otp=True)
+        with self.assertRaises(ValidationError):
+            self.svc.register(
+                RegisterInputModel.from_dict(
+                    {
+                        "username": "fakeuser",
+                        "email": "fake@gmail.com",
+                        "password": "Password123",
+                        "confirm_password": "Password123",
+                    }
+                )
+            )
+        self.assertIsNone(self.svc.repo.get_user_by_identifier("fake@gmail.com"))
+
         # Configure SMTP -> auto-requires OTP
         self.svc.update_smtp_config(
             username="sender@gmail.com",

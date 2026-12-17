@@ -91,6 +91,7 @@
     errLoginIdentifier: $("err-login-identifier"),
     errLoginPassword: $("err-login-password"),
     formSignup: $("form-signup"),
+    signupSmtpWarning: $("signup-smtp-warning"),
     signupUsername: $("signup-username"),
     signupEmail: $("signup-email"),
     btnSendSignupOtp: $("btn-send-signup-otp"),
@@ -585,10 +586,12 @@
   function updateAuthOtpVisibility() {
     const cap = state.capabilities || {};
     const needOtp = Boolean(cap.email_otp_required);
+    const smtpOk = Boolean(cap.smtp_configured);
     if (els.btnSendSignupOtp) els.btnSendSignupOtp.hidden = !needOtp;
     if (els.signupOtpField) els.signupOtpField.hidden = !needOtp;
+    if (els.signupSmtpWarning) els.signupSmtpWarning.hidden = !(needOtp && !smtpOk);
     if (els.forgotSmtpWarning) {
-      els.forgotSmtpWarning.hidden = Boolean(cap.smtp_configured);
+      els.forgotSmtpWarning.hidden = smtpOk;
     }
   }
 

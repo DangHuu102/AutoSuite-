@@ -4082,7 +4082,7 @@
       bubble.appendChild(row);
     }
     const body = document.createElement("div");
-    if (role === "assistant") renderFormattedChatText(body, text || "");
+    if (role === "assistant") renderSafeChatText(body, text || "");
     else body.textContent = text || "";
     bubble.appendChild(body);
     els.fchatMessages.appendChild(bubble);
@@ -4150,7 +4150,7 @@
             ui.metaEl.textContent = payload.engine_label;
           } else if (evName === "delta" && payload.text) {
             full += payload.text;
-            renderFormattedChatText(ui.body, full);
+            renderSafeChatText(ui.body, full);
             els.fchatMessages.scrollTop = els.fchatMessages.scrollHeight;
           } else if (evName === "error" && payload.error) {
             ui.bubble.className = "chat-bubble error";

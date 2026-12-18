@@ -479,7 +479,7 @@ class _RejectRedirects(urllib.request.HTTPRedirectHandler):
 
 
 def _stream_ollama(
-    model: str, messages: list[dict[str, str]], timeout: float = 90.0
+    model: str, messages: list[dict[str, str]], timeout: float = 25.0
 ) -> Iterator[str]:
     payload = json.dumps(
         {
@@ -487,7 +487,8 @@ def _stream_ollama(
             "messages": messages,
             "stream": True,
             "think": False,
-            "options": {"temperature": 0.2, "num_predict": 700},
+            "keep_alive": "10m",
+            "options": {"temperature": 0.2, "num_predict": 512, "num_ctx": 4096},
         },
         ensure_ascii=False,
     ).encode("utf-8")
@@ -778,6 +779,29 @@ def _instant_help_answer(question: str) -> str:
     )
 
 
+def _is_autosuite_guide_question(question: str) -> bool:
+    q = _fold_ascii(question)
+    guide_triggers = (
+        "huong dan",
+        "lam sao",
+        "cach chuyen",
+        "cach nen",
+        "cach tach",
+        "cach ghep",
+        "o dau",
+        "word sang pdf",
+        "pdf sang word",
+        "anh chup sang pdf",
+        "quen mat khau",
+        "ma otp",
+        "khoa pdf",
+        "mo khoa pdf",
+        "dong dau",
+        "autosuite",
+    )
+    return any(t in q for t in guide_triggers)
+
+
 def stream_assistant_reply(
     question: str,
     history: Sequence[dict[str, str]] | None = None,
@@ -791,6 +815,18 @@ def stream_assistant_reply(
     clean_q = (question or "").strip()[:MAX_USER_MESSAGE_CHARS]
     if not clean_q:
         raise ValueError("Vui lòng nhập câu hỏi hoặc yêu cầu.")
+
+    # Instant (< 10 ms) answer for AutoSuite how-to questions even if Ollama is cold on CPU
+    if _is_autosuite_guide_question(clean_q) and not _SUMMARY_INTENT_RE.search(clean_q):
+        return (
+            {
+                "engine": "instant_help",
+                "engine_label": "Trợ lý AutoSuite (Tức thì)",
+                "cited_pages": [],
+                "has_text": True,
+            },
+            iter([_instant_help_answer(clean_q)]),
+        )
 
     if pages:
         return stream_document_answer(
@@ -822,7 +858,7 @@ def stream_assistant_reply(
             def _gen() -> Iterator[str]:
                 yielded = False
                 try:
-                    for tok in _stream_ollama(model, messages):
+                    for tok in _stream_ollama(model, messages, timeout=18.0):
                         yielded = True
                         yield tok
                 except Exception:

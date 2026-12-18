@@ -2333,12 +2333,12 @@
       els.docChatEnginePill.className = "doc-chat-engine-pill";
       if (info.active_mode === "ollama") {
         els.docChatEnginePill.classList.add("local");
-        els.docChatEnginePill.textContent = `● ${info.label}`;
+        els.docChatEnginePill.textContent = "● Trợ lý AI sẵn sàng";
       } else if (info.active_mode === "openai") {
         els.docChatEnginePill.classList.add("cloud");
-        els.docChatEnginePill.textContent = `● ${info.label}`;
+        els.docChatEnginePill.textContent = "● Trợ lý AI sẵn sàng";
       } else {
-        els.docChatEnginePill.textContent = `● ${info.label || "Trích xuất nhanh cục bộ"}`;
+        els.docChatEnginePill.textContent = "● Trợ lý nhanh sẵn sàng";
       }
       if (els.docChatCloudWrap) {
         els.docChatCloudWrap.hidden = !(info.openai_ready && !info.preferred_ollama_model);
@@ -2351,7 +2351,7 @@
   }
 
   function appendFormattedInline(parent, text) {
-    const tokenRe = /(\*\*[^*]+\*\*|\[Trang\s+\d+\]|_[^_]+_)/g;
+    const tokenRe = /(\*\*[^*]+\*\*|\[Trang\s+\d+\]|_[^_]+_|\*[^*\n]+\*)/g;
     let lastIdx = 0;
     let match;
     while ((match = tokenRe.exec(text)) !== null) {
@@ -2368,7 +2368,7 @@
         badge.className = "chat-cite-badge";
         badge.textContent = tok;
         parent.appendChild(badge);
-      } else if (tok.startsWith("_") && tok.endsWith("_")) {
+      } else if ((tok.startsWith("_") && tok.endsWith("_")) || (tok.startsWith("*") && tok.endsWith("*"))) {
         const em = document.createElement("em");
         em.textContent = tok.slice(1, -1);
         parent.appendChild(em);
@@ -2475,30 +2475,12 @@
     }
   }
 
-  function appendChatBubble(role, text, metaLabel) {
+  function appendChatBubble(role, text, _metaLabel) {
     const empty = els.docChatMessages.querySelector(".chat-empty-hint");
     if (empty) empty.remove();
 
     const bubble = document.createElement("div");
     bubble.className = `chat-bubble ${role}`;
-
-    let metaEl = null;
-    let copyBtn = null;
-    if (role === "assistant") {
-      const row = document.createElement("div");
-      row.className = "chat-bubble-meta-row";
-      metaEl = document.createElement("div");
-      metaEl.className = "chat-bubble-meta";
-      metaEl.style.marginBottom = "0";
-      metaEl.textContent = metaLabel || "Trợ lý tài liệu";
-      copyBtn = document.createElement("button");
-      copyBtn.type = "button";
-      copyBtn.className = "chat-copy-btn";
-      copyBtn.textContent = "Sao chép";
-      copyBtn.hidden = true;
-      row.append(metaEl, copyBtn);
-      bubble.appendChild(row);
-    }
 
     const body = document.createElement("div");
     if (role === "user") {
@@ -2509,7 +2491,7 @@
     bubble.appendChild(body);
     els.docChatMessages.appendChild(bubble);
     els.docChatMessages.scrollTop = els.docChatMessages.scrollHeight;
-    return { bubble, metaEl, copyBtn, body };
+    return { bubble, metaEl: null, copyBtn: null, body };
   }
 
   function setupDocChatForJob(job, outputs, eligible) {
@@ -4058,36 +4040,19 @@
     if (els.inputFchat) els.inputFchat.disabled = false;
   }
 
-  function appendFloatingBubble(role, text, metaLabel) {
+  function appendFloatingBubble(role, text, _metaLabel) {
     if (!els.fchatMessages) return null;
     const empty = els.fchatMessages.querySelector(".chat-empty-hint");
     if (empty) empty.remove();
     const bubble = document.createElement("div");
     bubble.className = `chat-bubble ${role}`;
-    let metaEl = null;
-    let copyBtn = null;
-    if (role === "assistant") {
-      const row = document.createElement("div");
-      row.className = "chat-bubble-meta-row";
-      metaEl = document.createElement("div");
-      metaEl.className = "chat-bubble-meta";
-      metaEl.style.marginBottom = "0";
-      metaEl.textContent = metaLabel || "Trợ lý AI";
-      copyBtn = document.createElement("button");
-      copyBtn.type = "button";
-      copyBtn.className = "chat-copy-btn";
-      copyBtn.textContent = "Sao chép";
-      copyBtn.hidden = true;
-      row.append(metaEl, copyBtn);
-      bubble.appendChild(row);
-    }
     const body = document.createElement("div");
     if (role === "assistant") renderSafeChatText(body, text || "");
     else body.textContent = text || "";
     bubble.appendChild(body);
     els.fchatMessages.appendChild(bubble);
     els.fchatMessages.scrollTop = els.fchatMessages.scrollHeight;
-    return { bubble, metaEl, copyBtn, body };
+    return { bubble, metaEl: null, copyBtn: null, body };
   }
 
   async function sendFloatingChat(rawText) {

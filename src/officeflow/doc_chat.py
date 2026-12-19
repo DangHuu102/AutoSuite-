@@ -130,8 +130,140 @@ def _escape_for_prompt(text: str) -> str:
     )
 
 
+def _ocr_image_bytes(img_bytes: bytes, lang: str = "vie+eng") -> str:
+    """Fast local Tesseract OCR on PNG/JPEG bytes for scanned PDFs and image attachments."""
+    import subprocess
+    from .ocr import find_tesseract
+
+    tess = find_tesseract()
+    if not tess:
+        return ""
+    try:
+        proc = subprocess.run(
+            [tess, "stdin", "stdout", "-l", lang, "--psm", "6"],
+            input=img_bytes,
+            capture_output=True,
+            timeout=20,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if proc.returncode != 0:
+            return ""
+        raw = proc.stdout.decode("utf-8", errors="replace").strip()
+        raw = re.sub(r"[ \t]+", " ", raw)
+        return re.sub(r"\n{3,}", "\n\n", raw).strip()
+    except Exception:
+        return ""
+
+
+def _extract_pptx_pages(file_path: Path) -> list[PageChunk]:
+    """Zero-dependency OOXML PowerPoint (.pptx) text extractor (1 slide = 1 page)."""
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    pages: list[PageChunk] = []
+    try:
+        with zipfile.ZipFile(str(file_path), "r") as zf:
+            slide_names = [
+                n for n in zf.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)
+            ]
+            slide_names.sort(key=lambda s: int(re.search(r"(\d+)\.xml$", s).group(1)))  # type: ignore[union-attr]
+            for idx, sname in enumerate(slide_names[:MAX_PAGES_INDEXED], start=1):
+                xml_bytes = zf.read(sname)
+                if len(xml_bytes) > 5 * 1024 * 1024:
+                    continue
+                root = ET.fromstring(xml_bytes)
+                lines: list[str] = []
+                for elem in root.iter():
+                    if elem.tag.endswith("}p"):
+                        parts = [
+                            t.text.strip()
+                            for t in elem.iter()
+                            if t.tag.endswith("}t") and t.text and t.text.strip()
+                        ]
+                        if parts:
+                            lines.append(" ".join(parts))
+                txt = "\n".join(lines).strip()
+                if txt:
+                    pages.append(PageChunk(page_num=idx, text=txt[:MAX_CHARS_PER_PAGE]))
+    except Exception:
+        return []
+    return pages
+
+
+def _extract_xlsx_pages(file_path: Path) -> list[PageChunk]:
+    """Zero-dependency OOXML Excel (.xlsx) sheet text extractor (1 sheet = 1 page)."""
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    pages: list[PageChunk] = []
+    try:
+        with zipfile.ZipFile(str(file_path), "r") as zf:
+            shared: list[str] = []
+            if "xl/sharedStrings.xml" in zf.namelist():
+                ss_bytes = zf.read("xl/sharedStrings.xml")
+                if len(ss_bytes) <= 10 * 1024 * 1024:
+                    ss_root = ET.fromstring(ss_bytes)
+                    for si in ss_root.iter():
+                        if si.tag.endswith("}si"):
+                            txt = "".join(
+                                (t.text or "") for t in si.iter() if t.tag.endswith("}t")
+                            ).strip()
+                            shared.append(txt)
+            sheet_names = [
+                n for n in zf.namelist() if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)
+            ]
+            sheet_names.sort(key=lambda s: int(re.search(r"(\d+)\.xml$", s).group(1)))  # type: ignore[union-attr]
+            for idx, sh in enumerate(sheet_names[:MAX_PAGES_INDEXED], start=1):
+                sh_bytes = zf.read(sh)
+                if len(sh_bytes) > 8 * 1024 * 1024:
+                    continue
+                sh_root = ET.fromstring(sh_bytes)
+                row_lines: list[str] = []
+                for row in sh_root.iter():
+                    if not row.tag.endswith("}row"):
+                        continue
+                    cells: list[str] = []
+                    for c in row:
+                        if not c.tag.endswith("}c"):
+                            continue
+                        ctype = c.attrib.get("t", "")
+                        val = ""
+                        if ctype == "s":
+                            v_el = next((ch for ch in c if ch.tag.endswith("}v")), None)
+                            if v_el is not None and v_el.text and v_el.text.isdigit():
+                                s_idx = int(v_el.text)
+                                if 0 <= s_idx < len(shared):
+                                    val = shared[s_idx]
+                        elif ctype == "inlineStr":
+                            val = "".join(
+                                (t.text or "") for t in c.iter() if t.tag.endswith("}t")
+                            ).strip()
+                        else:
+                            v_el = next((ch for ch in c if ch.tag.endswith("}v")), None)
+                            if v_el is not None and v_el.text:
+                                val = v_el.text.strip()
+                        if val:
+                            cells.append(val)
+                    if cells:
+                        row_lines.append(" | ".join(cells))
+                    if len(row_lines) >= 120:
+                        break
+                txt = "\n".join(row_lines).strip()
+                if txt:
+                    pages.append(
+                        PageChunk(
+                            page_num=idx,
+                            text=(f"[Trang tính {idx}]\n{txt}")[:MAX_CHARS_PER_PAGE],
+                        )
+                    )
+    except Exception:
+        return []
+    return pages
+
+
 def extract_document_pages(file_path: Path) -> list[PageChunk]:
-    """Extract clean text pages from a PDF or DOCX file (capped for low RAM)."""
+    """Extract clean text pages from PDF, DOCX, PPTX, XLSX, TXT/CSV, or scanned images."""
     ext = file_path.suffix.casefold()
     pages: list[PageChunk] = []
 
@@ -164,9 +296,43 @@ def extract_document_pages(file_path: Path) -> list[PageChunk]:
                         cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
                         if cleaned:
                             pages.append(PageChunk(page_num=idx + 1, text=cleaned[:MAX_CHARS_PER_PAGE]))
+
+                    # Scanned PDF fallback: fast OCR on up to first 6 pages
+                    if not pages:
+                        for idx in range(min(len(doc), 6)):
+                            pix = doc[idx].get_pixmap(dpi=150, alpha=False)
+                            ocr_txt = _ocr_image_bytes(pix.tobytes("png"))
+                            if ocr_txt:
+                                pages.append(
+                                    PageChunk(page_num=idx + 1, text=ocr_txt[:MAX_CHARS_PER_PAGE])
+                                )
             except Exception:
                 return []
         return pages
+
+    if ext == ".pptx":
+        return _extract_pptx_pages(file_path)
+
+    if ext == ".xlsx":
+        return _extract_xlsx_pages(file_path)
+
+    if ext in {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}:
+        try:
+            from PIL import Image
+            import io
+
+            with Image.open(str(file_path)) as im:
+                im = im.convert("RGB")
+                if max(im.size) > 2200:
+                    im.thumbnail((2200, 2200))
+                buf = io.BytesIO()
+                im.save(buf, format="PNG")
+            ocr_txt = _ocr_image_bytes(buf.getvalue())
+            if ocr_txt:
+                return [PageChunk(page_num=1, text=ocr_txt[:MAX_CHARS_PER_PAGE])]
+        except Exception:
+            return []
+        return []
 
     if ext == ".docx":
         try:

@@ -1922,10 +1922,17 @@ async def api_job_chat(request: Request) -> Response:
 
 
 async def api_chat_upload(request: Request) -> Response:
-    """Upload a PDF/DOCX/TXT directly into the floating AI chatbot for instant Q&A."""
+    """Upload a PDF/DOCX/PPTX/XLSX/TXT/Image directly into the floating AI chatbot for instant Q&A."""
     from .doc_chat import extract_document_pages
 
     current_user = getattr(request.state, "user", None)
+    sec = await run_in_threadpool(_get_auth_service().get_security_settings)
+    if sec.get("require_auth") and current_user is None:
+        return JSONResponse(
+            {"error": "Quản trị viên đã bật chế độ yêu cầu đăng nhập. Vui lòng đăng nhập để dùng Trợ lý AI."},
+            status_code=401,
+        )
+
     limiter_key = f"u:{current_user.id}" if current_user is not None else f"ip:{_get_client_ip(request)}"
     ok_up, retry_after = _get_upload_limiter().check_and_record(limiter_key)
     if not ok_up:
@@ -1935,16 +1942,25 @@ async def api_chat_upload(request: Request) -> Response:
             headers={"Retry-After": str(retry_after)},
         )
 
+    _CHAT_EXTS = {
+        ".pdf", ".docx", ".pptx", ".xlsx", ".txt", ".md", ".csv",
+        ".png", ".jpg", ".jpeg", ".webp", ".bmp",
+    }
     try:
         async with request.form(max_files=1, max_fields=8, max_part_size=65_536) as form:
             up = form.get("file")
             if up is None or not hasattr(up, "read"):
-                return JSONResponse({"error": "Vui lòng chọn 1 tệp PDF, Word (.docx) hoặc TXT."}, status_code=400)
+                return JSONResponse(
+                    {"error": "Vui lòng chọn 1 tệp PDF, Word, PowerPoint, Excel, Ảnh hoặc TXT."},
+                    status_code=400,
+                )
             orig_name = Path(str(getattr(up, "filename", "") or "tai-lieu.pdf")).name
             ext = Path(orig_name).suffix.lower()
-            if ext not in {".pdf", ".docx", ".txt", ".md", ".csv"}:
+            if ext not in _CHAT_EXTS:
                 return JSONResponse(
-                    {"error": "Trợ lý chat hỗ trợ đọc trực tiếp tệp .pdf, .docx, .txt, .md, .csv."},
+                    {
+                        "error": "Trợ lý chat hỗ trợ đọc trực tiếp .pdf, .docx, .pptx, .xlsx, .txt, .csv và ảnh (.png/.jpg/.webp)."
+                    },
                     status_code=400,
                 )
 
@@ -1999,6 +2015,13 @@ async def api_chat_assistant(request: Request) -> Response:
     from .doc_chat import stream_assistant_reply
 
     current_user = getattr(request.state, "user", None)
+    sec = await run_in_threadpool(_get_auth_service().get_security_settings)
+    if sec.get("require_auth") and current_user is None:
+        return JSONResponse(
+            {"error": "Vui lòng đăng nhập để trò chuyện với Trợ lý AI."},
+            status_code=401,
+        )
+
     limiter_key = f"u:{current_user.id}" if current_user is not None else f"ip:{_get_client_ip(request)}"
     ok, retry_after = _get_chat_limiter().check_and_record(limiter_key)
     if not ok:
@@ -2285,6 +2308,115 @@ async def api_chain_job(request: Request) -> Response:
     )
 
 
+async def api_merge_job_outputs(request: Request) -> Response:
+    """Merge 2+ converted PDF outputs from an existing completed batch job into 1 single PDF (zero re-upload)."""
+    sec = await run_in_threadpool(_get_auth_service().get_security_settings)
+    current_user = getattr(request.state, "user", None)
+    if sec.get("require_auth") and current_user is None:
+        return JSONResponse(
+            {"error": "Vui lòng đăng nhập để thực hiện thao tác này."}, status_code=401
+        )
+
+    job_id = request.path_params.get("job_id", "")
+    record, err = _get_authorized_job(request, job_id)
+    if err is not None or record is None:
+        return err or JSONResponse({"error": "Phiên tài liệu không tồn tại."}, status_code=404)
+
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("Invalid body")
+    except Exception:
+        body = {}
+
+    requested_ids = body.get("output_ids") if isinstance(body.get("output_ids"), list) else []
+    merged_name = str(body.get("merged_name") or "Tai-lieu-gop.pdf").strip() or "Tai-lieu-gop.pdf"
+
+    staged_inputs: list[tuple[Path, str]] = []
+    with record.lock:
+        if record.status != "review" or not record.job.outputs:
+            return JSONResponse({"error": "Lô nguồn chưa sẵn sàng."}, status_code=409)
+        by_id = {o.output_id: o for o in record.job.outputs}
+        target_outputs = (
+            [by_id[oid] for oid in requested_ids if oid in by_id]
+            if requested_ids
+            else list(record.job.outputs)
+        )
+        for out in target_outputs:
+            sp = _safe_staged_output_path(record.job, out)
+            if sp is not None and sp.suffix.casefold() == ".pdf":
+                staged_inputs.append((sp, record.edited_names.get(out.output_id) or out.final_name))
+        if len(staged_inputs) < 2:
+            return JSONResponse(
+                {"error": "Cần chọn ít nhất 2 tệp PDF kết quả để ghép thành 1 tệp."},
+                status_code=400,
+            )
+        record.in_use += 1
+
+    from .batch import create_batch_job
+    from .staging import cleanup_batch_staging
+
+    class _LocalFileAdapter:
+        def __init__(self, path: Path, name: str) -> None:
+            self._fh = path.open("rb")
+            self.name = name
+            self.size = path.stat().st_size
+
+        def read(self, n: int = -1) -> bytes:
+            return self._fh.read(n)
+
+        def close(self) -> None:
+            self._fh.close()
+
+    adapters: list[_LocalFileAdapter] = []
+    try:
+        adapters = [_LocalFileAdapter(p, nm) for p, nm in staged_inputs]
+        new_job = await run_in_threadpool(
+            lambda: create_batch_job(
+                adapters,
+                None,
+                target_format="pdf",
+                pdf_operation="merge_pdf",
+                merged_pdf_name=merged_name,
+            )
+        )
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    finally:
+        for ad in adapters:
+            try:
+                ad.close()
+            except Exception:
+                pass
+        with record.lock:
+            record.in_use = max(0, record.in_use - 1)
+
+    now = time.monotonic()
+    new_record = JobRecord(
+        job=new_job,
+        created_mono=now,
+        last_accessed=now,
+        user_id=current_user.id if current_user is not None else None,
+        status="queued",
+    )
+    if not _store.put(new_record):
+        await run_in_threadpool(cleanup_batch_staging, new_job.staging_dir)
+        new_job.staging_dir = None
+        return JSONResponse(
+            {"error": "Máy chủ đang xử lý tối đa số lô đồng thời. Vui lòng thử lại sau ít giây."},
+            status_code=429,
+        )
+    try:
+        _get_convert_executor().submit(_run_conversion_worker, new_record)
+    except Exception:
+        _store.pop(new_job.batch_id)
+        return JSONResponse({"error": "Không thể khởi chạy tác vụ ghép PDF."}, status_code=503)
+
+    return JSONResponse(
+        _serialize_job(new_record), status_code=202, headers={"Cache-Control": "no-store"}
+    )
+
+
 async def api_delete_job(request: Request) -> Response:
     job_id = request.path_params.get("job_id", "")
     record, err = _get_authorized_job(request, job_id)
@@ -2557,13 +2689,63 @@ async def api_admin_list_users(request: Request) -> Response:
 
     auth_svc = _get_auth_service()
     users = await run_in_threadpool(auth_svc.repo.list_users)
-    default_pw = await run_in_threadpool(auth_svc.is_using_default_admin_password, admin.id)
+
+    def _serialize_users():
+        out = []
+        any_default = False
+        for u in users:
+            d = UserViewModel.from_entity(u).to_dict()
+            is_def = auth_svc.is_entity_using_default_admin_password(u)
+            d["using_default_password"] = bool(is_def)
+            if is_def:
+                any_default = True
+            out.append(d)
+        return out, any_default
+
+    users_payload, any_default_pw = await run_in_threadpool(_serialize_users)
     return JSONResponse(
         {
-            "users": [UserViewModel.from_entity(u).to_dict() for u in users],
-            "using_default_password": bool(default_pw),
+            "users": users_payload,
+            "using_default_password": bool(any_default_pw),
         },
         headers={"Cache-Control": "no-store"},
+    )
+
+
+async def api_admin_db_backup(request: Request) -> Response:
+    """Create a consistent online SQLite snapshot and stream it as a downloadable .db file."""
+    admin, err = _require_role(request, "Admin")
+    if err is not None or admin is None:
+        return err or JSONResponse({"error": "Không có quyền truy cập."}, status_code=403)
+
+    auth_svc = _get_auth_service()
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix="autosuite-backup-", suffix=".db")
+    os.close(tmp_fd)
+    tmp_path = Path(tmp_name)
+    try:
+        await run_in_threadpool(auth_svc.repo.backup_to_file, tmp_path)
+    except Exception:
+        _safe_unlink(tmp_path)
+        return JSONResponse({"error": "Không thể tạo bản sao lưu database lúc này."}, status_code=500)
+
+    await run_in_threadpool(
+        auth_svc.repo.add_audit_log,
+        admin.id,
+        admin.username,
+        "db_backup",
+        "autosuite.db",
+        f"Tải bản sao lưu DB ({tmp_path.stat().st_size} bytes)",
+    )
+    stamp = time.strftime("%Y%m%d-%H%M")
+    dl_name = f"autosuite-backup-{stamp}.db"
+    return FileResponse(
+        tmp_path,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": build_content_disposition("attachment", dl_name),
+            "Cache-Control": "no-store",
+        },
+        background=BackgroundTask(_safe_unlink, tmp_path),
     )
 
 
@@ -2929,6 +3111,7 @@ routes = [
     Route("/api/account/history/{history_id}", endpoint=api_account_delete_history, methods=["DELETE"]),
     Route("/api/admin/stats", endpoint=api_admin_stats, methods=["GET"]),
     Route("/api/admin/audit-logs", endpoint=api_admin_audit_logs, methods=["GET"]),
+    Route("/api/admin/db-backup", endpoint=api_admin_db_backup, methods=["GET"]),
     Route("/api/admin/settings", endpoint=api_admin_update_settings, methods=["PATCH"]),
     Route("/api/admin/smtp", endpoint=api_admin_get_smtp, methods=["GET"]),
     Route("/api/admin/smtp", endpoint=api_admin_update_smtp, methods=["PATCH"]),
@@ -2947,6 +3130,7 @@ routes = [
     Route("/api/jobs/{job_id}", endpoint=api_get_job, methods=["GET"]),
     Route("/api/jobs/{job_id}", endpoint=api_delete_job, methods=["DELETE"]),
     Route("/api/jobs/{job_id}/chain", endpoint=api_chain_job, methods=["POST"]),
+    Route("/api/jobs/{job_id}/merge-outputs", endpoint=api_merge_job_outputs, methods=["POST"]),
     Route("/api/jobs/{job_id}/events", endpoint=api_job_events, methods=["GET"]),
     Route("/api/jobs/{job_id}/outputs", endpoint=api_update_outputs, methods=["PATCH"]),
     Route(

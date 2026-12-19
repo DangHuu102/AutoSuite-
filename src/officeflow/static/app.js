@@ -64,6 +64,8 @@
     step3: $("step-pill-3"),
     toolBarWrap: $("tool-bar-wrap"),
     capabilityBanner: $("capability-banner"),
+    authRequiredBanner: $("auth-required-banner"),
+    btnThemeToggle: $("btn-theme-toggle"),
     toast: $("global-toast"),
     viewUpload: $("view-upload"),
     viewConverting: $("view-converting"),
@@ -261,6 +263,7 @@
     batchTitle: $("batch-summary-title"),
     batchSub: $("batch-summary-sub"),
     btnBatchZip: $("btn-batch-zip"),
+    btnBatchMergePdfs: $("btn-batch-merge-pdfs"),
     btnBatchFolder: $("btn-batch-folder-picker"),
     batchSaveFeedback: $("batch-save-feedback"),
     chkBatchSelectAll: $("chk-batch-select-all"),
@@ -580,7 +583,14 @@
       els.fileInput.setAttribute("accept", meta.accept);
       updateCapabilityBanner();
       updateAuthOtpVisibility();
+      updateAuthGateBanner();
     } catch (_) {}
+  }
+
+  function updateAuthGateBanner() {
+    if (!els.authRequiredBanner) return;
+    const reqAuth = Boolean(state.capabilities && state.capabilities.require_auth);
+    els.authRequiredBanner.hidden = !(reqAuth && !state.user);
   }
 
   function updateAuthOtpVisibility() {
@@ -1338,6 +1348,11 @@
   }
 
   function startConversion() {
+    if (state.capabilities && state.capabilities.require_auth && !state.user) {
+      showToast("Quản trị viên yêu cầu đăng nhập trước khi tải tệp lên xử lý.", true);
+      navigateView("login", true);
+      return;
+    }
     const inspected = inspectAndRenderStaging();
     if (!inspected || inspected.fatalInvalid) return;
     const { route } = inspected;
@@ -1981,6 +1996,17 @@
         els.btnBatchZip.style.pointerEvents = chosen.length ? "auto" : "none";
         els.btnBatchZip.style.opacity = chosen.length ? "1" : "0.5";
         els.btnBatchFolder.disabled = chosen.length === 0;
+
+        if (els.btnBatchMergePdfs) {
+          const pdfChosen = chosen.filter((o) => getExt(o.final_name) === ".pdf");
+          const totalPdfs = outputs.filter((o) => getExt(o.final_name) === ".pdf").length;
+          els.btnBatchMergePdfs.hidden = totalPdfs < 2;
+          els.btnBatchMergePdfs.disabled = pdfChosen.length < 2;
+          els.btnBatchMergePdfs.textContent =
+            pdfChosen.length >= 2
+              ? `🔗 Ghép ${pdfChosen.length} PDF đã chọn thành 1 file`
+              : "🔗 Chọn ≥ 2 PDF để ghép";
+        }
       };
 
       els.batchList.innerHTML = "";
@@ -2127,6 +2153,43 @@
       };
 
       refreshBatchTopBar();
+      if (els.btnBatchMergePdfs) {
+        els.btnBatchMergePdfs.onclick = async () => {
+          const pdfIds = outputs
+            .filter((o) => selectedSet.has(o.output_id) && getExt(o.final_name) === ".pdf")
+            .map((o) => o.output_id);
+          if (pdfIds.length < 2) {
+            showToast("Hãy tích chọn ít nhất 2 tệp PDF để ghép.", true);
+            return;
+          }
+          cleanupActiveTransport();
+          stopActiveDocChat();
+          navigateView("converting", true);
+          startElapsedClock();
+          els.progressFill.classList.add("active-shimmer");
+          updateProgressUI(22, `Đang ghép ${pdfIds.length} tệp PDF thành 1 tệp…`, "Không cần tải tệp lên lại.", "Đang khởi tạo…");
+          try {
+            const res = await fetch(`/api/jobs/${job.job_id}/merge-outputs`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ output_ids: pdfIds, merged_name: "Tai-lieu-gop.pdf" }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.job_id) {
+              cleanupActiveTransport();
+              showToast((data && data.error) || "Không thể ghép các tệp PDF này.", true);
+              navigateView("download", false, job.job_id);
+              return;
+            }
+            state.currentJob = data;
+            watchJobProgress(data.job_id);
+          } catch (_) {
+            cleanupActiveTransport();
+            showToast("Lỗi kết nối khi ghép PDF.", true);
+            navigateView("download", false, job.job_id);
+          }
+        };
+      }
       els.btnBatchFolder.hidden = !supportsDirPicker;
       els.btnBatchFolder.onclick = () => {
         const items = outputs
@@ -3156,6 +3219,7 @@
     const u = state.user;
     els.authGuestControls.hidden = Boolean(u);
     els.authUserControls.hidden = !u;
+    updateAuthGateBanner();
     if (
       els.guestHistoryNudge &&
       !els.viewDownload.hidden &&
@@ -3420,6 +3484,13 @@
           db.style.marginLeft = "0.3rem";
           db.textContent = "Đã khóa";
           tdRole.appendChild(db);
+        }
+        if (u.using_default_password) {
+          const pwWarn = document.createElement("span");
+          pwWarn.className = "role-badge warn-pw";
+          pwWarn.title = "Tài khoản Admin này vẫn đang dùng mật khẩu mặc định Admin@123!";
+          pwWarn.textContent = "⚠ MK mặc định";
+          tdRole.appendChild(pwWarn);
         }
         tr.appendChild(tdRole);
 
@@ -4023,12 +4094,53 @@
   // -------------------------------------------------------------------------
   // Floating Site-Wide AI Assistant Chatbot (Available on Every Screen)
   // -------------------------------------------------------------------------
+  const FCHAT_STORAGE_KEY = "autosuite_fchat_v1";
   const fchatState = {
     history: [],
     docId: "",
     docName: "",
+    docPages: 0,
     abortCtrl: null,
   };
+
+  function saveFloatingChatSession() {
+    try {
+      sessionStorage.setItem(
+        FCHAT_STORAGE_KEY,
+        JSON.stringify({
+          history: fchatState.history.slice(-12),
+          docId: fchatState.docId || "",
+          docName: fchatState.docName || "",
+          docPages: fchatState.docPages || 0,
+        })
+      );
+    } catch (_) {}
+  }
+
+  function restoreFloatingChatSession() {
+    try {
+      const raw = sessionStorage.getItem(FCHAT_STORAGE_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (saved && Array.isArray(saved.history)) {
+        fchatState.history = saved.history.slice(-12);
+        for (const turn of fchatState.history) {
+          if (turn && (turn.role === "user" || turn.role === "assistant") && turn.content) {
+            appendFloatingBubble(turn.role, turn.content);
+          }
+        }
+      }
+      if (saved && saved.docId && saved.docName) {
+        fchatState.docId = saved.docId;
+        fchatState.docName = saved.docName;
+        fchatState.docPages = saved.docPages || 0;
+        if (els.fchatDocName) {
+          els.fchatDocName.textContent = `📄 ${saved.docName}${saved.docPages ? ` (${saved.docPages} trang)` : ""}`;
+        }
+        if (els.fchatDocPill) els.fchatDocPill.hidden = false;
+      }
+    } catch (_) {}
+  }
 
   function stopFloatingChat() {
     if (fchatState.abortCtrl) {
@@ -4128,16 +4240,7 @@
         fchatState.history.push({ role: "user", content: q });
         fchatState.history.push({ role: "assistant", content: clean });
         if (fchatState.history.length > 12) fchatState.history = fchatState.history.slice(-12);
-        if (ui.copyBtn) {
-          ui.copyBtn.hidden = false;
-          ui.copyBtn.onclick = async () => {
-            try {
-              await navigator.clipboard.writeText(clean.replace(/\*\*/g, ""));
-              ui.copyBtn.textContent = "Đã chép ✓";
-              setTimeout(() => { ui.copyBtn.textContent = "Sao chép"; }, 1800);
-            } catch (_) {}
-          };
-        }
+        saveFloatingChatSession();
       }
     } catch (err) {
       if (err && err.name === "AbortError") {
@@ -4170,8 +4273,9 @@
     els.btnFchatClear.addEventListener("click", () => {
       stopFloatingChat();
       fchatState.history = [];
+      saveFloatingChatSession();
       els.fchatMessages.innerHTML =
-        '<div class="chat-empty-hint">Hỏi bất kỳ điều gì về AutoSuite, hoặc bấm biểu tượng <strong>📎</strong> bên dưới để tải file PDF/Word/TXT lên hỏi đáp &amp; tóm tắt trực tiếp!</div>';
+        '<div class="chat-empty-hint">Hỏi bất kỳ điều gì về AutoSuite, hoặc bấm biểu tượng <strong>📎</strong> bên dưới để tải file <strong>PDF, Word, PowerPoint, Excel, Ảnh chụp hoặc TXT</strong> lên tóm tắt &amp; hỏi đáp trực tiếp!</div>';
     });
   }
   if (els.btnFchatStop) {
@@ -4211,6 +4315,7 @@
         } else {
           fchatState.docId = data.doc_id;
           fchatState.docName = data.doc_name;
+          fchatState.docPages = data.page_count || 0;
           fchatState.history = [];
           if (els.fchatDocName) els.fchatDocName.textContent = `📄 ${data.doc_name} (${data.page_count} trang)`;
           if (els.fchatDocPill) els.fchatDocPill.hidden = false;
@@ -4219,6 +4324,7 @@
             `Đã đọc xong **${data.doc_name}** (${data.page_count} trang). Bạn muốn mình tóm tắt hay tìm thông tin gì trong tài liệu này?`,
             "Đã sẵn sàng hỏi đáp tệp"
           );
+          saveFloatingChatSession();
           showToast(`✓ Đã đính kèm "${data.doc_name}" vào khung chat!`);
         }
       } catch (_) {
@@ -4232,10 +4338,35 @@
     els.btnFchatDetach.addEventListener("click", () => {
       fchatState.docId = "";
       fchatState.docName = "";
+      fchatState.docPages = 0;
       if (els.fchatDocPill) els.fchatDocPill.hidden = true;
+      saveFloatingChatSession();
       showToast("Đã gỡ tệp đính kèm khỏi khung chat.");
     });
   }
+
+  // Light / Dark Theme Toggle (Persisted in localStorage)
+  function applyTheme(theme) {
+    const isDark = theme === "dark";
+    document.documentElement.dataset.theme = isDark ? "dark" : "light";
+    if (els.btnThemeToggle) {
+      els.btnThemeToggle.textContent = isDark ? "☀️" : "🌙";
+      els.btnThemeToggle.title = isDark ? "Chuyển sang giao diện Sáng" : "Chuyển sang giao diện Tối";
+    }
+  }
+  try {
+    const savedTheme = localStorage.getItem("autosuite_theme");
+    if (savedTheme === "dark") applyTheme("dark");
+  } catch (_) {}
+  if (els.btnThemeToggle) {
+    els.btnThemeToggle.addEventListener("click", () => {
+      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      applyTheme(next);
+      try { localStorage.setItem("autosuite_theme", next); } catch (_) {}
+    });
+  }
+
+  restoreFloatingChatSession();
 
   window.addEventListener("hashchange", syncFromLocationHash);
   syncCapabilities();

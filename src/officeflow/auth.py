@@ -677,6 +677,17 @@ class AuthRepository:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def backup_to_file(self, dst_path: Path) -> Path:
+        """Create a consistent online SQLite snapshot safe under WAL concurrency."""
+        dst_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as src_conn:
+            dst_conn = sqlite3.connect(str(dst_path), timeout=10.0)
+            try:
+                src_conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+        return dst_path
+
     def get_setting(self, key: str, default: str = "") -> str:
         with self._connect() as conn:
             row = conn.execute(
@@ -1331,13 +1342,16 @@ class AuthService:
             raise LookupError("Không tìm thấy người dùng.")
         return UserViewModel.from_entity(updated)
 
-    def is_using_default_admin_password(self, user_id: int) -> bool:
-        """Return True if an Admin user still has the factory default 'Admin@123' password."""
-        user = self.repo.get_user_by_id(user_id)
+    def is_entity_using_default_admin_password(self, user: UserEntity | None) -> bool:
+        """Return True if an Admin entity still uses factory default 'Admin@123'."""
         if user is None or user.role != "Admin":
             return False
         default_pw = os.environ.get("OFFICEFLOW_ADMIN_PASSWORD") or "Admin@123"
         return default_pw == "Admin@123" and verify_password("Admin@123", user.password_hash)
+
+    def is_using_default_admin_password(self, user_id: int) -> bool:
+        """Return True if an Admin user still has the factory default 'Admin@123' password."""
+        return self.is_entity_using_default_admin_password(self.repo.get_user_by_id(user_id))
 
     def admin_reset_password(
         self, actor_id: int, target_user_id: int, new_password: str | None = None

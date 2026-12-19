@@ -2893,7 +2893,7 @@ html[data-mode="watermarkpdf"] {
 
 .fchat-panel {
   width: min(390px, calc(100vw - 24px));
-  max-height: min(560px, calc(100vh - 96px));
+  max-height: min(560px, calc(100dvh - 96px));
   background: #fff;
   border: 1px solid #dbeafe;
   border-radius: 18px;
@@ -3053,4 +3053,121 @@ html[data-mode="watermarkpdf"] {
   .fchat-root { right: 12px; bottom: 12px; }
   .fchat-fab-text { display: none; }
   .fchat-fab { padding: 0.78rem; }
+}
+
+/* v0.9 Upfront Auth Gate Banner, Default-PW Badge & Dark Mode */
+.auth-gate-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.auth-gate-btn {
+  background: #2563eb;
+  color: #fff;
+  border-color: #2563eb;
+  font-weight: 700;
+}
+
+.auth-gate-btn:hover {
+  background: #1d4ed8;
+  color: #fff;
+}
+
+.role-badge.warn-pw {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fca5a5;
+  margin-left: 0.3rem;
+}
+
+.btn-theme-toggle {
+  appearance: none;
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  color: var(--ink);
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.95rem;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.btn-theme-toggle:hover {
+  background: #f1f5f9;
+  border-color: #94a3b8;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f172a;
+  --surface: #1e293b;
+  --ink: #f1f5f9;
+  --muted: #94a3b8;
+  --subtle: #64748b;
+  --border: #334155;
+}
+
+html[data-theme="dark"] body {
+  background: radial-gradient(circle at top center, #1e293b 0%, #0f172a 70%);
+  color: #f1f5f9;
+}
+
+html[data-theme="dark"] .topbar,
+html[data-theme="dark"] .card,
+html[data-theme="dark"] .drawer,
+html[data-theme="dark"] .more-tools-menu,
+html[data-theme="dark"] .fchat-panel,
+html[data-theme="dark"] .fchat-form,
+html[data-theme="dark"] .chat-bubble.assistant,
+html[data-theme="dark"] .stat-tile,
+html[data-theme="dark"] .admin-create-form {
+  background: #1e293b;
+  border-color: #334155;
+  color: #f1f5f9;
+}
+
+html[data-theme="dark"] .dropzone,
+html[data-theme="dark"] .fchat-messages,
+html[data-theme="dark"] .fchat-chips,
+html[data-theme="dark"] .doc-chat-messages,
+html[data-theme="dark"] .file-row,
+html[data-theme="dark"] .batch-item,
+html[data-theme="dark"] .audit-log-item,
+html[data-theme="dark"] .smtp-guide {
+  background: #0f172a;
+  border-color: #334155;
+  color: #e2e8f0;
+}
+
+html[data-theme="dark"] .tool-tabs,
+html[data-theme="dark"] .more-tools-trigger,
+html[data-theme="dark"] .btn-theme-toggle,
+html[data-theme="dark"] .btn-mini,
+html[data-theme="dark"] .user-pill,
+html[data-theme="dark"] .back-pill {
+  background: #1e293b;
+  border-color: #334155;
+  color: #e2e8f0;
+}
+
+html[data-theme="dark"] input,
+html[data-theme="dark"] select,
+html[data-theme="dark"] textarea {
+  background: #0f172a !important;
+  border-color: #475569 !important;
+  color: #f1f5f9 !important;
+}
+
+html[data-theme="dark"] .admin-security-bar,
+html[data-theme="dark"] .fchat-doc-pill {
+  background: #172554;
+  border-color: #1e40af;
+  color: #dbeafe;
 }

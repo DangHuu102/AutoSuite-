@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>AutoSuite — Chuyển đổi PDF, Word &amp; OCR tốc độ cao</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%232563eb'/%3E%3Cpath d='M10 11h10l6 6v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z' fill='%23fff'/%3E%3Cpath d='M20 11v6h6' fill='%2393c5fd'/%3E%3Cpath d='M12 21h10M12 17h6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=19">
+  <link rel="stylesheet" href="/static/styles.css?v=20">
 </head>
 <body>
   <div id="drag-overlay" class="drag-overlay" hidden aria-hidden="true">
@@ -38,6 +38,7 @@
       </a>
 
       <div class="topbar-right">
+        <button type="button" id="btn-theme-toggle" class="btn-theme-toggle" title="Chuyển chế độ Sáng / Tối" aria-label="Chuyển chế độ Sáng / Tối">🌙</button>
         <div id="auth-guest-controls" class="auth-bar">
           <a href="#login" id="nav-btn-login" class="btn-auth-ghost">Đăng nhập</a>
           <a href="#signup" id="nav-btn-signup" class="btn-auth-primary">Đăng ký</a>
@@ -125,6 +126,10 @@
     </section>
 
     <div id="capability-banner" class="alert alert-warn" hidden></div>
+    <div id="auth-required-banner" class="alert alert-warn auth-gate-banner" hidden>
+      <span>🔒 Quản trị viên đang bật chế độ <strong>Bắt buộc đăng nhập</strong> để tải tệp lên xử lý.</span>
+      <a href="#login" class="btn-mini auth-gate-btn">Đăng nhập ngay →</a>
+    </div>
 
     <div id="global-toast" class="toast" role="status" aria-live="polite" hidden></div>
 
@@ -406,6 +411,9 @@
             <a id="btn-batch-zip" href="#" download class="btn btn-emerald btn-download-main">
               ⬇ Tải tất cả (.ZIP)
             </a>
+            <button type="button" id="btn-batch-merge-pdfs" class="btn btn-cobalt btn-save-picker" hidden>
+              🔗 Ghép các PDF đã chọn thành 1 file
+            </button>
             <button type="button" id="btn-batch-folder-picker" class="btn btn-outline-cobalt btn-save-picker">
               Chọn thư mục lưu tất cả…
             </button>
@@ -817,6 +825,7 @@
             <p class="muted-meta admin-panel-sub">Quản lý tài khoản đã đăng ký, tạo nhanh tài khoản Admin hoặc Tài khoản thường.</p>
           </div>
           <div class="admin-head-actions">
+            <a id="btn-admin-db-backup" href="/api/admin/db-backup" download class="btn-mini">⬇ Sao lưu DB (.db)</a>
             <button type="button" id="btn-refresh-admin" class="btn-mini">Làm mới</button>
           </div>
         </div>
@@ -972,13 +981,13 @@
 
       <div id="fchat-messages" class="fchat-messages">
         <div class="chat-empty-hint">
-          Hỏi bất kỳ điều gì về AutoSuite, hoặc bấm biểu tượng <strong>📎</strong> bên dưới để tải file PDF/Word/TXT lên hỏi đáp &amp; tóm tắt trực tiếp!
+          Hỏi bất kỳ điều gì về AutoSuite, hoặc bấm biểu tượng <strong>📎</strong> bên dưới để tải file <strong>PDF, Word, PowerPoint, Excel, Ảnh chụp hoặc TXT</strong> lên tóm tắt &amp; hỏi đáp trực tiếp!
         </div>
       </div>
 
       <form id="form-fchat" class="fchat-form" novalidate>
-        <input type="file" id="fchat-file-input" accept=".pdf,.docx,.txt,.md,.csv" hidden>
-        <button type="button" id="btn-fchat-attach" class="fchat-attach-btn" title="Đính kèm PDF / Word / TXT để hỏi đáp">📎</button>
+        <input type="file" id="fchat-file-input" accept=".pdf,.docx,.pptx,.xlsx,.txt,.md,.csv,.png,.jpg,.jpeg,.webp,.bmp" hidden>
+        <button type="button" id="btn-fchat-attach" class="fchat-attach-btn" title="Đính kèm PDF, Word, PowerPoint, Excel, Ảnh hoặc TXT để hỏi đáp">📎</button>
         <input type="text" id="input-fchat" class="fchat-input" placeholder="Nhập câu hỏi hoặc yêu cầu…" maxlength="1000" autocomplete="off">
         <button type="submit" id="btn-fchat-send" class="btn btn-cobalt fchat-send-btn">Gửi</button>
         <button type="button" id="btn-fchat-stop" class="btn btn-reset fchat-send-btn" hidden>Dừng</button>
@@ -991,6 +1000,6 @@
     </button>
   </div>
 
-  <script src="/static/app.js?v=19" defer></script>
+  <script src="/static/app.js?v=20" defer></script>
 </body>
 </html>

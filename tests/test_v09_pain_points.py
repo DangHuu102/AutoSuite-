@@ -238,6 +238,20 @@ class TestV09PainPoints(unittest.TestCase):
         finally:
             webapp._store.pop(bid)
 
+    def test_tunnel_ignores_api_trycloudflare_error_url(self) -> None:
+        from officeflow import tunnel
+
+        err_line = (
+            'failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": '
+            'context deadline exceeded'
+        )
+        self.assertIsNone(tunnel._extract_public_trycloudflare_host(err_line))
+        ok_line = "|  https://alpha-beta-gamma-delta.trycloudflare.com  |"
+        self.assertEqual(
+            tunnel._extract_public_trycloudflare_host(ok_line),
+            "alpha-beta-gamma-delta.trycloudflare.com",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

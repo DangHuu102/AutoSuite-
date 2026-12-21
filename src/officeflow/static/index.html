@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>AutoSuite — Chuyển đổi PDF, Word &amp; OCR tốc độ cao</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%232563eb'/%3E%3Cpath d='M10 11h10l6 6v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z' fill='%23fff'/%3E%3Cpath d='M20 11v6h6' fill='%2393c5fd'/%3E%3Cpath d='M12 21h10M12 17h6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=20">
+  <link rel="stylesheet" href="/static/styles.css?v=21">
 </head>
 <body>
   <div id="drag-overlay" class="drag-overlay" hidden aria-hidden="true">
@@ -25,7 +25,7 @@
 
   <header class="topbar">
     <div class="topbar-inner">
-      <a href="#upload" id="brand-home" class="brand" title="Quay về trang chuyển đổi tệp">
+      <a href="#home" id="brand-home" class="brand" title="Quay về Trang chủ AutoSuite">
         <span class="brand-logo" aria-hidden="true">
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
             <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
@@ -36,6 +36,12 @@
           <span class="brand-tag">Chuyển Word · PDF · Scan OCR chuẩn A4</span>
         </span>
       </a>
+
+      <nav class="topbar-nav" aria-label="Điều hướng chính">
+        <a href="#home" id="nav-link-home" class="topbar-nav-link active">Trang chủ</a>
+        <a href="#upload" id="nav-link-tools" class="topbar-nav-link">Chuyển đổi</a>
+        <button type="button" id="nav-link-ai" class="topbar-nav-link topbar-nav-ai">✨ Trợ lý AI</button>
+      </nav>
 
       <div class="topbar-right">
         <button type="button" id="btn-theme-toggle" class="btn-theme-toggle" title="Chuyển chế độ Sáng / Tối" aria-label="Chuyển chế độ Sáng / Tối">🌙</button>
@@ -59,7 +65,7 @@
 
   <main class="stage">
     <!-- Slim Conversion Stepper (Shown only on Upload / Converting / Download) -->
-    <nav id="stepper-bar" class="step-pills-stage" aria-label="Tiến trình chuyển đổi">
+    <nav id="stepper-bar" class="step-pills-stage" aria-label="Tiến trình chuyển đổi" hidden>
       <span id="step-pill-1" class="step-pill active"><span class="step-num">1</span> Chọn tệp</span>
       <span class="step-line" aria-hidden="true"></span>
       <span id="step-pill-2" class="step-pill"><span class="step-num">2</span> Xử lý</span>
@@ -68,7 +74,7 @@
     </nav>
 
     <!-- Tool Switcher Bar (5 Core Modes + Clean PDF Tools Dropdown) -->
-    <section id="tool-bar-wrap" class="tool-bar-wrap" aria-label="Chế độ chuyển đổi">
+    <section id="tool-bar-wrap" class="tool-bar-wrap" aria-label="Chế độ chuyển đổi" hidden>
       <div class="tool-bar-row">
         <div class="tool-tabs" role="tablist">
           <button type="button" role="tab" aria-selected="true" data-mode="auto" class="tool-tab active">
@@ -133,8 +139,205 @@
 
     <div id="global-toast" class="toast" role="status" aria-live="polite" hidden></div>
 
+    <!-- VIEW 0: HOMEPAGE / TOOL HUB -->
+    <section id="view-home" class="view-panel home-view">
+      <div class="home-hero">
+        <div class="home-hero-badge">✨ Bộ công cụ văn phòng, PDF &amp; OCR tất cả trong một</div>
+        <h1 class="home-hero-title">Xử lý PDF, Word &amp; Ảnh Scan nhanh gọn tại một nơi</h1>
+        <p class="home-hero-sub">
+          Chuyển đổi Word, Excel, PowerPoint, PDF và ảnh chụp sang chuẩn A4 chỉ trong vài giây — tích hợp OCR tiếng Việt và Trợ lý AI đọc tóm tắt tài liệu.
+        </p>
+
+        <div class="home-hero-actions">
+          <button type="button" id="btn-home-start" class="btn btn-cobalt btn-home-cta">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            <span>Bắt đầu chuyển đổi ngay</span>
+          </button>
+          <button type="button" id="btn-home-pick-file" class="btn btn-home-outline">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <span>Chọn tệp trực tiếp</span>
+          </button>
+          <button type="button" id="btn-home-open-ai" class="btn btn-home-ai">
+            <span>✨ Mở Trợ lý AI</span>
+          </button>
+        </div>
+
+        <div class="home-trust-row">
+          <span class="home-trust-item">🔒 Xử lý riêng tư &amp; tự xóa tệp tạm</span>
+          <span class="home-trust-dot" aria-hidden="true">•</span>
+          <span class="home-trust-item">⚡ Hỗ trợ kéo thả nhiều tệp cùng lúc</span>
+          <span class="home-trust-dot" aria-hidden="true">•</span>
+          <span class="home-trust-item">🇻🇳 OCR &amp; AI hỗ trợ đầy đủ tiếng Việt</span>
+        </div>
+      </div>
+
+      <div class="home-hub-section">
+        <div class="home-hub-header">
+          <div>
+            <h2 class="home-section-title">Chọn công cụ bạn cần</h2>
+            <p class="home-section-sub">Bấm vào bất kỳ công cụ nào bên dưới hoặc kéo thả tệp trực tiếp vào trang để tự động nhận diện.</p>
+          </div>
+          <div class="home-search-wrap">
+            <svg class="home-search-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="search" id="home-tool-search" class="home-search-input" placeholder="Tìm công cụ (VD: Word, nén, ghép, OCR…)" autocomplete="off">
+          </div>
+        </div>
+
+        <div id="home-cat-bar" class="home-cat-bar" role="tablist" aria-label="Nhóm công cụ">
+          <button type="button" role="tab" aria-selected="true" class="home-cat-pill active" data-home-cat="all">Tất cả (11)</button>
+          <button type="button" role="tab" aria-selected="false" class="home-cat-pill" data-home-cat="convert">Chuyển đổi định dạng</button>
+          <button type="button" role="tab" aria-selected="false" class="home-cat-pill" data-home-cat="organize">Tối ưu &amp; Chỉnh sửa PDF</button>
+          <button type="button" role="tab" aria-selected="false" class="home-cat-pill" data-home-cat="security">Bảo mật &amp; Đóng dấu</button>
+          <button type="button" role="tab" aria-selected="false" class="home-cat-pill" data-home-cat="ai">Trợ lý AI</button>
+        </div>
+
+        <div id="home-tools-grid" class="home-tools-grid">
+          <button type="button" class="home-tool-card" data-home-mode="auto" data-cat="convert" data-keywords="tu dong auto thong minh word excel ppt pdf anh">
+            <div class="home-card-top">
+              <span class="home-tool-icon tone-indigo" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 10.7l-5.1 3.7 1.9 5.8L12 16.5 7.2 20.2l1.9-5.8L4 10.7l6.1-1.9L12 3z"/></svg>
+              </span>
+              <span class="home-tool-tag tone-indigo">Thông minh</span>
+            </div>
+            <h3 class="home-tool-name">Tự động nhận diện</h3>
+            <p class="home-tool-desc">Thả mọi loại tệp Word, Excel, PowerPoint, PDF hay ảnh chụp — tự chọn công cụ tối ưu.</p>
+          </button>
+
+          <button type="button" class="home-tool-card" data-home-mode="office2pdf" data-cat="convert" data-keywords="word doc docx excel xls xlsx powerpoint ppt pptx office sang pdf">
+            <div class="home-card-top">
+              <span class="home-tool-icon tone-rose" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+              </span>
+              <span class="home-tool-tag tone-rose">Phổ biến</span>
+            </div>
+            <h3 class="home-tool-name">Word / Office → PDF</h3>
+            <p class="home-tool-desc">Xuất .doc, .docx, Excel, PowerPoint sang PDF chuẩn bố cục in, không vỡ font chữ.</p>
+          </button>
+
+          <button type="button" class="home-tool-card" data-home-mode="pdf2word" data-cat="convert" data-keywords="pdf sang word docx chinh sua bang bieu bo cuc">
+            <div class="home-card-top">
+              <span class="home-tool-icon tone-cobalt" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M8 7h8M8 11h6"/></svg>
+              </span>
+              <span class="home-tool-tag tone-cobalt">Giữ bố cục</span>
+            </div>
+            <h3 class="home-tool-name">PDF → Word (.docx)</h3>
+            <p class="home-tool-desc">Chuyển PDF thường và PDF scan sang Word dễ chỉnh sửa, bảo toàn bảng biểu và tiếng Việt.</p>
+          </button>
+
+          <button type="button" class="home-tool-card" data-home-mode="ocr2pdf" data-cat="convert" data-keywords="scan anh chup ocr a4 png jpg zalo tim kiem chu">
+            <div class="home-card-top">
+              <span class="home-tool-icon tone-teal" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
+              </span>
+              <span class="home-tool-tag tone-teal">Chuẩn A4</span>
+            </div>
+            <h3 class="home-tool-name">Scan / Ảnh → PDF</h3>
+            <p class="home-tool-desc">Tự căn khổ A4, làm thẳng ảnh chụp và tạo lớp chữ OCR tìm kiếm, sao chép tiếng Việt.</p>
+          </button>
+
+          <button type="button" class="home-tool-card" data-home-mode="merge" data-cat="organize" data-keywords="ghep noi gop merge nhieu pdf anh thanh 1 file">
+            <div class="home-card-top">
+              <span class="home-tool-icon tone-amber" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="14" height="14" rx="2"/><path d="M7 21h12a2 2 0 0 0 2-2V7"/></svg>
+              </span>
+              <span class="home-tool-tag tone-amber">Kéo sắp xếp</span>
+            </div>
+            <h3 class="home-tool-name">Ghép PDF &amp; Ảnh</h3>
+            <p class="home-tool-desc">Gộp nhiều tệp PDF hoặc nhiều ảnh chụp thành một tài liệu PDF duy nhất theo đúng thứ tự.</p>
+          </button>
+
+          <button type="button" class="home-tool-card" data-home-mode="compresspdf" data-cat="organize" data-keywords="nen giam dung luong compress pdf nhe gui mail">
+            <div class="home-card-top">
+              <span class="home-tool-icon tone-emerald" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+              </span>
+            </div>
+            <h3 class="home-tool-name">Nén PDF</h3>
+            <p class="home-tool-desc">Giảm nhanh dung lượng file PDF để nộp hồ sơ trực tuyến hoặc gửi email mà vẫn rõ nét.</p>
+          </button>
+
+          <button type="button" class="home-tool-card" data-home-mode="splitpdf" data-cat="organize" data-keywords="tach trang cat xoay split rotate pdf 90 180">
+            <div class="home-card-top">
+              <span class="home-tool-icon tone-purple" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+              </span>
+            </div>
+            <h3 class="home-tool-name">Tách &amp; Xoay PDF</h3>
+            <p class="home-tool-desc">Trích xuất chính xác khoảng trang cần lấy, tách lẻ từng trang hoặc xoay chiều 90°/180°.</p>
+          </button>
+
+          <button type="button" class="home-tool-card" data-home-mode="pdf2img" data-cat="convert" data-keywords="pdf sang anh png jpg hinh xuat zip">
+            <div class="home-card-top">
+              <span class="home-tool-icon tone-pink" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+              </span>
+            </div>
+            <h3 class="home-tool-name">PDF → Ảnh PNG / JPG</h3>
+            <p class="home-tool-desc">Xuất từng trang PDF thành ảnh 200 DPI sắc nét, xem trước trực tiếp hoặc tải trọn bộ ZIP.</p>
+          </button>
+
+          <button type="button" class="home-tool-card" data-home-mode="securitypdf" data-cat="security" data-keywords="khoa mo mat khau bao mat aes 256 protect unlock pdf">
+            <div class="home-card-top">
+              <span class="home-tool-icon tone-slate" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              </span>
+              <span class="home-tool-tag tone-slate">AES-256</span>
+            </div>
+            <h3 class="home-tool-name">Khóa / Mở mật khẩu PDF</h3>
+            <p class="home-tool-desc">Đặt mật khẩu mã hóa hợp đồng, bảng lương chuẩn AES-256 hoặc gỡ mật khẩu tệp PDF hiện có.</p>
+          </button>
+
+          <button type="button" class="home-tool-card" data-home-mode="watermarkpdf" data-cat="security" data-keywords="dong dau chu chim watermark so trang chan trang pdf">
+            <div class="home-card-top">
+              <span class="home-tool-icon tone-cyan" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+              </span>
+            </div>
+            <h3 class="home-tool-name">Đóng dấu &amp; Số trang</h3>
+            <p class="home-tool-desc">Chèn chữ chìm bản quyền tiếng Việt có dấu và tự động đánh số trang (Trang 1 / N).</p>
+          </button>
+
+          <button type="button" class="home-tool-card home-tool-card-ai" data-home-action="open-ai" data-cat="ai" data-keywords="tro ly ai chatbot tom tat hoi dap doc tai lieu pdf word pptx xlsx anh">
+            <div class="home-card-top">
+              <span class="home-tool-icon tone-ai" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              </span>
+              <span class="home-tool-tag tone-ai">Trợ lý AI</span>
+            </div>
+            <h3 class="home-tool-name">Trợ lý AI đọc tài liệu</h3>
+            <p class="home-tool-desc">Đính kèm PDF, Word, PowerPoint, Excel hay ảnh chụp để tóm tắt nhanh và hỏi đáp nội dung.</p>
+          </button>
+        </div>
+
+        <div id="home-tools-empty" class="home-tools-empty" hidden>
+          Không tìm thấy công cụ phù hợp với từ khóa của bạn. Hãy thử tìm <strong>Word</strong>, <strong>PDF</strong>, <strong>OCR</strong> hoặc bấm <strong>Tất cả</strong>.
+        </div>
+      </div>
+
+      <div class="home-steps-section">
+        <div class="home-steps-grid">
+          <div class="home-step-card">
+            <span class="home-step-num">01</span>
+            <h3>Chọn hoặc kéo thả tệp</h3>
+            <p>Kéo thả trực tiếp vào bất kỳ màn hình nào, chọn hàng loạt nhiều tệp hoặc dán ảnh chụp bằng <code>Ctrl+V</code>.</p>
+          </div>
+          <div class="home-step-card">
+            <span class="home-step-num">02</span>
+            <h3>Xử lý tự động chuẩn xác</h3>
+            <p>Tự nhận diện định dạng, căn khổ giấy A4, chạy OCR tiếng Việt và giữ nguyên bố cục tài liệu gốc.</p>
+          </div>
+          <div class="home-step-card">
+            <span class="home-step-num">03</span>
+            <h3>Tải xuống &amp; bảo mật tuyệt đối</h3>
+            <p>Xem trước ngay trên trình duyệt, tải lẻ từng tệp hoặc trọn bộ ZIP — tệp tạm tự động xóa an toàn.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- VIEW 1: UPLOAD & SMART AUTO-ROUTING -->
-    <section id="view-upload" class="view-panel">
+    <section id="view-upload" class="view-panel" hidden>
       <div class="hero-compact">
         <h1 id="hero-title">Chuyển đổi PDF, Word &amp; Ảnh Scan thông minh</h1>
         <p id="hero-subtitle">Thả bất kỳ tệp Word (.doc/.docx), Excel, PowerPoint, PDF hoặc Ảnh scan — hệ thống tự nhận diện công cụ chuẩn xác và tải thẳng về máy bạn.</p>
@@ -1000,6 +1203,6 @@
     </button>
   </div>
 
-  <script src="/static/app.js?v=20" defer></script>
+  <script src="/static/app.js?v=21" defer></script>
 </body>
 </html>

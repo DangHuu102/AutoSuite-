@@ -67,6 +67,17 @@
     authRequiredBanner: $("auth-required-banner"),
     btnThemeToggle: $("btn-theme-toggle"),
     toast: $("global-toast"),
+    viewHome: $("view-home"),
+    navLinkHome: $("nav-link-home"),
+    navLinkTools: $("nav-link-tools"),
+    navLinkAi: $("nav-link-ai"),
+    btnHomeStart: $("btn-home-start"),
+    btnHomePickFile: $("btn-home-pick-file"),
+    btnHomeOpenAi: $("btn-home-open-ai"),
+    homeToolSearch: $("home-tool-search"),
+    homeCatBar: $("home-cat-bar"),
+    homeToolsGrid: $("home-tools-grid"),
+    homeToolsEmpty: $("home-tools-empty"),
     viewUpload: $("view-upload"),
     viewConverting: $("view-converting"),
     viewDownload: $("view-download"),
@@ -384,6 +395,7 @@
   }
 
   function navigateView(viewName, pushHash = true, jobId = "") {
+    if (els.viewHome) els.viewHome.hidden = viewName !== "home";
     els.viewUpload.hidden = viewName !== "upload";
     els.viewConverting.hidden = viewName !== "converting";
     els.viewDownload.hidden = viewName !== "download";
@@ -397,10 +409,21 @@
     if (els.stepperBar) {
       els.stepperBar.hidden = !isConversionFlow;
     }
+    if (els.navLinkHome) {
+      els.navLinkHome.classList.toggle("active", viewName === "home");
+    }
+    if (els.navLinkTools) {
+      els.navLinkTools.classList.toggle("active", isConversionFlow);
+    }
 
-    if (viewName === "upload") {
+    if (viewName === "home") {
+      if (pushHash && location.hash !== "" && location.hash !== "#home") {
+        history.pushState({ view: "home" }, "", "#home");
+      }
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } else if (viewName === "upload") {
       setStepIndicator(1);
-      if (pushHash && location.hash !== "#upload" && location.hash !== "") {
+      if (pushHash && location.hash !== "#upload") {
         history.pushState({ view: "upload" }, "", "#upload");
       }
     } else if (viewName === "converting") {
@@ -2917,8 +2940,120 @@
   els.btnConvertAnother.addEventListener("click", () => resetToUpload(true, false));
   els.brandHome.addEventListener("click", (ev) => {
     ev.preventDefault();
-    resetToUpload(false, false);
+    cleanupActiveTransport();
+    navigateView("home", true);
   });
+
+  function openFloatingChatPanel() {
+    if (!els.fchatPanel) return;
+    els.fchatPanel.hidden = false;
+    if (els.fabAiChat) els.fabAiChat.setAttribute("aria-expanded", "true");
+    if (els.inputFchat) els.inputFchat.focus();
+  }
+
+  function launchToolFromHome(modeName) {
+    cleanupActiveTransport();
+    setMode(modeName || "auto");
+    inspectAndRenderStaging();
+    navigateView("upload", true);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  if (els.navLinkHome) {
+    els.navLinkHome.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      cleanupActiveTransport();
+      navigateView("home", true);
+    });
+  }
+  if (els.navLinkTools) {
+    els.navLinkTools.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      cleanupActiveTransport();
+      inspectAndRenderStaging();
+      navigateView("upload", true);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+  }
+  if (els.navLinkAi) {
+    els.navLinkAi.addEventListener("click", () => openFloatingChatPanel());
+  }
+  if (els.btnHomeStart) {
+    els.btnHomeStart.addEventListener("click", () => launchToolFromHome("auto"));
+  }
+  if (els.btnHomeOpenAi) {
+    els.btnHomeOpenAi.addEventListener("click", () => openFloatingChatPanel());
+  }
+  if (els.btnHomePickFile) {
+    els.btnHomePickFile.addEventListener("click", () => {
+      if (state.capabilities && state.capabilities.require_auth && !state.user) {
+        showToast("Vui lòng đăng nhập trước khi tải tệp lên xử lý.", true);
+        navigateView("login", true);
+        return;
+      }
+      setMode("auto");
+      els.fileInput.value = "";
+      els.fileInput.click();
+    });
+  }
+
+  // Homepage Tool Hub Filtering & Click-to-Launch
+  let activeHomeCategory = "all";
+  function normalizeViSearch(text) {
+    return (text || "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/đ/g, "d")
+      .trim();
+  }
+  function filterHomeTools() {
+    if (!els.homeToolsGrid) return;
+    const q = normalizeViSearch(els.homeToolSearch ? els.homeToolSearch.value : "");
+    let visibleCount = 0;
+    els.homeToolsGrid.querySelectorAll(".home-tool-card").forEach((card) => {
+      const cat = card.dataset.cat || "";
+      const catMatch = activeHomeCategory === "all" || cat === activeHomeCategory;
+      const hay = normalizeViSearch(
+        `${card.textContent || ""} ${card.dataset.keywords || ""}`
+      );
+      const qMatch = !q || hay.includes(q);
+      const show = catMatch && qMatch;
+      card.hidden = !show;
+      if (show) visibleCount++;
+    });
+    if (els.homeToolsEmpty) {
+      els.homeToolsEmpty.hidden = visibleCount > 0;
+    }
+  }
+  if (els.homeCatBar) {
+    els.homeCatBar.querySelectorAll(".home-cat-pill").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        activeHomeCategory = pill.dataset.homeCat || "all";
+        els.homeCatBar.querySelectorAll(".home-cat-pill").forEach((b) => {
+          const isAct = b === pill;
+          b.classList.toggle("active", isAct);
+          b.setAttribute("aria-selected", isAct ? "true" : "false");
+        });
+        filterHomeTools();
+      });
+    });
+  }
+  if (els.homeToolSearch) {
+    els.homeToolSearch.addEventListener("input", filterHomeTools);
+  }
+  if (els.homeToolsGrid) {
+    els.homeToolsGrid.querySelectorAll(".home-tool-card").forEach((card) => {
+      card.addEventListener("click", () => {
+        if (card.dataset.homeAction === "open-ai") {
+          openFloatingChatPanel();
+          return;
+        }
+        const m = card.dataset.homeMode || "auto";
+        launchToolFromHome(m);
+      });
+    });
+  }
 
   // Global Drag & Drop + Clipboard Ctrl+V Screenshot Paste
   let dragDepth = 0;
@@ -3615,7 +3750,7 @@
     state.user = null;
     renderAuthHeader();
     showToast("Đã đăng xuất an toàn.");
-    navigateView("upload", true);
+    navigateView("home", true);
   }
 
   els.tabAuthLogin.addEventListener("click", () => navigateView("login", true));
@@ -3676,7 +3811,7 @@
         renderAuthHeader();
         els.formLogin.reset();
         showToast(`Chào mừng ${data.user.username}!`);
-        navigateView("upload", true);
+        navigateView(state.files.length > 0 ? "upload" : "home", true);
       }
     } catch (_) {
       els.authErrorBox.textContent = "Không kết nối được máy chủ.";
@@ -3754,7 +3889,7 @@
         renderAuthHeader();
         els.formSignup.reset();
         showToast(`Đăng ký thành công! Vai trò: ${data.user.role}.`);
-        navigateView("upload", true);
+        navigateView(state.files.length > 0 ? "upload" : "home", true);
       }
     } catch (_) {
       els.authErrorBox.textContent = "Không kết nối được máy chủ.";
@@ -4081,13 +4216,34 @@
       }
     } else if (h === "#converting" && (state.activeXhr || state.activeSse || state.pollTimer)) {
       navigateView("converting", false);
-    } else {
+    } else if (h.startsWith("#tool/")) {
+      const requestedMode = h.slice("#tool/".length).trim();
       cleanupActiveTransport();
-      if (h === "#converting" || (h && h !== "#upload")) {
-        history.replaceState({ view: "upload" }, "", "#upload");
-      }
+      const validModes = new Set([
+        "auto",
+        "office2pdf",
+        "pdf2word",
+        "ocr2pdf",
+        "merge",
+        "compresspdf",
+        "splitpdf",
+        "pdf2img",
+        "securitypdf",
+        "watermarkpdf",
+      ]);
+      setMode(validModes.has(requestedMode) ? requestedMode : "auto");
       inspectAndRenderStaging();
       navigateView("upload", false);
+    } else if (h === "#upload") {
+      cleanupActiveTransport();
+      inspectAndRenderStaging();
+      navigateView("upload", false);
+    } else {
+      cleanupActiveTransport();
+      if (h === "#converting" || (h && h !== "#home")) {
+        history.replaceState({ view: "home" }, "", "#home");
+      }
+      navigateView("home", false);
     }
   }
 

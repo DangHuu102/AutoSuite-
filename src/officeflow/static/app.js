@@ -74,10 +74,20 @@
     btnHomeStart: $("btn-home-start"),
     btnHomePickFile: $("btn-home-pick-file"),
     btnHomeOpenAi: $("btn-home-open-ai"),
+    btnHomeOpenAiLabel: $("btn-home-open-ai-label"),
+    btnHomeSignup: $("btn-home-signup"),
+    btnHomeAiCta: $("btn-home-ai-cta"),
+    btnHomeAiCtaLabel: $("btn-home-ai-cta-label"),
+    btnHomeBandStart: $("btn-home-band-start"),
+    homeGuestCtaBand: $("home-guest-cta-band"),
+    homeHubTitle: $("home-hub-title"),
+    homeHubSub: $("home-hub-sub"),
     homeToolSearch: $("home-tool-search"),
     homeCatBar: $("home-cat-bar"),
     homeToolsGrid: $("home-tools-grid"),
     homeToolsEmpty: $("home-tools-empty"),
+    authContextNotice: $("auth-context-notice"),
+    floatingChatRoot: $("floating-chat-root"),
     viewUpload: $("view-upload"),
     viewConverting: $("view-converting"),
     viewDownload: $("view-download"),
@@ -417,6 +427,10 @@
     }
 
     if (viewName === "home") {
+      if (els.authContextNotice) {
+        els.authContextNotice.textContent = "";
+        els.authContextNotice.hidden = true;
+      }
       if (pushHash && location.hash !== "" && location.hash !== "#home") {
         history.pushState({ view: "home" }, "", "#home");
       }
@@ -611,9 +625,41 @@
   }
 
   function updateAuthGateBanner() {
-    if (!els.authRequiredBanner) return;
-    const reqAuth = Boolean(state.capabilities && state.capabilities.require_auth);
-    els.authRequiredBanner.hidden = !(reqAuth && !state.user);
+    if (els.authRequiredBanner) {
+      // Guest users already see the dedicated Intro Landing Page and are routed to #login on action.
+      els.authRequiredBanner.hidden = true;
+    }
+    const loggedIn = Boolean(state.user);
+    if (els.floatingChatRoot) {
+      els.floatingChatRoot.hidden = !loggedIn;
+      if (!loggedIn && els.fchatPanel) {
+        els.fchatPanel.hidden = true;
+        if (els.fabAiChat) els.fabAiChat.setAttribute("aria-expanded", "false");
+      }
+    }
+    if (els.btnHomePickFile) els.btnHomePickFile.hidden = !loggedIn;
+    if (els.btnHomeSignup) els.btnHomeSignup.hidden = loggedIn;
+    if (els.homeGuestCtaBand) els.homeGuestCtaBand.hidden = loggedIn;
+    if (els.btnHomeOpenAiLabel) {
+      els.btnHomeOpenAiLabel.textContent = loggedIn
+        ? "✨ Mở Trợ lý AI"
+        : "✨ Trải nghiệm Trợ lý AI";
+    }
+    if (els.btnHomeAiCtaLabel) {
+      els.btnHomeAiCtaLabel.textContent = loggedIn
+        ? "Mở Trợ lý AI ngay →"
+        : "Đăng nhập để dùng Trợ lý AI →";
+    }
+    if (els.homeHubTitle) {
+      els.homeHubTitle.textContent = loggedIn
+        ? "Chọn công cụ bạn cần"
+        : "Khám phá toàn bộ 11 công cụ trên AutoSuite";
+    }
+    if (els.homeHubSub) {
+      els.homeHubSub.textContent = loggedIn
+        ? "Bấm vào bất kỳ công cụ nào bên dưới hoặc kéo thả tệp trực tiếp vào trang để tự động nhận diện."
+        : "Chọn công cụ bạn muốn dùng — đăng nhập một lần để chuyển đổi không giới hạn và lưu lịch sử cá nhân.";
+    }
   }
 
   function updateAuthOtpVisibility() {
@@ -2944,16 +2990,73 @@
     navigateView("home", true);
   });
 
+  let pendingAfterLogin = null;
+
+  function clearAuthContextNotice() {
+    if (els.authContextNotice) {
+      els.authContextNotice.textContent = "";
+      els.authContextNotice.hidden = true;
+    }
+  }
+
+  function requireLoginForAction(intent, message) {
+    if (state.user) return true;
+    pendingAfterLogin = intent || { type: "upload", mode: "auto" };
+    if (els.authContextNotice) {
+      els.authContextNotice.textContent = `🔒 ${message || "Vui lòng đăng nhập để tiếp tục sử dụng AutoSuite."}`;
+      els.authContextNotice.hidden = false;
+    }
+    showToast(message || "Vui lòng đăng nhập để tiếp tục.");
+    navigateView("login", true);
+    setTimeout(() => {
+      if (els.loginIdentifier) els.loginIdentifier.focus();
+    }, 60);
+    return false;
+  }
+
+  function completePendingAfterLogin() {
+    clearAuthContextNotice();
+    const pending = pendingAfterLogin;
+    pendingAfterLogin = null;
+    if (pending && pending.type === "ai") {
+      navigateView("home", true);
+      setTimeout(() => openFloatingChatPanel(), 80);
+      return;
+    }
+    if (pending && pending.type === "upload") {
+      cleanupActiveTransport();
+      setMode(pending.mode || "auto");
+      inspectAndRenderStaging();
+      navigateView("upload", true);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+    navigateView(state.files.length > 0 ? "upload" : "home", true);
+  }
+
   function openFloatingChatPanel() {
+    if (!requireLoginForAction({ type: "ai" }, "Vui lòng đăng nhập để trò chuyện với Trợ lý AI AutoSuite.")) {
+      return;
+    }
     if (!els.fchatPanel) return;
+    if (els.floatingChatRoot) els.floatingChatRoot.hidden = false;
     els.fchatPanel.hidden = false;
     if (els.fabAiChat) els.fabAiChat.setAttribute("aria-expanded", "true");
     if (els.inputFchat) els.inputFchat.focus();
   }
 
-  function launchToolFromHome(modeName) {
+  function launchToolFromHome(modeName, noticeText = "") {
+    const targetMode = modeName || "auto";
+    if (
+      !requireLoginForAction(
+        { type: "upload", mode: targetMode },
+        noticeText || "Vui lòng đăng nhập để bắt đầu chuyển đổi tài liệu."
+      )
+    ) {
+      return;
+    }
     cleanupActiveTransport();
-    setMode(modeName || "auto");
+    setMode(targetMode);
     inspectAndRenderStaging();
     navigateView("upload", true);
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -2969,26 +3072,31 @@
   if (els.navLinkTools) {
     els.navLinkTools.addEventListener("click", (ev) => {
       ev.preventDefault();
-      cleanupActiveTransport();
-      inspectAndRenderStaging();
-      navigateView("upload", true);
-      window.scrollTo({ top: 0, behavior: "smooth" });
+      launchToolFromHome(state.mode || "auto", "Vui lòng đăng nhập để mở công cụ chuyển đổi.");
     });
   }
   if (els.navLinkAi) {
     els.navLinkAi.addEventListener("click", () => openFloatingChatPanel());
   }
   if (els.btnHomeStart) {
-    els.btnHomeStart.addEventListener("click", () => launchToolFromHome("auto"));
+    els.btnHomeStart.addEventListener("click", () =>
+      launchToolFromHome("auto", "Vui lòng đăng nhập để bắt đầu chuyển đổi tài liệu.")
+    );
+  }
+  if (els.btnHomeBandStart) {
+    els.btnHomeBandStart.addEventListener("click", () =>
+      launchToolFromHome("auto", "Vui lòng đăng nhập để bắt đầu chuyển đổi tài liệu.")
+    );
   }
   if (els.btnHomeOpenAi) {
     els.btnHomeOpenAi.addEventListener("click", () => openFloatingChatPanel());
   }
+  if (els.btnHomeAiCta) {
+    els.btnHomeAiCta.addEventListener("click", () => openFloatingChatPanel());
+  }
   if (els.btnHomePickFile) {
     els.btnHomePickFile.addEventListener("click", () => {
-      if (state.capabilities && state.capabilities.require_auth && !state.user) {
-        showToast("Vui lòng đăng nhập trước khi tải tệp lên xử lý.", true);
-        navigateView("login", true);
+      if (!requireLoginForAction({ type: "upload", mode: "auto" }, "Vui lòng đăng nhập trước khi tải tệp lên xử lý.")) {
         return;
       }
       setMode("auto");
@@ -3090,6 +3198,9 @@
     els.dropzone.classList.remove("dragover");
     if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
       ev.preventDefault();
+      if (!requireLoginForAction({ type: "upload", mode: "auto" }, "Vui lòng đăng nhập để tải tệp lên chuyển đổi.")) {
+        return;
+      }
       addFiles(ev.dataTransfer.files);
     }
   });
@@ -3100,6 +3211,9 @@
     const files = ev.clipboardData && ev.clipboardData.files;
     if (files && files.length > 0) {
       ev.preventDefault();
+      if (!requireLoginForAction({ type: "upload", mode: "auto" }, "Vui lòng đăng nhập để dán ảnh chuyển đổi.")) {
+        return;
+      }
       addFiles(files);
       showToast(`Đã dán ${files.length} tệp từ bộ nhớ tạm.`);
     }
@@ -3748,6 +3862,8 @@
       await fetch("/api/auth/logout", { method: "POST" });
     } catch (_) {}
     state.user = null;
+    pendingAfterLogin = null;
+    clearAuthContextNotice();
     renderAuthHeader();
     showToast("Đã đăng xuất an toàn.");
     navigateView("home", true);
@@ -3811,7 +3927,7 @@
         renderAuthHeader();
         els.formLogin.reset();
         showToast(`Chào mừng ${data.user.username}!`);
-        navigateView(state.files.length > 0 ? "upload" : "home", true);
+        completePendingAfterLogin();
       }
     } catch (_) {
       els.authErrorBox.textContent = "Không kết nối được máy chủ.";
@@ -3889,7 +4005,7 @@
         renderAuthHeader();
         els.formSignup.reset();
         showToast(`Đăng ký thành công! Vai trò: ${data.user.role}.`);
-        navigateView(state.files.length > 0 ? "upload" : "home", true);
+        completePendingAfterLogin();
       }
     } catch (_) {
       els.authErrorBox.textContent = "Không kết nối được máy chủ.";
@@ -4231,11 +4347,26 @@
         "securitypdf",
         "watermarkpdf",
       ]);
-      setMode(validModes.has(requestedMode) ? requestedMode : "auto");
+      const chosen = validModes.has(requestedMode) ? requestedMode : "auto";
+      if (!state.user) {
+        requireLoginForAction(
+          { type: "upload", mode: chosen },
+          "Vui lòng đăng nhập để bắt đầu chuyển đổi tài liệu."
+        );
+        return;
+      }
+      setMode(chosen);
       inspectAndRenderStaging();
       navigateView("upload", false);
     } else if (h === "#upload") {
       cleanupActiveTransport();
+      if (!state.user) {
+        requireLoginForAction(
+          { type: "upload", mode: state.mode || "auto" },
+          "Vui lòng đăng nhập để bắt đầu chuyển đổi tài liệu."
+        );
+        return;
+      }
       inspectAndRenderStaging();
       navigateView("upload", false);
     } else {

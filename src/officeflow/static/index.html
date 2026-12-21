@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>AutoSuite — Chuyển đổi PDF, Word &amp; OCR tốc độ cao</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%232563eb'/%3E%3Cpath d='M10 11h10l6 6v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z' fill='%23fff'/%3E%3Cpath d='M20 11v6h6' fill='%2393c5fd'/%3E%3Cpath d='M12 21h10M12 17h6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=21">
+  <link rel="stylesheet" href="/static/styles.css?v=22">
 </head>
 <body>
   <div id="drag-overlay" class="drag-overlay" hidden aria-hidden="true">
@@ -139,13 +139,13 @@
 
     <div id="global-toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-    <!-- VIEW 0: HOMEPAGE / TOOL HUB -->
+    <!-- VIEW 0: HOMEPAGE / INTRO LANDING & TOOL HUB -->
     <section id="view-home" class="view-panel home-view">
       <div class="home-hero">
-        <div class="home-hero-badge">✨ Bộ công cụ văn phòng, PDF &amp; OCR tất cả trong một</div>
-        <h1 class="home-hero-title">Xử lý PDF, Word &amp; Ảnh Scan nhanh gọn tại một nơi</h1>
-        <p class="home-hero-sub">
-          Chuyển đổi Word, Excel, PowerPoint, PDF và ảnh chụp sang chuẩn A4 chỉ trong vài giây — tích hợp OCR tiếng Việt và Trợ lý AI đọc tóm tắt tài liệu.
+        <div id="home-hero-badge" class="home-hero-badge">✨ AutoSuite — Nền tảng chuyển đổi tài liệu, OCR &amp; Trợ lý AI</div>
+        <h1 id="home-hero-title" class="home-hero-title">Chuyển đổi PDF, Word, Ảnh Scan &amp; Trợ lý AI tại một nơi</h1>
+        <p id="home-hero-sub" class="home-hero-sub">
+          Tự động chuyển đổi Word, Excel, PowerPoint, PDF và ảnh chụp chuẩn A4 chỉ trong vài giây — tích hợp OCR tiếng Việt và Trợ lý AI đọc tóm tắt, hỏi đáp tài liệu ngay trên trình duyệt.
         </p>
 
         <div class="home-hero-actions">
@@ -153,29 +153,109 @@
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
             <span>Bắt đầu chuyển đổi ngay</span>
           </button>
-          <button type="button" id="btn-home-pick-file" class="btn btn-home-outline">
+          <button type="button" id="btn-home-pick-file" class="btn btn-home-outline" hidden>
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
             <span>Chọn tệp trực tiếp</span>
           </button>
           <button type="button" id="btn-home-open-ai" class="btn btn-home-ai">
-            <span>✨ Mở Trợ lý AI</span>
+            <span id="btn-home-open-ai-label">✨ Trải nghiệm Trợ lý AI</span>
           </button>
+          <a href="#signup" id="btn-home-signup" class="btn btn-home-outline">
+            <span>Tạo tài khoản miễn phí</span>
+          </a>
         </div>
 
         <div class="home-trust-row">
-          <span class="home-trust-item">🔒 Xử lý riêng tư &amp; tự xóa tệp tạm</span>
+          <span class="home-trust-item">🔒 Riêng tư tại máy chủ riêng · Tự xóa tệp tạm</span>
           <span class="home-trust-dot" aria-hidden="true">•</span>
-          <span class="home-trust-item">⚡ Hỗ trợ kéo thả nhiều tệp cùng lúc</span>
+          <span class="home-trust-item">⚡ Xử lý hàng loạt nhiều tệp cùng lúc</span>
           <span class="home-trust-dot" aria-hidden="true">•</span>
-          <span class="home-trust-item">🇻🇳 OCR &amp; AI hỗ trợ đầy đủ tiếng Việt</span>
+          <span class="home-trust-item">🇻🇳 OCR &amp; Trợ lý AI hiểu sâu tiếng Việt</span>
+        </div>
+      </div>
+
+      <!-- How Conversion Works (3-Step Guide) -->
+      <div class="home-steps-section">
+        <div class="home-section-head-center">
+          <span class="home-kicker">Hướng dẫn cách chuyển đổi</span>
+          <h2 class="home-section-title">Chuyển đổi tài liệu đơn giản chỉ trong 3 bước</h2>
+          <p class="home-section-sub">Không cần cài phần mềm phức tạp — mọi thao tác diễn ra mượt mà ngay trên trình duyệt.</p>
+        </div>
+        <div class="home-steps-grid">
+          <div class="home-step-card">
+            <span class="home-step-num">01</span>
+            <h3>Đăng nhập &amp; chọn tệp</h3>
+            <p>Đăng nhập tài khoản AutoSuite, kéo thả nhiều tệp Word, Excel, PowerPoint, PDF, ảnh chụp hoặc dán ảnh bằng <code>Ctrl+V</code>.</p>
+          </div>
+          <div class="home-step-card">
+            <span class="home-step-num">02</span>
+            <h3>Tự động nhận diện &amp; OCR</h3>
+            <p>Hệ thống tự chọn đúng công cụ chuyển đổi, căn khổ giấy A4, giữ nguyên bảng biểu và tạo lớp chữ OCR tiếng Việt sắc nét.</p>
+          </div>
+          <div class="home-step-card">
+            <span class="home-step-num">03</span>
+            <h3>Xem trước &amp; tải xuống an toàn</h3>
+            <p>Xem trước ngay trên web, ghép hoặc nén thêm chỉ bằng 1 chạm, tải lẻ từng tệp hoặc trọn bộ ZIP — tệp tạm tự động xóa sạch.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Dedicated AI Assistant Showcase -->
+      <div id="home-ai-showcase" class="home-ai-showcase">
+        <div class="home-ai-copy">
+          <span class="home-ai-pill">✨ Trợ lý AI tích hợp sẵn</span>
+          <h2 class="home-ai-title">Đọc hiểu, tóm tắt &amp; hỏi đáp trực tiếp trên tài liệu của bạn</h2>
+          <p class="home-ai-desc">
+            Không chỉ chuyển đổi định dạng — AutoSuite đi kèm Trợ lý AI giúp bạn xử lý nhanh hợp đồng, báo cáo, slide bài giảng và bảng tính chỉ bằng vài câu hỏi tiếng Việt.
+          </p>
+          <ul class="home-ai-list">
+            <li><strong>Đọc đa định dạng:</strong> Đính kèm trực tiếp PDF, Word (<code>.docx</code>), PowerPoint (<code>.pptx</code>), Excel (<code>.xlsx</code>), ảnh chụp scan và TXT.</li>
+            <li><strong>Tóm tắt siêu nhanh:</strong> Rút gọn tài liệu dài hàng chục trang thành danh sách ý chính rõ ràng trong vài giây.</li>
+            <li><strong>Hỏi đáp &amp; hướng dẫn tức thì:</strong> Tra cứu nhanh số liệu, điều khoản trong tệp hoặc hỏi cách dùng từng công cụ trên web.</li>
+            <li><strong>Bảo mật theo phiên:</strong> Chỉ mở sau khi đăng nhập và tự động dọn sạch dữ liệu đính kèm khi kết thúc phiên.</li>
+          </ul>
+          <div class="home-ai-actions">
+            <button type="button" id="btn-home-ai-cta" class="btn btn-cobalt btn-home-cta">
+              <span id="btn-home-ai-cta-label">Đăng nhập để dùng Trợ lý AI →</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="home-ai-preview" aria-label="Xem trước giao diện Trợ lý AI AutoSuite">
+          <div class="ai-mock-header">
+            <div class="ai-mock-title">
+              <span>✨ Trợ lý AI AutoSuite</span>
+              <small>Hỗ trợ PDF · Word · PPTX · Excel · Ảnh OCR</small>
+            </div>
+            <span class="ai-mock-status">● Sẵn sàng</span>
+          </div>
+          <div class="ai-mock-doc">📄 Hop-dong-dich-vu-2026.pdf · 14 trang</div>
+          <div class="ai-mock-body">
+            <div class="ai-mock-msg user">
+              Tóm tắt 3 ý quan trọng nhất và thời hạn thanh toán trong hợp đồng này giúp tôi.
+            </div>
+            <div class="ai-mock-msg bot">
+              <strong>Tóm tắt nội dung chính:</strong>
+              <ul>
+                <li><strong>Phạm vi:</strong> Triển khai và vận hành hệ thống trong 12 tháng.</li>
+                <li><strong>Thanh toán:</strong> Trong vòng <strong>07 ngày làm việc</strong> kể từ ngày xuất hóa đơn.</li>
+                <li><strong>Bảo mật:</strong> Hai bên cam kết bảo vệ dữ liệu tài liệu tối thiểu 03 năm.</li>
+              </ul>
+            </div>
+          </div>
+          <div class="ai-mock-footer">
+            <span class="ai-mock-attach">📎</span>
+            <span class="ai-mock-placeholder">Nhập câu hỏi hoặc đính kèm tài liệu…</span>
+            <span class="ai-mock-send">Gửi</span>
+          </div>
         </div>
       </div>
 
       <div class="home-hub-section">
         <div class="home-hub-header">
           <div>
-            <h2 class="home-section-title">Chọn công cụ bạn cần</h2>
-            <p class="home-section-sub">Bấm vào bất kỳ công cụ nào bên dưới hoặc kéo thả tệp trực tiếp vào trang để tự động nhận diện.</p>
+            <h2 id="home-hub-title" class="home-section-title">Khám phá toàn bộ 11 công cụ trên AutoSuite</h2>
+            <p id="home-hub-sub" class="home-section-sub">Chọn công cụ bạn muốn dùng — đăng nhập một lần để chuyển đổi không giới hạn và lưu lịch sử cá nhân.</p>
           </div>
           <div class="home-search-wrap">
             <svg class="home-search-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
@@ -315,23 +395,15 @@
         </div>
       </div>
 
-      <div class="home-steps-section">
-        <div class="home-steps-grid">
-          <div class="home-step-card">
-            <span class="home-step-num">01</span>
-            <h3>Chọn hoặc kéo thả tệp</h3>
-            <p>Kéo thả trực tiếp vào bất kỳ màn hình nào, chọn hàng loạt nhiều tệp hoặc dán ảnh chụp bằng <code>Ctrl+V</code>.</p>
-          </div>
-          <div class="home-step-card">
-            <span class="home-step-num">02</span>
-            <h3>Xử lý tự động chuẩn xác</h3>
-            <p>Tự nhận diện định dạng, căn khổ giấy A4, chạy OCR tiếng Việt và giữ nguyên bố cục tài liệu gốc.</p>
-          </div>
-          <div class="home-step-card">
-            <span class="home-step-num">03</span>
-            <h3>Tải xuống &amp; bảo mật tuyệt đối</h3>
-            <p>Xem trước ngay trên trình duyệt, tải lẻ từng tệp hoặc trọn bộ ZIP — tệp tạm tự động xóa an toàn.</p>
-          </div>
+      <!-- Bottom Guest Call-to-Action Banner (Hidden once logged in) -->
+      <div id="home-guest-cta-band" class="home-cta-band">
+        <div>
+          <h2>Sẵn sàng bắt đầu chuyển đổi tài liệu cùng AutoSuite?</h2>
+          <p>Đăng nhập để mở khóa toàn bộ 11 công cụ chuyển đổi PDF/Word/OCR, lưu lịch sử cá nhân và sử dụng Trợ lý AI.</p>
+        </div>
+        <div class="home-cta-band-actions">
+          <button type="button" id="btn-home-band-start" class="btn btn-cobalt btn-home-cta">Đăng nhập &amp; Bắt đầu ngay</button>
+          <a href="#signup" class="btn btn-home-outline">Đăng ký tài khoản</a>
         </div>
       </div>
     </section>
@@ -771,7 +843,7 @@
     <!-- VIEW 4: LOGIN & SIGN UP -->
     <section id="view-auth" class="view-panel" hidden>
       <div class="subview-back-bar">
-        <a href="#upload" class="back-pill">← Quay lại công cụ chuyển đổi</a>
+        <a href="#home" id="auth-back-link" class="back-pill">← Quay lại trang giới thiệu</a>
       </div>
       <div class="card auth-card">
         <div class="auth-tabs" role="tablist">
@@ -779,6 +851,7 @@
           <button type="button" role="tab" id="tab-auth-signup" class="auth-tab">Đăng ký tài khoản</button>
         </div>
 
+        <div id="auth-context-notice" class="alert alert-info" hidden></div>
         <div id="auth-error-box" class="alert alert-error" hidden></div>
         <div id="auth-success-box" class="alert alert-success" hidden></div>
 
@@ -1157,8 +1230,8 @@
     </footer>
   </main>
 
-  <!-- Floating Site-Wide AI Chatbot Widget -->
-  <div id="floating-chat-root" class="fchat-root">
+  <!-- Floating Site-Wide AI Chatbot Widget (Shown after Login) -->
+  <div id="floating-chat-root" class="fchat-root" hidden>
     <section id="floating-chat-panel" class="fchat-panel" hidden aria-label="Trợ lý AI AutoSuite">
       <header class="fchat-header">
         <div>
@@ -1203,6 +1276,6 @@
     </button>
   </div>
 
-  <script src="/static/app.js?v=21" defer></script>
+  <script src="/static/app.js?v=22" defer></script>
 </body>
 </html>

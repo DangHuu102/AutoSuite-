@@ -1,9 +1,12 @@
-# AutoSuite (OfficeFlow v0.6.0)
+# AutoSuite (OfficeFlow v1.0)
 
-> 🌐 **Dùng trực tiếp trên GitHub Pages (chạy 100% trên trình duyệt, không cần cài đặt):**  
+> 🚀 **Phiên bản Máy chủ chính thức (24/7, đầy đủ Word/Excel/PPT, OCR, Tài khoản & Trợ lý AI):**  
+> **https://autosuite.expsolution.io**
+>
+> 🌐 **Phiên bản tĩnh GitHub Pages (chạy trực tiếp trên trình duyệt, không cần đăng nhập):**  
 > **https://danghuu102.github.io/AutoSuite-/**
 
-**AutoSuite** là bộ công cụ xử lý tài liệu văn phòng tốc độ cao, nhẹ RAM và tôn trọng quyền riêng tư — hỗ trợ cả **bản Web tĩnh chạy trực tiếp trên GitHub Pages** lẫn **bản Máy chủ đầy đủ (Windows / Docker / VPS)** với LibreOffice, OCRmyPDF, hệ thống tài khoản và trợ lý AI cục bộ (Ollama).
+**AutoSuite** là bộ công cụ xử lý tài liệu văn phòng tốc độ cao, nhẹ RAM và tôn trọng quyền riêng tư — hỗ trợ cả **bản Máy chủ đầy đủ (Ubuntu VPS / Docker / Windows)** với LibreOffice, OCRmyPDF, hệ thống tài khoản, xác minh OTP Gmail, Trợ lý AI đa định dạng & Dark Mode, lẫn **bản Web tĩnh trên GitHub Pages**.
 
 ---
 
@@ -27,14 +30,15 @@ Toàn bộ 8 công cụ chạy ngay trên thiết bị của người dùng (t�
 
 ---
 
-### 2. Phiên bản Máy chủ đầy đủ (`src/officeflow/`) — Siêu nhẹ RAM (`~37–53 MB`)
+### 2. Phiên bản Máy chủ đầy đủ (`src/officeflow/`) — Siêu nhẹ RAM (`~37–55 MB`)
+- **Trang chủ giới thiệu & Lưới 11 công cụ:** Giao diện giới thiệu trực quan cho khách chưa đăng nhập (hướng dẫn 3 bước + xem trước Trợ lý AI), lọc theo nhóm, tìm kiếm không dấu tiếng Việt, hỗ trợ đầy đủ **Sáng / Tối (Dark Mode)**.
 - **Nền tảng Starlette + Uvicorn + Vanilla SPA:** Không phụ thuộc frontend nặng, stream tệp theo khối `64 KB` trực tiếp ra đĩa tạm và tự động dọn rác khi hết hạn.
-- **Định dạng mở rộng:** Chuyển trọn bộ `.doc`, `.docx`, `.xls`, `.xlsx`, `.ppt`, `.pptx`, `.odt`, `.ods`, `.odp`, `.rtf`, `.heic`, `.tiff` đa trang bằng **LibreOffice** & **OCRmyPDF + Tesseract**.
-- **Trợ lý Chatbot Hỏi đáp & Tóm tắt tài liệu (Streaming SSE):**
-  - Tự động chọn 3 tầng: **Ollama cục bộ** (100% riêng tư) → **OpenAI API** (chỉ gửi khi có `OPENAI_API_KEY` + xác nhận người dùng) → **Trích xuất nhanh ngoại tuyến** (`< 20 ms`).
-  - Trả chữ theo thời gian thực (SSE), hỗ trợ nút **Dừng**, chống prompt-injection, giới hạn tần suất (rate limit) và khóa quyền truy cập theo tài khoản sở hữu.
-- **Hệ thống Tài khoản & Phân quyền (RBAC):** Đăng ký, đăng nhập (cookie HttpOnly), lưu lịch sử chuyển đổi cá nhân và trang **Quản trị (`Admin`)** (tự khởi tạo tài khoản mặc định `admin` / `admin@autosuite.local` / `Admin@123` khi DB mới tạo, có cảnh báo nhắc đổi mật khẩu).
-- **Bảo mật:** Chặn file có macro (`.docm`, `.xlsm`, `.pptm`), bảo vệ chống DNS Rebinding & CSRF (`LocalOriginMiddleware`), hỗ trợ CORS chọn lọc qua `OFFICEFLOW_CORS_ORIGINS`.
+- **Định dạng & Công cụ PDF mở rộng:** Chuyển trọn bộ `.doc`, `.docx`, `.xls`, `.xlsx`, `.ppt`, `.pptx`, `.odt`, `.ods`, `.odp`, `.rtf`, `.heic`, `.tiff` bằng **LibreOffice** & **OCRmyPDF + Tesseract**; bổ sung **Khóa/Mở mật khẩu PDF (AES-256)**, **Đóng dấu chìm & Đánh số trang tiếng Việt**, **Ghép kết quả hàng loạt (không cần upload lại)** và kiểm tra tham số trước khi tải lên.
+- **Trợ lý AI Hỏi đáp & Tóm tắt tài liệu (Streaming SSE):**
+  - Đọc và tóm tắt trực tiếp file **PDF (kể cả PDF scan qua OCR), Word (`.docx`), PowerPoint (`.pptx`), Excel (`.xlsx`), Ảnh chụp và TXT**; tự động dọn sạch lịch sử chat khi đăng xuất.
+  - Trả chữ theo thời gian thực (SSE), hỗ trợ nút **Dừng**, chống prompt-injection, giới hạn tần suất (rate limit) và cô lập quyền truy cập theo tài khoản sở hữu.
+- **Hệ thống Tài khoản, OTP Gmail & Phân quyền (RBAC):** Đăng ký (hỗ trợ xác minh OTP 6 số qua Gmail SMTP & Quên mật khẩu), đăng nhập cookie HttpOnly có thu hồi phiên (`token_version`), lưu/xóa lịch sử cá nhân và trang **Quản trị (`Admin`)** (tìm kiếm tài khoản, khóa/mở khóa, đặt lại mật khẩu, sao lưu DB `.db` trực tuyến, nhật ký Audit Log, cảnh báo mật khẩu mặc định).
+- **Bảo mật:** Chặn file có macro (`.docm`, `.xlsm`, `.pptm`), mã hóa mật khẩu SMTP khi lưu trữ, bảo vệ chống DNS Rebinding & CSRF (`LocalOriginMiddleware`), chặn toàn bộ endpoint nhạy cảm bằng `require_auth`.
 
 ---
 

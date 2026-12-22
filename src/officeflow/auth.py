@@ -954,6 +954,15 @@ class AuthRepository:
             conn.commit()
             return cur.rowcount > 0
 
+    def clear_user_history(self, user_id: int) -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM conversion_history WHERE user_id = ?",
+                (int(user_id),),
+            )
+            conn.commit()
+            return int(cur.rowcount or 0)
+
 
 class AuthService:
     """Application Service orchestrating registration, login, RBAC, and rate limiting."""

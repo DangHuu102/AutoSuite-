@@ -93,6 +93,22 @@ html[data-mode="pdf2img"] {
   --mode-accent-ring: rgba(225, 29, 72, 0.15);
 }
 
+html[data-mode="securitypdf"] {
+  --mode-accent: #334155;
+  --mode-accent-dark: #1e293b;
+  --mode-accent-soft: #f1f5f9;
+  --mode-accent-border: #94a3b8;
+  --mode-accent-ring: rgba(51, 65, 85, 0.15);
+}
+
+html[data-mode="watermarkpdf"] {
+  --mode-accent: #0891b2;
+  --mode-accent-dark: #0e7490;
+  --mode-accent-soft: #ecfeff;
+  --mode-accent-border: #67e8f9;
+  --mode-accent-ring: rgba(8, 145, 178, 0.15);
+}
+
 *, *::before, *::after {
   box-sizing: border-box;
 }
@@ -4151,4 +4167,113 @@ html[data-theme="dark"] .home-cta-band {
   .home-cta-band {
     padding: 1.3rem 1.2rem;
   }
+}
+
+/* v1.0.2 Account Clear-History, Admin Search & Complete Dark Mode Polish */
+.history-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.btn-mini-danger {
+  color: var(--rose);
+  border-color: #fecaca;
+}
+
+.btn-mini-danger:hover {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #b91c1c;
+}
+
+.admin-search-bar {
+  margin: 0.75rem 0 0.65rem;
+}
+
+.admin-search-input {
+  width: 100%;
+  max-width: 380px;
+  height: 38px;
+  padding: 0 0.85rem;
+  border-radius: 10px;
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.86rem;
+  outline: none;
+}
+
+.admin-search-input:focus {
+  border-color: var(--cobalt);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+html[data-theme="dark"] .alert-warn {
+  background: #451a03;
+  border-color: #b45309;
+  color: #fde68a;
+}
+
+html[data-theme="dark"] .alert-error {
+  background: #450a0a;
+  border-color: #b91c1c;
+  color: #fecaca;
+}
+
+html[data-theme="dark"] .alert-success {
+  background: #064e3b;
+  border-color: #059669;
+  color: #a7f3d0;
+}
+
+html[data-theme="dark"] .smart-banner,
+html[data-theme="dark"] .reorder-hint,
+html[data-theme="dark"] .route-chip {
+  background: #172554;
+  border-color: #1e40af;
+  color: #dbeafe;
+}
+
+html[data-theme="dark"] .ready-pill {
+  background: #064e3b;
+  border-color: #059669;
+  color: #a7f3d0;
+}
+
+html[data-theme="dark"] .total-size-badge,
+html[data-theme="dark"] .file-badge {
+  background: #334155;
+  color: #e2e8f0;
+}
+
+html[data-theme="dark"] .progress-track {
+  background: #334155;
+}
+
+html[data-theme="dark"] .btn-mini-danger {
+  background: #450a0a;
+  border-color: #991b1b;
+  color: #fecaca;
+}
+
+html[data-theme="dark"] .btn-mini-danger:hover {
+  background: #7f1d1d;
+  color: #ffffff;
+}
+
+html[data-theme="dark"] .btn-ghost-danger {
+  background: #450a0a;
+  border-color: #991b1b;
+  color: #fecaca;
+}
+
+html[data-theme="dark"] .btn-ghost-danger:hover {
+  background: #7f1d1d;
+  color: #ffffff;
+}
+
+html[data-theme="dark"] .option-micro-note {
+  color: #94a3b8;
 }

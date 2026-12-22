@@ -148,6 +148,8 @@
     accountCreated: $("account-created"),
     btnAccountLogout: $("btn-account-logout"),
     btnRefreshHistory: $("btn-refresh-history"),
+    btnClearHistory: $("btn-clear-history"),
+    adminUserSearch: $("admin-user-search"),
     historyLoading: $("history-loading"),
     historyEmpty: $("history-empty"),
     historyList: $("history-list"),
@@ -1420,10 +1422,28 @@
     }
   }
 
+  function validatePageRangeSpec(raw) {
+    const cleaned = (raw || "").trim();
+    if (!cleaned) return true;
+    const parts = cleaned.split(",");
+    for (const part of parts) {
+      const token = part.trim();
+      if (!token) return false;
+      const m = /^(\d+)(?:\s*-\s*(\d+))?$/.exec(token);
+      if (!m) return false;
+      const start = parseInt(m[1], 10);
+      const end = m[2] ? parseInt(m[2], 10) : start;
+      if (start < 1 || end < start) return false;
+    }
+    return true;
+  }
+
   function startConversion() {
-    if (state.capabilities && state.capabilities.require_auth && !state.user) {
-      showToast("Quản trị viên yêu cầu đăng nhập trước khi tải tệp lên xử lý.", true);
-      navigateView("login", true);
+    if (!state.user) {
+      requireLoginForAction(
+        { type: "upload", mode: state.mode || "auto" },
+        "Vui lòng đăng nhập trước khi tải tệp lên xử lý."
+      );
       return;
     }
     const inspected = inspectAndRenderStaging();
@@ -1431,6 +1451,36 @@
     const { route } = inspected;
     const eligibleFiles = [...route.eligibleFiles];
     if (!eligibleFiles.length) return;
+
+    // 0ms pre-upload client validation so users don't upload huge PDFs only to fail with 400
+    if (route.targetFormat === "protect_pdf" || route.targetFormat === "unlock_pdf") {
+      const pw = (els.inputPdfPassword && els.inputPdfPassword.value) || "";
+      if (!pw.trim()) {
+        showToast("Vui lòng nhập mật khẩu PDF trước khi bắt đầu xử lý.", true);
+        if (els.inputPdfPassword) els.inputPdfPassword.focus();
+        return;
+      }
+      if (route.targetFormat === "protect_pdf" && pw.trim().length < 3) {
+        showToast("Mật khẩu khóa PDF nên có tối thiểu 3 ký tự.", true);
+        if (els.inputPdfPassword) els.inputPdfPassword.focus();
+        return;
+      }
+    } else if (route.targetFormat === "split_pdf") {
+      const rangeVal = (els.inputPageRanges && els.inputPageRanges.value) || "";
+      if (!validatePageRangeSpec(rangeVal)) {
+        showToast("Khoảng trang không hợp lệ (ví dụ đúng: 1-3, 5, 8-10).", true);
+        if (els.inputPageRanges) els.inputPageRanges.focus();
+        return;
+      }
+    } else if (route.targetFormat === "watermark_pdf") {
+      const wmText = ((els.inputWatermarkText && els.inputWatermarkText.value) || "").trim();
+      const addNum = Boolean(els.chkAddPageNumbers && els.chkAddPageNumbers.checked);
+      if (!wmText && !addNum) {
+        showToast("Vui lòng nhập chữ đóng dấu chìm hoặc bật Đánh số trang.", true);
+        if (els.inputWatermarkText) els.inputWatermarkText.focus();
+        return;
+      }
+    }
 
     cleanupActiveTransport();
     state.lastSubmittedFiles = [...eligibleFiles];
@@ -1506,6 +1556,9 @@
         inspectAndRenderStaging();
         if (payload.sources) renderProgressChecklist(payload.sources);
         watchJobProgress(payload.job_id);
+      } else if (xhr.status === 401) {
+        cleanupActiveTransport();
+        handleSessionExpired("Phiên đăng nhập đã hết hạn hoặc bị thu hồi. Vui lòng đăng nhập lại.");
       } else {
         cleanupActiveTransport();
         const errMsg = (payload && payload.error) || "Không thể khởi tạo lô chuyển đổi.";
@@ -3533,15 +3586,14 @@
       const res = await fetch("/api/account/history", { cache: "no-store" });
       els.historyLoading.hidden = true;
       if (res.status === 401) {
-        state.user = null;
-        renderAuthHeader();
-        navigateView("login", true);
+        handleSessionExpired("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
         return;
       }
       const data = await res.json();
       const items = data.items || [];
       els.historyList.innerHTML = "";
       els.historyEmpty.hidden = items.length > 0;
+      if (els.btnClearHistory) els.btnClearHistory.hidden = items.length === 0;
       for (const item of items) {
         const li = document.createElement("li");
         li.className = "history-item";
@@ -3621,9 +3673,7 @@
     try {
       const res = await fetch("/api/admin/users", { cache: "no-store" });
       if (res.status === 401) {
-        state.user = null;
-        renderAuthHeader();
-        navigateView("login", true);
+        handleSessionExpired("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
         return;
       }
       if (res.status === 403) {
@@ -3656,7 +3706,7 @@
           if (st.heic_ready) eng.push("HEIC");
           els.statEngines.textContent = eng.join(" · ") || "Cơ bản";
           els.statAiSub.textContent = st.ollama_running
-            ? `Ollama: ${st.ollama_model || "Bật"}`
+            ? "Trợ lý AI: Đang hoạt động"
             : "AI trích xuất nhanh";
           if (st.settings) {
             if (els.chkAdminRequireAuth) els.chkAdminRequireAuth.checked = Boolean(st.settings.require_auth);
@@ -3715,6 +3765,9 @@
 
       for (const u of data.users || []) {
         const tr = document.createElement("tr");
+        tr.dataset.searchHay = normalizeViSearch(
+          `${u.id} ${u.username} ${u.email} ${u.role} ${u.is_disabled ? "khoa" : "hoat dong"}`
+        );
         const cells = [
           String(u.id),
           u.username + (state.user && u.id === state.user.id ? " (Bạn)" : ""),
@@ -3861,6 +3914,38 @@
     }
   }
 
+  function resetPrivateClientState() {
+    cleanupActiveTransport();
+    stopActiveDocChat();
+    try { stopFloatingChat(); } catch (_) {}
+    fchatState.history = [];
+    fchatState.docId = "";
+    fchatState.docName = "";
+    fchatState.docPages = 0;
+    try { sessionStorage.removeItem(FCHAT_STORAGE_KEY); } catch (_) {}
+    if (els.fchatDocPill) els.fchatDocPill.hidden = true;
+    if (els.fchatMessages) {
+      els.fchatMessages.innerHTML =
+        '<div class="chat-empty-hint">Hỏi bất kỳ điều gì về AutoSuite, hoặc bấm biểu tượng <strong>📎</strong> bên dưới để tải file <strong>PDF, Word, PowerPoint, Excel, Ảnh chụp hoặc TXT</strong> lên tóm tắt &amp; hỏi đáp trực tiếp!</div>';
+    }
+    state.files = [];
+    state.lastSubmittedFiles = [];
+    state.currentJob = null;
+  }
+
+  function handleSessionExpired(message) {
+    state.user = null;
+    pendingAfterLogin = null;
+    resetPrivateClientState();
+    renderAuthHeader();
+    if (els.authContextNotice) {
+      els.authContextNotice.textContent = `🔒 ${message || "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."}`;
+      els.authContextNotice.hidden = false;
+    }
+    showToast(message || "Phiên đăng nhập đã hết hạn.", true);
+    navigateView("login", true);
+  }
+
   async function performLogout() {
     try {
       await fetch("/api/auth/logout", { method: "POST" });
@@ -3868,9 +3953,49 @@
     state.user = null;
     pendingAfterLogin = null;
     clearAuthContextNotice();
+    resetPrivateClientState();
     renderAuthHeader();
-    showToast("Đã đăng xuất an toàn.");
+    showToast("Đã đăng xuất và dọn sạch phiên làm việc an toàn.");
     navigateView("home", true);
+  }
+
+  function filterAdminUsersTable() {
+    if (!els.adminUsersTbody) return;
+    const q = normalizeViSearch(els.adminUserSearch ? els.adminUserSearch.value : "");
+    els.adminUsersTbody.querySelectorAll("tr").forEach((tr) => {
+      const hay = tr.dataset.searchHay || normalizeViSearch(tr.textContent || "");
+      tr.hidden = Boolean(q && !hay.includes(q));
+    });
+  }
+  if (els.adminUserSearch) {
+    els.adminUserSearch.addEventListener("input", filterAdminUsersTable);
+  }
+  if (els.btnClearHistory) {
+    els.btnClearHistory.addEventListener("click", async () => {
+      if (!window.confirm("Bạn chắc chắn muốn xóa toàn bộ lịch sử chuyển đổi của mình?")) {
+        return;
+      }
+      els.btnClearHistory.disabled = true;
+      try {
+        const res = await fetch("/api/account/history", { method: "DELETE" });
+        if (res.status === 401) {
+          handleSessionExpired("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+          return;
+        }
+        if (res.ok) {
+          els.historyList.innerHTML = "";
+          els.historyEmpty.hidden = false;
+          els.btnClearHistory.hidden = true;
+          showToast("Đã xóa sạch lịch sử chuyển đổi của bạn.");
+        } else {
+          showToast("Không xóa được lịch sử. Vui lòng thử lại.", true);
+        }
+      } catch (_) {
+        showToast("Lỗi kết nối khi xóa lịch sử.", true);
+      } finally {
+        els.btnClearHistory.disabled = false;
+      }
+    });
   }
 
   els.tabAuthLogin.addEventListener("click", () => navigateView("login", true));
@@ -4486,6 +4611,10 @@
         }),
         signal: ctrl.signal,
       });
+      if (res.status === 401) {
+        handleSessionExpired("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại để dùng Trợ lý AI.");
+        return;
+      }
       if (!res.ok) {
         let err = "Không thể kết nối Trợ lý AI.";
         try { const j = await res.json(); if (j && j.error) err = j.error; } catch (_) {}
@@ -4600,6 +4729,10 @@
         const fd = new FormData();
         fd.append("file", file, file.name);
         const res = await fetch("/api/chat/upload", { method: "POST", body: fd });
+        if (res.status === 401) {
+          handleSessionExpired("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại để đính kèm tệp.");
+          return;
+        }
         const data = await res.json();
         if (!res.ok) {
           showToast(data.error || "Không đọc được tệp đính kèm.", true);

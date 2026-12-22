@@ -1656,7 +1656,14 @@ async def api_job_report(request: Request) -> Response:
     )
 
 
-async def api_ai_models(_request: Request) -> Response:
+async def api_ai_models(request: Request) -> Response:
+    sec = await run_in_threadpool(_get_auth_service().get_security_settings)
+    if sec.get("require_auth", False) and getattr(request.state, "user", None) is None:
+        return JSONResponse(
+            {"error": "Vui lòng đăng nhập để kiểm tra cấu hình AI."},
+            status_code=401,
+            headers={"Cache-Control": "no-store"},
+        )
     from .ai_filter import LocalAIError, list_local_models
 
     loop = asyncio.get_running_loop()
@@ -1753,6 +1760,13 @@ async def api_ai_classify(request: Request) -> Response:
 
 
 async def api_chat_status(request: Request) -> Response:
+    sec = await run_in_threadpool(_get_auth_service().get_security_settings)
+    if sec.get("require_auth", False) and getattr(request.state, "user", None) is None:
+        return JSONResponse(
+            {"error": "Vui lòng đăng nhập để sử dụng Trợ lý AI."},
+            status_code=401,
+            headers={"Cache-Control": "no-store"},
+        )
     from .doc_chat import detect_chat_backend
 
     info = await run_in_threadpool(detect_chat_backend)
@@ -2681,6 +2695,18 @@ async def api_account_delete_history(request: Request) -> Response:
     return JSONResponse({"ok": True, "deleted": deleted}, headers={"Cache-Control": "no-store"})
 
 
+async def api_account_clear_history(request: Request) -> Response:
+    user, err = _require_auth(request)
+    if err is not None:
+        return err
+    auth_svc = _get_auth_service()
+    deleted_count = await run_in_threadpool(auth_svc.repo.clear_user_history, user.id)
+    return JSONResponse(
+        {"ok": True, "deleted_count": deleted_count},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 async def api_admin_list_users(request: Request) -> Response:
     admin, err = _require_role(request, "Admin")
     if err is not None or admin is None:
@@ -3108,6 +3134,7 @@ routes = [
     Route("/api/auth/forgot-password/reset", endpoint=api_auth_forgot_reset, methods=["POST"]),
     Route("/api/account/password", endpoint=api_account_change_password, methods=["POST"]),
     Route("/api/account/history", endpoint=api_account_history, methods=["GET"]),
+    Route("/api/account/history", endpoint=api_account_clear_history, methods=["DELETE"]),
     Route("/api/account/history/{history_id}", endpoint=api_account_delete_history, methods=["DELETE"]),
     Route("/api/admin/stats", endpoint=api_admin_stats, methods=["GET"]),
     Route("/api/admin/audit-logs", endpoint=api_admin_audit_logs, methods=["GET"]),

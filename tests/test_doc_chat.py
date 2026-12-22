@@ -196,8 +196,13 @@ class DocChatEngineTests(unittest.TestCase):
 
 class DocChatApiTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmpdir = tempfile.TemporaryDirectory()
+        from officeflow import webapp as _webapp_mod
+        from officeflow.auth import AuthRepository, AuthService
+
+        self._tmpdir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.staging_dir = Path(self._tmpdir.name)
+        self._prev_auth_service = _webapp_mod._auth_service
+        _webapp_mod._auth_service = AuthService(AuthRepository(self.staging_dir / "chat_test.db"))
         self.pdf_path = self.staging_dir / "bao-cao.pdf"
         _make_sample_pdf(
             self.pdf_path,
@@ -234,7 +239,12 @@ class DocChatApiTests(unittest.TestCase):
         _store.put(self.record)
 
     def tearDown(self) -> None:
+        import gc
+        from officeflow import webapp as _webapp_mod
+
+        _webapp_mod._auth_service = self._prev_auth_service
         _store.cancel_or_pop(self.job_id)
+        gc.collect()
         self._tmpdir.cleanup()
 
     def test_chat_status_endpoint(self) -> None:

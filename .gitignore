@@ -9,3 +9,7 @@ __pycache__/
 .pytest_cache/
 .streamlit/secrets.toml
 .vs/
+data/
+*.db
+*.db-wal
+*.db-shm

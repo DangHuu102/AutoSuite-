@@ -68,6 +68,7 @@
     btnThemeToggle: $("btn-theme-toggle"),
     toast: $("global-toast"),
     viewHome: $("view-home"),
+    topbarNav: $("topbar-nav"),
     navLinkHome: $("nav-link-home"),
     navLinkTools: $("nav-link-tools"),
     navLinkAi: $("nav-link-ai"),
@@ -630,6 +631,9 @@
       els.authRequiredBanner.hidden = true;
     }
     const loggedIn = Boolean(state.user);
+    if (els.topbarNav) {
+      els.topbarNav.hidden = !loggedIn;
+    }
     if (els.floatingChatRoot) {
       els.floatingChatRoot.hidden = !loggedIn;
       if (!loggedIn && els.fchatPanel) {

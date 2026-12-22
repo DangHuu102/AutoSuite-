@@ -105,6 +105,48 @@ class TestV10PainPoints(unittest.TestCase):
         missing = sorted(js_ids - html_ids)
         self.assertEqual(missing, [], f"Missing DOM IDs referenced in app.js: {missing}")
 
+    def test_private_proxy_honors_cf_ip_and_blocks_public_spoofing(self) -> None:
+        class _FakeClient:
+            def __init__(self, host: str) -> None:
+                self.host = host
+
+        class _FakeReq:
+            def __init__(self, peer: str, hdrs: dict[str, str]) -> None:
+                self.client = _FakeClient(peer)
+                self.headers = hdrs
+
+        # EXP Cloud internal reverse proxy (10.250.0.3) honors CF-Connecting-IP
+        self.assertEqual(
+            webapp._get_client_ip(_FakeReq("10.250.0.3", {"cf-connecting-ip": "203.0.113.88"})),  # type: ignore[arg-type]
+            "203.0.113.88",
+        )
+        # Arbitrary public IP cannot spoof CF-Connecting-IP
+        self.assertEqual(
+            webapp._get_client_ip(_FakeReq("198.51.100.9", {"cf-connecting-ip": "203.0.113.88"})),  # type: ignore[arg-type]
+            "198.51.100.9",
+        )
+
+    def test_openai_compatible_base_url_and_require_auth_bootstrap(self) -> None:
+        import os
+        from unittest.mock import patch
+        from officeflow import doc_chat
+
+        with patch.dict(
+            os.environ,
+            {"OFFICEFLOW_OPENAI_BASE_URL": "https://generativelanguage.googleapis.com/v1beta/openai"},
+            clear=False,
+        ):
+            self.assertEqual(
+                doc_chat._resolve_openai_chat_url(),
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            )
+
+        with patch.dict(os.environ, {"OFFICEFLOW_REQUIRE_AUTH": "1"}, clear=False):
+            repo2 = AuthRepository(self.tmp_dir / "v10_boot.db")
+            svc2 = AuthService(repo2)
+            svc2.ensure_default_admin()
+            self.assertTrue(svc2.get_security_settings()["require_auth"])
+
 
 if __name__ == "__main__":
     unittest.main()

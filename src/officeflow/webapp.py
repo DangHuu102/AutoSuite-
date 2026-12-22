@@ -18,6 +18,7 @@ from contextlib import asynccontextmanager
 import ctypes
 from dataclasses import dataclass, field
 import gc
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -543,10 +544,33 @@ class _EphemeralChatDocStore:
 _chat_doc_store = _EphemeralChatDocStore()
 
 
-def _get_client_ip(request: Request) -> str:
-    """Resolve real client IP behind Cloudflare Tunnel / local reverse proxy safely."""
-    peer = (request.client.host if request.client else "").strip()
+_TRUSTED_PROXY_NETS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+)
+
+
+def _is_trusted_proxy_peer(peer: str) -> bool:
+    """Trust loopback and RFC-1918 private reverse-proxy hops (e.g. EXP Cloud 10.250.x.x)."""
+    if not peer:
+        return False
     if peer in {"127.0.0.1", "::1", "localhost"}:
+        return True
+    try:
+        ip = ipaddress.ip_address(peer)
+        return any(ip in net for net in _TRUSTED_PROXY_NETS)
+    except ValueError:
+        return False
+
+
+def _get_client_ip(request: Request) -> str:
+    """Resolve real client IP behind Cloudflare Tunnel / private reverse proxy safely."""
+    peer = (request.client.host if request.client else "").strip()
+    if _is_trusted_proxy_peer(peer):
         cf_ip = request.headers.get("cf-connecting-ip", "").strip()
         if cf_ip and len(cf_ip) <= 64:
             return cf_ip
@@ -583,6 +607,14 @@ def _process_rss_mb() -> float:
             ):
                 return round(counters.WorkingSetSize / (1024 * 1024), 1)
         else:
+            # Prefer live VmRSS from /proc/self/status on Linux over lifetime peak ru_maxrss
+            status_path = Path("/proc/self/status")
+            if status_path.is_file():
+                for line in status_path.read_text(encoding="ascii", errors="ignore").splitlines():
+                    if line.startswith("VmRSS:"):
+                        parts = line.split()
+                        if len(parts) >= 2 and parts[1].isdigit():
+                            return round(int(parts[1]) / 1024.0, 1)
             import resource
 
             return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 1)

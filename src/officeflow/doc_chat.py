@@ -684,6 +684,20 @@ def _stream_ollama(
                 break
 
 
+def _resolve_openai_chat_url() -> str:
+    """Support OpenAI and any OpenAI-compatible API (Gemini, Groq, OpenRouter, DeepSeek)."""
+    base = (
+        os.environ.get("OFFICEFLOW_OPENAI_BASE_URL")
+        or os.environ.get("OPENAI_BASE_URL")
+        or ""
+    ).strip().rstrip("/")
+    if not base:
+        return OPENAI_CHAT_URL
+    if base.endswith("/chat/completions"):
+        return base
+    return f"{base}/chat/completions"
+
+
 def _stream_openai(
     model: str, messages: list[dict[str, str]], timeout: float = 90.0
 ) -> Iterator[str]:
@@ -701,7 +715,7 @@ def _stream_openai(
         ensure_ascii=False,
     ).encode("utf-8")
     req = urllib.request.Request(
-        OPENAI_CHAT_URL,
+        _resolve_openai_chat_url(),
         data=payload,
         headers={
             "Content-Type": "application/json",
@@ -935,13 +949,19 @@ def _instant_help_answer(question: str) -> str:
     if any(k in q for k in ("tom tat", "doc file", "hoi dap", "phan tich")):
         return (
             "Bạn có thể **tóm tắt & hỏi đáp tài liệu ngay tại đây**:\n"
-            "- Bấm nút **📎 Đính kèm tệp** ở góc dưới khung chat để tải lên tệp `.pdf`, `.docx` hoặc `.txt`.\n"
+            "- Bấm nút **📎 Đính kèm tệp** ở góc dưới khung chat để tải lên tệp **PDF (kể cả PDF scan), Word (`.docx`), PowerPoint (`.pptx`), Excel (`.xlsx`), Ảnh chụp hoặc `.txt`**.\n"
             "- Sau đó gõ yêu cầu (VD: *Tóm tắt 5 ý chính*, *Liệt kê số liệu & ngày tháng*) — mình sẽ đọc và trích dẫn `[Trang N]` chính xác!"
+        )
+    if any(k in q for k in ("toi", "sang", "dark mode", "giao dien", "lich su")):
+        return (
+            "Về **Giao diện & Lịch sử cá nhân**:\n"
+            "- Bấm biểu tượng **🌙 / ☀️** ở thanh trên cùng để chuyển đổi giữa chế độ Sáng và Tối.\n"
+            "- Bấm vào **tên tài khoản** của bạn ở góc trên phải để xem, mở lại hoặc xóa lịch sử chuyển đổi và đổi mật khẩu."
         )
     return (
         "Xin chào! Mình là **Trợ lý AI AutoSuite**. Mình có thể giúp bạn:\n"
         "- **Hướng dẫn nhanh**: Chuyển Word/Excel/PPT ↔ PDF, Scan ảnh OCR, Ghép/Nén/Tách/Khóa/Đóng dấu PDF.\n"
-        "- **Đọc & Tóm tắt tài liệu**: Bấm biểu tượng **📎** bên dưới để đính kèm tệp `.pdf`, `.docx` hoặc `.txt` và hỏi đáp trực tiếp!"
+        "- **Đọc & Tóm tắt tài liệu**: Bấm biểu tượng **📎** bên dưới để đính kèm tệp **PDF, Word, PowerPoint, Excel, Ảnh chụp hoặc TXT** và hỏi đáp trực tiếp!"
     )
 
 
@@ -957,12 +977,16 @@ def _is_autosuite_guide_question(question: str) -> bool:
         "o dau",
         "word sang pdf",
         "pdf sang word",
+        "pdf sang anh",
         "anh chup sang pdf",
         "quen mat khau",
         "ma otp",
         "khoa pdf",
         "mo khoa pdf",
         "dong dau",
+        "dark mode",
+        "giao dien toi",
+        "lich su chuyen doi",
         "autosuite",
     )
     return any(t in q for t in guide_triggers)
@@ -995,19 +1019,61 @@ def stream_assistant_reply(
         )
 
     if pages:
+        auto_consent = bool(
+            os.environ.get("OPENAI_API_KEY", "").strip()
+            and os.environ.get("OFFICEFLOW_CLOUD_AI_AUTO", "").strip().lower() in {"1", "true", "yes"}
+        )
         return stream_document_answer(
             doc_name=doc_name or "tai-lieu",
             pages=pages,
             question=clean_q,
             history=history,
             provider=provider,
-            cloud_consent=False,
+            cloud_consent=auto_consent,
         )
 
     backend = detect_chat_backend()
     chosen_provider = (provider or "auto").strip().lower()
     if chosen_provider == "auto":
-        chosen_provider = "ollama" if backend["ollama_running"] else "instant"
+        if backend["ollama_running"]:
+            chosen_provider = "ollama"
+        elif backend["openai_ready"]:
+            chosen_provider = "openai"
+        else:
+            chosen_provider = "instant"
+
+    if chosen_provider == "openai" and backend["openai_ready"]:
+        model = str(backend["default_openai_model"] or DEFAULT_OPENAI_MODEL)
+        messages: list[dict[str, str]] = [{"role": "system", "content": _ASSISTANT_SYSTEM_PROMPT}]
+        if history:
+            for turn in list(history)[-(MAX_HISTORY_TURNS * 2) :]:
+                role = str(turn.get("role") or "").strip().lower()
+                content = str(turn.get("content") or "").strip()[:800]
+                if role in {"user", "assistant"} and content:
+                    messages.append({"role": role, "content": content})
+        messages.append({"role": "user", "content": clean_q})
+
+        def _gen_cloud() -> Iterator[str]:
+            yielded = False
+            try:
+                for tok in _stream_openai(model, messages, timeout=25.0):
+                    yielded = True
+                    yield tok
+            except Exception:
+                if not yielded:
+                    yield _instant_help_answer(clean_q)
+                else:
+                    raise
+
+        return (
+            {
+                "engine": "openai",
+                "engine_label": "Trợ lý AI AutoSuite",
+                "cited_pages": [],
+                "has_text": True,
+            },
+            _gen_cloud(),
+        )
 
     if chosen_provider == "ollama" and backend["ollama_running"]:
         model = (ollama_model or "").strip() or str(backend["preferred_ollama_model"] or "")

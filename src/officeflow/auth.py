@@ -1007,6 +1007,9 @@ class AuthService:
         password: str | None = None,
     ) -> UserViewModel | None:
         """Seed a default Admin account if the database currently has no Admin."""
+        if os.environ.get("OFFICEFLOW_REQUIRE_AUTH", "").strip().lower() in {"1", "true", "yes"}:
+            if self.repo.get_setting("require_auth", "") == "":
+                self.repo.set_setting("require_auth", "1")
         if os.environ.get("OFFICEFLOW_SEED_ADMIN", "1").strip().lower() in {"0", "false", "no"}:
             return None
         if self.repo.count_admins() > 0:

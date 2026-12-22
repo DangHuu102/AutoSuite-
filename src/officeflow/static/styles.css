@@ -3110,8 +3110,15 @@ html[data-theme="dark"] {
   --surface: #1e293b;
   --ink: #f1f5f9;
   --muted: #94a3b8;
-  --subtle: #64748b;
+  --subtle: #94a3b8;
+  --line: #334155;
   --border: #334155;
+  --cobalt-soft: #172554;
+  --emerald-soft: #064e3b;
+  --amber-soft: #451a03;
+  --rose-soft: #450a0a;
+  --teal-soft: #134e4a;
+  --indigo-soft: #1e1b4b;
 }
 
 html[data-theme="dark"] body {
@@ -3119,7 +3126,12 @@ html[data-theme="dark"] body {
   color: #f1f5f9;
 }
 
-html[data-theme="dark"] .topbar,
+html[data-theme="dark"] .topbar {
+  background: rgba(15, 23, 42, 0.88);
+  border-bottom-color: #334155;
+  color: #f1f5f9;
+}
+
 html[data-theme="dark"] .card,
 html[data-theme="dark"] .drawer,
 html[data-theme="dark"] .more-tools-menu,
@@ -3140,7 +3152,12 @@ html[data-theme="dark"] .doc-chat-messages,
 html[data-theme="dark"] .file-row,
 html[data-theme="dark"] .batch-item,
 html[data-theme="dark"] .audit-log-item,
-html[data-theme="dark"] .smtp-guide {
+html[data-theme="dark"] .smtp-guide,
+html[data-theme="dark"] .route-options-bar,
+html[data-theme="dark"] .guest-nudge,
+html[data-theme="dark"] .auth-tabs,
+html[data-theme="dark"] .progress-file-item,
+html[data-theme="dark"] .history-item {
   background: #0f172a;
   border-color: #334155;
   color: #e2e8f0;
@@ -3149,12 +3166,91 @@ html[data-theme="dark"] .smtp-guide {
 html[data-theme="dark"] .tool-tabs,
 html[data-theme="dark"] .more-tools-trigger,
 html[data-theme="dark"] .btn-theme-toggle,
+html[data-theme="dark"] .btn-auth-ghost,
+html[data-theme="dark"] .btn-reset,
 html[data-theme="dark"] .btn-mini,
+html[data-theme="dark"] .choice-pill,
 html[data-theme="dark"] .user-pill,
-html[data-theme="dark"] .back-pill {
+html[data-theme="dark"] .back-pill,
+html[data-theme="dark"] .privacy-chip,
+html[data-theme="dark"] .fchat-attach-btn,
+html[data-theme="dark"] .doc-chat-chip,
+html[data-theme="dark"] .btn-quick-preview,
+html[data-theme="dark"] .btn-quick-chat {
   background: #1e293b;
+  border-color: #475569;
+  color: #f1f5f9;
+}
+
+html[data-theme="dark"] .btn-theme-toggle:hover,
+html[data-theme="dark"] .btn-auth-ghost:hover,
+html[data-theme="dark"] .btn-reset:hover,
+html[data-theme="dark"] .btn-mini:hover,
+html[data-theme="dark"] .choice-pill:hover,
+html[data-theme="dark"] .user-pill:hover,
+html[data-theme="dark"] .back-pill:hover,
+html[data-theme="dark"] .fchat-attach-btn:hover,
+html[data-theme="dark"] .doc-chat-chip:hover,
+html[data-theme="dark"] .btn-quick-preview:hover,
+html[data-theme="dark"] .btn-quick-chat:hover,
+html[data-theme="dark"] .more-tools-trigger:hover,
+html[data-theme="dark"] .more-menu-item:hover {
+  background: #334155;
+  border-color: #64748b;
+  color: #ffffff;
+}
+
+html[data-theme="dark"] .choice-pill.active {
+  background: var(--cobalt);
+  border-color: var(--cobalt);
+  color: #ffffff;
+}
+
+html[data-theme="dark"] .auth-tab.active {
+  background: #1e293b;
+  color: #60a5fa;
+}
+
+html[data-theme="dark"] .btn-auth-admin {
+  background: #451a03;
+  border-color: #b45309;
+  color: #fcd34d;
+}
+
+html[data-theme="dark"] .btn-auth-admin:hover {
+  background: #78350f;
+  color: #fef3c7;
+}
+
+html[data-theme="dark"] .role-badge {
+  background: #172554;
+  color: #93c5fd;
+}
+
+html[data-theme="dark"] .role-badge.admin {
+  background: #451a03;
+  color: #fcd34d;
+}
+
+html[data-theme="dark"] .drawer-summary,
+html[data-theme="dark"] .admin-table th {
+  background: #0f172a;
+  color: #e2e8f0;
+  border-color: #334155;
+}
+
+html[data-theme="dark"] .admin-table td {
   border-color: #334155;
   color: #e2e8f0;
+}
+
+html[data-theme="dark"] .trust-footer {
+  border-top-color: #334155;
+  color: #94a3b8;
+}
+
+html[data-theme="dark"] .btn-link {
+  color: #60a5fa;
 }
 
 html[data-theme="dark"] input,

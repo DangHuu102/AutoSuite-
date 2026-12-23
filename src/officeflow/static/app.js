@@ -250,6 +250,27 @@
     optWatermarkControls: $("opt-watermark-controls"),
     inputWatermarkText: $("input-watermark-text"),
     chkAddPageNumbers: $("chk-add-page-numbers"),
+    visualOrganizerBox: $("visual-organizer-box"),
+    vpageStatus: $("vpage-status"),
+    vpageLoading: $("vpage-loading"),
+    vpageGrid: $("vpage-grid"),
+    btnVpageSelectAll: $("btn-vpage-select-all"),
+    btnVpageReset: $("btn-vpage-reset"),
+    optSignControls: $("opt-sign-controls"),
+    signInkGroup: $("sign-ink-group"),
+    btnSignClear: $("btn-sign-clear"),
+    signPanelDraw: $("sign-panel-draw"),
+    signPanelType: $("sign-panel-type"),
+    signPanelUpload: $("sign-panel-upload"),
+    signCanvas: $("sign-canvas"),
+    inputSignTyped: $("input-sign-typed"),
+    inputSignFile: $("input-sign-file"),
+    signUploadPreview: $("sign-upload-preview"),
+    selectSignPage: $("select-sign-page"),
+    signCustomPageWrap: $("sign-custom-page-wrap"),
+    inputSignCustomPage: $("input-sign-custom-page"),
+    selectSignPos: $("select-sign-pos"),
+    selectSignScale: $("select-sign-scale"),
     reorderHint: $("reorder-hint"),
     stagedFileList: $("staged-file-list"),
     btnStartConvert: $("btn-start-convert"),
@@ -547,6 +568,20 @@
         headline: "Kéo & thả tệp PDF cần đóng dấu chìm hoặc đánh số trang",
         hint: "Hỗ trợ đầy đủ tiếng Việt có dấu · Giữ nguyên độ sắc nét của tài liệu gốc",
       },
+      signpdf: {
+        title: "Ký điện tử PDF — Vẽ chữ ký, gõ tên hoặc chèn con dấu",
+        sub: "Vẽ chữ ký trực tiếp bằng chuột/cảm ứng, gõ chữ ký đẹp hoặc tải ảnh PNG con dấu chèn lên trang PDF bạn chọn.",
+        accept: ".pdf",
+        headline: "Kéo & thả tệp PDF hợp đồng, đơn từ cần ký điện tử",
+        hint: "Chỉ nhận tệp .pdf · Hỗ trợ đặt chữ ký ở trang cuối, trang đầu hoặc bất kỳ trang nào",
+      },
+      pdf2xlsx: {
+        title: "Chuyển PDF sang Excel (.xlsx) — Trích xuất bảng số liệu",
+        sub: "Tự động nhận diện bảng biểu, hóa đơn và cột dữ liệu từ PDF rồi xuất ra tệp Excel (.xlsx) sẵn sàng tính toán.",
+        accept: ".pdf",
+        headline: "Kéo & thả tệp PDF chứa bảng biểu cần xuất sang Excel (.xlsx)",
+        hint: "Chỉ nhận tệp .pdf · Giữ nguyên tiếng Việt có dấu và tự định dạng số liệu Excel",
+      },
     };
     return map[modeName] || map.auto;
   }
@@ -573,6 +608,8 @@
     pdf2img: "PDF → Ảnh",
     securitypdf: "Khóa / Mở PDF",
     watermarkpdf: "Đóng dấu / Số trang",
+    signpdf: "Ký điện tử PDF",
+    pdf2xlsx: "PDF → Excel (.xlsx)",
   };
 
   function closeMoreToolsMenu() {
@@ -750,6 +787,7 @@
     let showImgFmtOpts = false;
     let showSecurityOpts = false;
     let showWatermarkOpts = false;
+    let showSignOpts = false;
     let allowReorder = false;
     let switchSuggestion = null;
 
@@ -923,6 +961,29 @@
           btnLabel: "Đổi sang Tự động",
         };
       }
+    } else if (state.mode === "signpdf") {
+      targetFormat = "pdf";
+      pdfOperation = "sign_pdf";
+      showSignOpts = true;
+      routeLabel = "Chế độ: Ký điện tử PDF";
+      if (pdfCount === 0 && (officeCount > 0 || imageCount > 0)) {
+        switchSuggestion = {
+          text: "Chế độ Ký điện tử chỉ nhận tệp .pdf. Đổi sang Tự động nhận diện?",
+          targetMode: "auto",
+          btnLabel: "Đổi sang Tự động",
+        };
+      }
+    } else if (state.mode === "pdf2xlsx") {
+      targetFormat = "xlsx";
+      pdfOperation = "pdf_to_xlsx";
+      routeLabel = "Chế độ: Trích xuất PDF → Excel (.xlsx)";
+      if (pdfCount === 0 && (officeCount > 0 || imageCount > 0)) {
+        switchSuggestion = {
+          text: "Chế độ PDF → Excel chỉ nhận tệp .pdf. Đổi sang Tự động nhận diện?",
+          targetMode: "auto",
+          btnLabel: "Đổi sang Tự động",
+        };
+      }
     }
 
     if (mergeImages && imageCount >= 2) {
@@ -942,7 +1003,7 @@
         compatible = false;
         mismatchReason = "Chế độ PDF → Word chỉ nhận tệp .pdf";
       } else if (
-        ["compress_pdf", "split_pdf", "pdf_to_img", "protect_pdf", "unlock_pdf", "watermark_pdf"].includes(pdfOperation) &&
+        ["compress_pdf", "split_pdf", "pdf_to_img", "protect_pdf", "unlock_pdf", "watermark_pdf", "sign_pdf", "pdf_to_xlsx"].includes(pdfOperation) &&
         it.kind !== "pdf"
       ) {
         compatible = false;
@@ -990,6 +1051,7 @@
       showImgFmtOpts,
       showSecurityOpts,
       showWatermarkOpts,
+      showSignOpts,
       switchSuggestion,
     };
   }
@@ -1086,7 +1148,8 @@
       route.showSplitOpts ||
       route.showImgFmtOpts ||
       route.showSecurityOpts ||
-      route.showWatermarkOpts;
+      route.showWatermarkOpts ||
+      route.showSignOpts;
     els.routeOptionsBar.hidden = !anyOptions;
     els.optPdfRoute.hidden = !route.showPdfToggle;
     els.optWordMode.hidden = !showWordMode;
@@ -1096,6 +1159,8 @@
     if (els.optImgFormat) els.optImgFormat.hidden = !route.showImgFmtOpts;
     if (els.optSecurityControls) els.optSecurityControls.hidden = !route.showSecurityOpts;
     if (els.optWatermarkControls) els.optWatermarkControls.hidden = !route.showWatermarkOpts;
+    if (els.optSignControls) els.optSignControls.hidden = !route.showSignOpts;
+    syncVisualPageOrganizer(route);
     els.optImageMerge.hidden = !route.showImgMergeToggle;
     els.optMergedNameWrap.hidden = !showMergedName;
     if (route.pdfOperation === "merge_pdf" && els.inputMergedName.value === "Anh-gop.pdf") {
@@ -1291,6 +1356,10 @@
       els.btnStartConvert.textContent = `Mở khóa mật khẩu PDF${countLabel}`;
     } else if (route.pdfOperation === "watermark_pdf") {
       els.btnStartConvert.textContent = `Đóng dấu / Đánh số trang PDF${countLabel}`;
+    } else if (route.pdfOperation === "sign_pdf") {
+      els.btnStartConvert.textContent = `Ký điện tử PDF ngay${countLabel}`;
+    } else if (route.pdfOperation === "pdf_to_xlsx") {
+      els.btnStartConvert.textContent = `Xuất PDF sang Excel (.xlsx)${countLabel}`;
     } else if (route.mergeImages) {
       els.btnStartConvert.textContent = `Ghép ${route.imageCount} ảnh thành 1 PDF chuẩn A4`;
     } else {
@@ -1453,32 +1522,46 @@
     if (!eligibleFiles.length) return;
 
     // 0ms pre-upload client validation so users don't upload huge PDFs only to fail with 400
-    if (route.targetFormat === "protect_pdf" || route.targetFormat === "unlock_pdf") {
+    if (route.pdfOperation === "protect_pdf" || route.pdfOperation === "unlock_pdf") {
       const pw = (els.inputPdfPassword && els.inputPdfPassword.value) || "";
       if (!pw.trim()) {
         showToast("Vui lòng nhập mật khẩu PDF trước khi bắt đầu xử lý.", true);
         if (els.inputPdfPassword) els.inputPdfPassword.focus();
         return;
       }
-      if (route.targetFormat === "protect_pdf" && pw.trim().length < 3) {
+      if (route.pdfOperation === "protect_pdf" && pw.trim().length < 3) {
         showToast("Mật khẩu khóa PDF nên có tối thiểu 3 ký tự.", true);
         if (els.inputPdfPassword) els.inputPdfPassword.focus();
         return;
       }
-    } else if (route.targetFormat === "split_pdf") {
+    } else if (route.pdfOperation === "split_pdf") {
       const rangeVal = (els.inputPageRanges && els.inputPageRanges.value) || "";
       if (!validatePageRangeSpec(rangeVal)) {
         showToast("Khoảng trang không hợp lệ (ví dụ đúng: 1-3, 5, 8-10).", true);
         if (els.inputPageRanges) els.inputPageRanges.focus();
         return;
       }
-    } else if (route.targetFormat === "watermark_pdf") {
+    } else if (route.pdfOperation === "watermark_pdf") {
       const wmText = ((els.inputWatermarkText && els.inputWatermarkText.value) || "").trim();
       const addNum = Boolean(els.chkAddPageNumbers && els.chkAddPageNumbers.checked);
       if (!wmText && !addNum) {
         showToast("Vui lòng nhập chữ đóng dấu chìm hoặc bật Đánh số trang.", true);
         if (els.inputWatermarkText) els.inputWatermarkText.focus();
         return;
+      }
+    } else if (route.pdfOperation === "sign_pdf") {
+      const sigData = exportCurrentSignatureDataUrl();
+      if (!sigData) {
+        showToast("Vui lòng vẽ chữ ký, gõ tên hoặc tải ảnh chữ ký lên trước khi ký PDF.", true);
+        return;
+      }
+      if (els.selectSignPage && els.selectSignPage.value === "custom") {
+        const customPg = (els.inputSignCustomPage && els.inputSignCustomPage.value) || "";
+        if (!customPg.trim() || !validatePageRangeSpec(customPg)) {
+          showToast("Số trang ký không hợp lệ (ví dụ: 2 hoặc 1, 3).", true);
+          if (els.inputSignCustomPage) els.inputSignCustomPage.focus();
+          return;
+        }
       }
     }
 
@@ -1528,6 +1611,22 @@
       "add_page_numbers",
       els.chkAddPageNumbers && els.chkAddPageNumbers.checked ? "true" : "false"
     );
+    if (route.pdfOperation === "split_pdf") {
+      const planJson = getVisualPagePlanJson();
+      if (planJson) formData.append("page_plan", planJson);
+    }
+    if (route.pdfOperation === "sign_pdf") {
+      const sigData = exportCurrentSignatureDataUrl();
+      formData.append("signature_data", sigData || "");
+      const pgMode = (els.selectSignPage && els.selectSignPage.value) || "last";
+      const pgVal =
+        pgMode === "custom"
+          ? ((els.inputSignCustomPage && els.inputSignCustomPage.value) || "last").trim()
+          : pgMode;
+      formData.append("sign_page", pgVal);
+      formData.append("sign_position", (els.selectSignPos && els.selectSignPos.value) || "bottom_right");
+      formData.append("sign_scale", (els.selectSignScale && els.selectSignScale.value) || "24");
+    }
 
     const xhr = new XMLHttpRequest();
     state.activeXhr = xhr;
@@ -1969,11 +2068,20 @@
       els.batchCard.hidden = true;
 
       const out = outputs[0];
-      const outExt = getExt(out.final_name) || defaultExt;
+      const isXlsx = job.target_format === "xlsx" || getExt(out.final_name) === ".xlsx";
+      const outExt = getExt(out.final_name) || (isXlsx ? ".xlsx" : defaultExt);
       els.singleElapsed.textContent = elapsedStr;
-      els.singleExtBadge.textContent = isDocx ? "DOCX" : isImg ? outExt.replace(".", "").toUpperCase() : "PDF";
-      els.singleExtBadge.className = `ext-icon-badge ${isDocx ? "docx" : isImg ? "img" : "pdf"}`;
+      els.singleExtBadge.textContent = isXlsx
+        ? "XLSX"
+        : isDocx
+          ? "DOCX"
+          : isImg
+            ? outExt.replace(".", "").toUpperCase()
+            : "PDF";
+      els.singleExtBadge.className = `ext-icon-badge ${isXlsx ? "xlsx" : isDocx ? "docx" : isImg ? "img" : "pdf"}`;
       els.singleExtLocked.textContent = outExt;
+      if (els.btnSingleQuickPreview) els.btnSingleQuickPreview.hidden = isXlsx;
+      if (els.drawerPreview) els.drawerPreview.hidden = isXlsx;
 
       const initialStem = stripExt(out.final_name, outExt);
       els.singleNameStem.value = initialStem;
@@ -2033,7 +2141,7 @@
 
       els.btnSingleQuickPreview.onclick = () => openQuickPreview(out.output_id);
       if (els.btnSingleQuickChat) {
-        const canChat = !isImg;
+        const canChat = !isImg && !isXlsx;
         els.btnSingleQuickChat.hidden = !canChat;
         els.btnSingleQuickChat.onclick = () => openQuickDocChat(out.output_id);
       }
@@ -4475,6 +4583,8 @@
         "pdf2img",
         "securitypdf",
         "watermarkpdf",
+        "signpdf",
+        "pdf2xlsx",
       ]);
       const chosen = validModes.has(requestedMode) ? requestedMode : "auto";
       if (!state.user) {
@@ -4787,6 +4897,323 @@
       const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
       applyTheme(next);
       try { localStorage.setItem("autosuite_theme", next); } catch (_) {}
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // v1.1 Visual PDF Page Organizer (Thumbnail Grid) & Electronic Signature Studio
+  // -------------------------------------------------------------------------
+  const vpageState = {
+    fileKey: "",
+    items: [], // [{ page, dataUrl, rotate, included }]
+    dirty: false,
+    totalPages: 0,
+    loading: false,
+  };
+
+  function resetVisualPageOrganizer() {
+    vpageState.fileKey = "";
+    vpageState.items = [];
+    vpageState.dirty = false;
+    vpageState.totalPages = 0;
+    vpageState.loading = false;
+    if (els.vpageGrid) els.vpageGrid.innerHTML = "";
+    if (els.visualOrganizerBox) els.visualOrganizerBox.hidden = true;
+  }
+
+  function renderVisualPageGrid() {
+    if (!els.vpageGrid || !els.vpageStatus) return;
+    els.vpageGrid.innerHTML = "";
+    const kept = vpageState.items.filter((x) => x.included).length;
+    els.vpageStatus.textContent = `Giữ ${kept}/${vpageState.items.length} trang${
+      vpageState.dirty ? " · Đã chỉnh trực quan" : " · Bấm ảnh để ẩn/hiện hoặc xoay ↻"
+    }`;
+
+    vpageState.items.forEach((item, idx) => {
+      const card = document.createElement("div");
+      card.className = item.included ? "vpage-card" : "vpage-card excluded";
+
+      const thumbWrap = document.createElement("div");
+      thumbWrap.className = "vpage-thumb-wrap";
+      thumbWrap.title = item.included ? "Bấm để bỏ trang này" : "Bấm để giữ lại trang này";
+      thumbWrap.addEventListener("click", () => {
+        item.included = !item.included;
+        vpageState.dirty = true;
+        renderVisualPageGrid();
+      });
+
+      const img = document.createElement("img");
+      img.className = "vpage-thumb";
+      img.src = item.dataUrl;
+      img.alt = `Trang ${item.page}`;
+      img.style.transform = `rotate(${item.rotate}deg)`;
+      thumbWrap.appendChild(img);
+
+      const meta = document.createElement("div");
+      meta.className = "vpage-meta";
+      meta.textContent = `Trang ${item.page}${item.rotate ? ` (${item.rotate}°)` : ""}`;
+
+      const btns = document.createElement("div");
+      btns.className = "vpage-btns";
+
+      const bLeft = document.createElement("button");
+      bLeft.type = "button";
+      bLeft.className = "vpage-btn";
+      bLeft.textContent = "←";
+      bLeft.title = "Đẩy sang trái";
+      bLeft.disabled = idx === 0;
+      bLeft.addEventListener("click", () => {
+        if (idx <= 0) return;
+        const [mv] = vpageState.items.splice(idx, 1);
+        vpageState.items.splice(idx - 1, 0, mv);
+        vpageState.dirty = true;
+        renderVisualPageGrid();
+      });
+
+      const bRot = document.createElement("button");
+      bRot.type = "button";
+      bRot.className = "vpage-btn";
+      bRot.textContent = "↻";
+      bRot.title = "Xoay phải 90°";
+      bRot.addEventListener("click", () => {
+        item.rotate = (item.rotate + 90) % 360;
+        vpageState.dirty = true;
+        renderVisualPageGrid();
+      });
+
+      const bRight = document.createElement("button");
+      bRight.type = "button";
+      bRight.className = "vpage-btn";
+      bRight.textContent = "→";
+      bRight.title = "Đẩy sang phải";
+      bRight.disabled = idx === vpageState.items.length - 1;
+      bRight.addEventListener("click", () => {
+        if (idx >= vpageState.items.length - 1) return;
+        const [mv] = vpageState.items.splice(idx, 1);
+        vpageState.items.splice(idx + 1, 0, mv);
+        vpageState.dirty = true;
+        renderVisualPageGrid();
+      });
+
+      const bDel = document.createElement("button");
+      bDel.type = "button";
+      bDel.className = "vpage-btn danger";
+      bDel.textContent = item.included ? "✕" : "+";
+      bDel.title = item.included ? "Bỏ trang này" : "Giữ lại trang này";
+      bDel.addEventListener("click", () => {
+        item.included = !item.included;
+        vpageState.dirty = true;
+        renderVisualPageGrid();
+      });
+
+      btns.append(bLeft, bRot, bRight, bDel);
+      card.append(thumbWrap, meta, btns);
+      els.vpageGrid.appendChild(card);
+    });
+  }
+
+  async function syncVisualPageOrganizer(route) {
+    if (!els.visualOrganizerBox) return;
+    if (!route || !route.showSplitOpts || route.eligibleFiles.length !== 1) {
+      els.visualOrganizerBox.hidden = true;
+      return;
+    }
+    const pdfFile = route.eligibleFiles[0];
+    if (getExt(pdfFile.name) !== ".pdf" || !state.user) {
+      els.visualOrganizerBox.hidden = true;
+      return;
+    }
+    const key = `${pdfFile.name}:${pdfFile.size}:${pdfFile.lastModified}`;
+    els.visualOrganizerBox.hidden = false;
+    if (vpageState.fileKey === key && (vpageState.items.length > 0 || vpageState.loading)) {
+      return;
+    }
+    vpageState.fileKey = key;
+    vpageState.items = [];
+    vpageState.dirty = false;
+    vpageState.loading = true;
+    if (els.vpageGrid) els.vpageGrid.innerHTML = "";
+    if (els.vpageLoading) els.vpageLoading.hidden = false;
+    if (els.vpageStatus) els.vpageStatus.textContent = "";
+
+    try {
+      const fd = new FormData();
+      fd.append("file", pdfFile, pdfFile.name);
+      const res = await fetch("/api/pdf/thumbnails", { method: "POST", body: fd });
+      if (vpageState.fileKey !== key) return;
+      if (res.status === 401) {
+        handleSessionExpired("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+        return;
+      }
+      const data = await res.json();
+      if (!res.ok || !Array.isArray(data.pages)) {
+        if (els.vpageStatus) els.vpageStatus.textContent = data.error || "Không tạo được ảnh xem trước trang.";
+        return;
+      }
+      vpageState.totalPages = data.total_pages || data.pages.length;
+      vpageState.items = data.pages.map((p) => ({
+        page: p.page,
+        dataUrl: p.data_url,
+        rotate: 0,
+        included: true,
+      }));
+      renderVisualPageGrid();
+    } catch (_) {
+      if (els.vpageStatus) els.vpageStatus.textContent = "Không tải được ảnh xem trước — bạn vẫn có thể nhập khoảng trang ở trên.";
+    } finally {
+      vpageState.loading = false;
+      if (els.vpageLoading) els.vpageLoading.hidden = true;
+    }
+  }
+
+  function getVisualPagePlanJson() {
+    if (!vpageState.dirty || !vpageState.items.length) return "";
+    const kept = vpageState.items
+      .filter((x) => x.included)
+      .map((x) => ({ page: x.page, rotate: x.rotate || 0 }));
+    return kept.length ? JSON.stringify(kept) : "";
+  }
+
+  if (els.btnVpageSelectAll) {
+    els.btnVpageSelectAll.addEventListener("click", () => {
+      vpageState.items.forEach((x) => { x.included = true; });
+      vpageState.dirty = true;
+      renderVisualPageGrid();
+    });
+  }
+  if (els.btnVpageReset) {
+    els.btnVpageReset.addEventListener("click", () => {
+      vpageState.items.sort((a, b) => a.page - b.page);
+      vpageState.items.forEach((x) => {
+        x.included = true;
+        x.rotate = 0;
+      });
+      vpageState.dirty = false;
+      renderVisualPageGrid();
+    });
+  }
+
+  // Electronic Signature Studio Controller
+  const signState = {
+    tab: "draw", // draw | type | upload
+    ink: "#0f172a",
+    hasDrawing: false,
+    drawing: false,
+    uploadedDataUrl: "",
+  };
+
+  function clearSignCanvas() {
+    if (!els.signCanvas) return;
+    const ctx = els.signCanvas.getContext("2d");
+    if (ctx) ctx.clearRect(0, 0, els.signCanvas.width, els.signCanvas.height);
+    signState.hasDrawing = false;
+  }
+
+  function exportCurrentSignatureDataUrl() {
+    if (signState.tab === "upload") {
+      return signState.uploadedDataUrl || "";
+    }
+    if (signState.tab === "type") {
+      const txt = ((els.inputSignTyped && els.inputSignTyped.value) || "").trim();
+      if (!txt) return "";
+      const c = document.createElement("canvas");
+      c.width = 560;
+      c.height = 150;
+      const ctx = c.getContext("2d");
+      if (!ctx) return "";
+      ctx.clearRect(0, 0, c.width, c.height);
+      ctx.fillStyle = signState.ink;
+      ctx.font = 'italic 600 54px "Segoe Script", "Brush Script MT", Georgia, serif';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(txt, c.width / 2, c.height / 2);
+      return c.toDataURL("image/png");
+    }
+    if (!signState.hasDrawing || !els.signCanvas) return "";
+    return els.signCanvas.toDataURL("image/png");
+  }
+
+  if (els.signCanvas) {
+    const ctx = els.signCanvas.getContext("2d");
+    const getPos = (ev) => {
+      const r = els.signCanvas.getBoundingClientRect();
+      const sx = els.signCanvas.width / Math.max(r.width, 1);
+      const sy = els.signCanvas.height / Math.max(r.height, 1);
+      return { x: (ev.clientX - r.left) * sx, y: (ev.clientY - r.top) * sy };
+    };
+    els.signCanvas.addEventListener("pointerdown", (ev) => {
+      if (!ctx) return;
+      ev.preventDefault();
+      els.signCanvas.setPointerCapture(ev.pointerId);
+      signState.drawing = true;
+      signState.hasDrawing = true;
+      const p = getPos(ev);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.strokeStyle = signState.ink;
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+    });
+    els.signCanvas.addEventListener("pointermove", (ev) => {
+      if (!signState.drawing || !ctx) return;
+      ev.preventDefault();
+      const p = getPos(ev);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+    });
+    const endDraw = () => { signState.drawing = false; };
+    els.signCanvas.addEventListener("pointerup", endDraw);
+    els.signCanvas.addEventListener("pointercancel", endDraw);
+  }
+
+  document.querySelectorAll("[data-sign-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      signState.tab = btn.dataset.signTab || "draw";
+      document.querySelectorAll("[data-sign-tab]").forEach((b) => {
+        b.classList.toggle("active", b === btn);
+      });
+      if (els.signPanelDraw) els.signPanelDraw.hidden = signState.tab !== "draw";
+      if (els.signPanelType) els.signPanelType.hidden = signState.tab !== "type";
+      if (els.signPanelUpload) els.signPanelUpload.hidden = signState.tab !== "upload";
+      if (els.signInkGroup) els.signInkGroup.hidden = signState.tab === "upload";
+    });
+  });
+
+  document.querySelectorAll(".ink-dot[data-ink]").forEach((dot) => {
+    dot.addEventListener("click", () => {
+      signState.ink = dot.dataset.ink || "#0f172a";
+      document.querySelectorAll(".ink-dot[data-ink]").forEach((d) => {
+        d.classList.toggle("active", d === dot);
+      });
+    });
+  });
+
+  if (els.btnSignClear) {
+    els.btnSignClear.addEventListener("click", clearSignCanvas);
+  }
+  if (els.selectSignPage && els.signCustomPageWrap) {
+    els.selectSignPage.addEventListener("change", () => {
+      els.signCustomPageWrap.hidden = els.selectSignPage.value !== "custom";
+    });
+  }
+  if (els.inputSignFile) {
+    els.inputSignFile.addEventListener("change", () => {
+      const f = els.inputSignFile.files && els.inputSignFile.files[0];
+      if (!f) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        signState.uploadedDataUrl = String(reader.result || "");
+        if (els.signUploadPreview) {
+          els.signUploadPreview.innerHTML = "";
+          const im = document.createElement("img");
+          im.src = signState.uploadedDataUrl;
+          im.alt = "Chữ ký đã tải lên";
+          els.signUploadPreview.appendChild(im);
+          els.signUploadPreview.hidden = false;
+        }
+      };
+      reader.readAsDataURL(f);
     });
   }
 

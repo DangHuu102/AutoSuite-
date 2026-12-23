@@ -115,10 +115,15 @@ def create_batch_job(
     page_ranges: str = "",
     rotation: int = 0,
     split_each_page: bool = False,
+    page_plan_json: str = "",
     image_format: str = "png",
     pdf_password: str = "",
     watermark_text: str = "",
     add_page_numbers: bool = False,
+    signature_data: str = "",
+    sign_page: str = "last",
+    sign_position: str = "bottom_right",
+    sign_scale: int = 24,
 ) -> BatchJob:
     """Copy selected uploads into isolated staging and run preflight checks."""
     if len(uploads) > MAX_FILES_PER_BATCH:
@@ -127,7 +132,7 @@ def create_batch_job(
         raise ValueError("Hãy chọn ít nhất một tệp.")
     if ocr_language not in SUPPORTED_OCR_LANGUAGES:
         raise ValueError("Ngôn ngữ OCR không được hỗ trợ.")
-    if target_format not in {"pdf", "docx", "img"}:
+    if target_format not in {"pdf", "docx", "img", "xlsx"}:
         raise ValueError("Định dạng đầu ra không hợp lệ.")
     if word_mode not in {"layout", "ocr_text"}:
         word_mode = "layout"
@@ -140,10 +145,14 @@ def create_batch_job(
         "protect_pdf",
         "unlock_pdf",
         "watermark_pdf",
+        "sign_pdf",
+        "pdf_to_xlsx",
     }:
         pdf_operation = "auto"
     if pdf_operation == "pdf_to_img":
         target_format = "img"
+    elif pdf_operation == "pdf_to_xlsx":
+        target_format = "xlsx"
     if compress_level not in {"balanced", "strong"}:
         compress_level = "balanced"
     img_fmt = "jpg" if (image_format or "png").strip().lower() in {"jpg", "jpeg"} else "png"
@@ -179,10 +188,15 @@ def create_batch_job(
         page_ranges=(page_ranges or "").strip(),
         rotation=int(rotation or 0) % 360,
         split_each_page=bool(split_each_page),
+        page_plan_json=(page_plan_json or "").strip()[:60_000],
         image_format=img_fmt,
         pdf_password=(pdf_password or "")[:100],
         watermark_text=(watermark_text or "").strip()[:80],
         add_page_numbers=bool(add_page_numbers),
+        signature_data=(signature_data or "").strip()[:3_000_000],
+        sign_page=(sign_page or "last").strip()[:40],
+        sign_position=(sign_position or "bottom_right").strip()[:30],
+        sign_scale=max(12, min(48, int(sign_scale or 24))),
     )
     job.staging_dir = create_batch_staging(job.batch_id)
     job.state = BatchState.PREFLIGHT
@@ -236,6 +250,8 @@ def create_batch_job(
                         "protect_pdf",
                         "unlock_pdf",
                         "watermark_pdf",
+                        "sign_pdf",
+                        "pdf_to_xlsx",
                     }
                 )
                 if require_pdf_only and source.status is SourceStatus.VALID and source.extension != ".pdf":
@@ -249,6 +265,8 @@ def create_batch_job(
                         "protect_pdf": "Chế độ Đặt mật khẩu PDF chỉ nhận tệp .pdf.",
                         "unlock_pdf": "Chế độ Mở khóa PDF chỉ nhận tệp .pdf.",
                         "watermark_pdf": "Chế độ Đóng dấu / Đánh số trang chỉ nhận tệp .pdf.",
+                        "sign_pdf": "Chế độ Ký điện tử PDF chỉ nhận tệp .pdf.",
+                        "pdf_to_xlsx": "Chế độ PDF sang Excel (.xlsx) chỉ nhận tệp .pdf.",
                     }
                     source.issues.append(
                         ConversionIssue(
@@ -412,12 +430,18 @@ def convert_batch(
         "protect_pdf",
         "unlock_pdf",
         "watermark_pdf",
+        "sign_pdf",
+        "pdf_to_xlsx",
     }:
+        import base64
+        import json as _json
         from .pdf_tools import (
             compress_pdf,
             merge_pdfs,
             pdf_to_images,
+            pdf_to_xlsx,
             protect_pdf,
+            sign_pdf,
             split_or_rotate_pdf,
             stamp_pdf,
             unlock_pdf,
@@ -478,12 +502,21 @@ def convert_batch(
                         )
                         items = [res]
                     elif job.pdf_operation == "split_pdf":
+                        parsed_plan = None
+                        if job.page_plan_json:
+                            try:
+                                cand_plan = _json.loads(job.page_plan_json)
+                                if isinstance(cand_plan, list) and cand_plan:
+                                    parsed_plan = cand_plan
+                            except Exception:
+                                parsed_plan = None
                         items = split_or_rotate_pdf(
                             source.source_location,
                             out_dir,
                             page_ranges=job.page_ranges,
                             rotation=job.rotation,
                             split_each_page=job.split_each_page,
+                            page_plan=parsed_plan,
                             base_stem=stem,
                         )
                     elif job.pdf_operation == "protect_pdf":
@@ -512,6 +545,33 @@ def convert_batch(
                                 watermark_text=job.watermark_text,
                                 add_page_numbers=job.add_page_numbers,
                                 suggested_name=f"{stem}-dong-dau.pdf",
+                            )
+                        ]
+                    elif job.pdf_operation == "sign_pdf":
+                        raw_sig = job.signature_data or ""
+                        if "," in raw_sig and raw_sig.lower().startswith("data:"):
+                            raw_sig = raw_sig.split(",", 1)[1]
+                        try:
+                            sig_bytes = base64.b64decode(raw_sig, validate=False) if raw_sig else b""
+                        except Exception:
+                            sig_bytes = b""
+                        items = [
+                            sign_pdf(
+                                source.source_location,
+                                out_dir / "signed.pdf",
+                                signature_png_bytes=sig_bytes,
+                                page_target=job.sign_page,
+                                position=job.sign_position,
+                                scale_pct=job.sign_scale,
+                                suggested_name=f"{stem}-da-ky.pdf",
+                            )
+                        ]
+                    elif job.pdf_operation == "pdf_to_xlsx":
+                        items = [
+                            pdf_to_xlsx(
+                                source.source_location,
+                                out_dir / "extracted.xlsx",
+                                suggested_name=f"{stem}.xlsx",
                             )
                         ]
                     else:

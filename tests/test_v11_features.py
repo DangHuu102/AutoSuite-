@@ -1,0 +1,261 @@
+"""End-to-end tests for AutoSuite v1.1 features:
+- Visual PDF Page Organizer (thumbnails + reorder/delete/per-page rotate)
+- Electronic Signature on PDF (sign_pdf)
+- PDF -> Excel (.xlsx) table & text extraction (zero-dep OOXML)
+"""
+
+from __future__ import annotations
+
+import base64
+import gc
+import io
+from pathlib import Path
+import tempfile
+import unittest
+import zipfile
+
+from PIL import Image, ImageDraw
+import pymupdf as fitz
+from pypdf import PdfReader
+
+from officeflow import webapp
+from officeflow.auth import AuthRepository, AuthService
+from officeflow.converter import ConversionError
+from officeflow.pdf_tools import (
+    organize_pdf_pages,
+    pdf_to_xlsx,
+    render_pdf_thumbnails,
+    sign_pdf,
+)
+from tests.test_v07_pain_points import _asgi
+
+
+def _make_multipage_pdf(path: Path, count: int = 3) -> None:
+    doc = fitz.open()
+    for i in range(1, count + 1):
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((72, 100), f"Trang so {i} - Tai lieu thu nghiem AutoSuite", fontsize=16)
+    doc.save(str(path))
+    doc.close()
+
+
+def _make_table_pdf(path: Path) -> None:
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    # Draw a crisp 3x3 bordered table
+    xs = [60, 140, 340, 480]
+    ys = [80, 115, 150, 185]
+    for y in ys:
+        page.draw_line((xs[0], y), (xs[-1], y))
+    for x in xs:
+        page.draw_line((x, ys[0]), (x, ys[-1]))
+    rows = [
+        ["STT", "San pham", "Gia"],
+        ["1", "Ban phim co", "450000"],
+        ["2", "Chuot khong day", "250000"],
+    ]
+    for r_idx, row in enumerate(rows):
+        for c_idx, val in enumerate(row):
+            page.insert_text((xs[c_idx] + 8, ys[r_idx] + 22), val, fontsize=11)
+    doc.save(str(path))
+    doc.close()
+
+
+def _make_signature_png() -> bytes:
+    img = Image.new("RGBA", (240, 80), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.line([(20, 50), (90, 20), (160, 60), (220, 30)], fill=(29, 78, 216, 255), width=5)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    img.close()
+    return buf.getvalue()
+
+
+class TestV11Features(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.tmp_dir = Path(self._tmp.name)
+        self.repo = AuthRepository(self.tmp_dir / "v11.db")
+        self.svc = AuthService(self.repo)
+        self.svc.ensure_default_admin()
+        self._prev_auth = webapp._auth_service
+        webapp._auth_service = self.svc
+
+    def tearDown(self) -> None:
+        webapp._auth_service = self._prev_auth
+        gc.collect()
+        self._tmp.cleanup()
+
+    def test_visual_page_organizer_thumbnails_and_plan(self) -> None:
+        src = self.tmp_dir / "three.pdf"
+        _make_multipage_pdf(src, count=3)
+
+        thumbs = render_pdf_thumbnails(src, max_pages=10, thumb_width=140)
+        self.assertEqual(thumbs["total_pages"], 3)
+        self.assertEqual(thumbs["rendered_pages"], 3)
+        self.assertTrue(thumbs["pages"][0]["data_url"].startswith("data:image/jpeg;base64,"))
+
+        # Reorder to [Page 3 (rotated 90), Page 1 (0)], dropping Page 2
+        outs = organize_pdf_pages(
+            src,
+            self.tmp_dir / "org",
+            page_plan=[{"page": 3, "rotate": 90}, {"page": 1, "rotate": 0}],
+            base_stem="ho-so",
+        )
+        self.assertEqual(len(outs), 1)
+        out_pdf = outs[0]
+        self.assertEqual(out_pdf.page_count, 2)
+        self.assertEqual(out_pdf.suggested_name, "ho-so-sap-xep.pdf")
+
+        reader = PdfReader(str(out_pdf.path))
+        self.assertEqual(len(reader.pages), 2)
+        self.assertEqual(int(reader.pages[0].get("/Rotate") or 0) % 360, 90)
+        self.assertIn("Trang so 3", reader.pages[0].extract_text() or "")
+        self.assertIn("Trang so 1", reader.pages[1].extract_text() or "")
+
+    def test_thumbnails_api_enforces_auth_and_returns_pages(self) -> None:
+        self.svc.update_security_settings(require_auth=True, allow_registration=True)
+        src = self.tmp_dir / "api-thumb.pdf"
+        _make_multipage_pdf(src, count=2)
+        pdf_bytes = src.read_bytes()
+
+        boundary = "----AutoSuiteThumbBoundary"
+        body = (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="api-thumb.pdf"\r\n'
+            "Content-Type: application/pdf\r\n\r\n"
+        ).encode("utf-8") + pdf_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+        ct = f"multipart/form-data; boundary={boundary}"
+
+        # Guest blocked when require_auth=True
+        r_guest = _asgi("POST", "/api/pdf/thumbnails", headers={"content-type": ct}, body=body)
+        self.assertEqual(r_guest.status_code, 401)
+
+        # Authenticated user receives 2 thumbnails
+        r_login = _asgi(
+            "POST",
+            "/api/auth/login",
+            json_body={"identifier": "admin", "password": "Admin@123", "remember": True},
+        )
+        cookie = r_login.headers.get("set-cookie", "").split(";", 1)[0]
+        r_ok = _asgi(
+            "POST",
+            "/api/pdf/thumbnails",
+            headers={"content-type": ct, "cookie": cookie},
+            body=body,
+        )
+        self.assertEqual(r_ok.status_code, 200, r_ok.text)
+        data = r_ok.json()
+        self.assertEqual(data["total_pages"], 2)
+        self.assertEqual(len(data["pages"]), 2)
+
+    def test_sign_pdf_embeds_signature_and_rejects_empty(self) -> None:
+        src = self.tmp_dir / "contract.pdf"
+        _make_multipage_pdf(src, count=2)
+        sig_png = _make_signature_png()
+        out_path = self.tmp_dir / "contract-signed.pdf"
+
+        res = sign_pdf(
+            src,
+            out_path,
+            signature_png_bytes=sig_png,
+            page_target="last",
+            position="bottom_right",
+            scale_pct=24,
+        )
+        self.assertEqual(res.page_count, 2)
+        self.assertTrue(out_path.is_file())
+        doc = fitz.open(str(out_path))
+        try:
+            self.assertEqual(len(doc[0].get_images()), 0)
+            self.assertGreaterEqual(len(doc[1].get_images()), 1)
+        finally:
+            doc.close()
+
+        # Blank transparent PNG must be rejected cleanly
+        blank_img = Image.new("RGBA", (100, 40), (0, 0, 0, 0))
+        buf = io.BytesIO()
+        blank_img.save(buf, format="PNG")
+        with self.assertRaises(ConversionError):
+            sign_pdf(src, self.tmp_dir / "fail.pdf", signature_png_bytes=buf.getvalue())
+
+    def test_pdf_to_xlsx_extracts_tables_into_valid_ooxml(self) -> None:
+        src = self.tmp_dir / "invoice.pdf"
+        _make_table_pdf(src)
+        out_xlsx = self.tmp_dir / "invoice.xlsx"
+
+        res = pdf_to_xlsx(src, out_xlsx, suggested_name="invoice.xlsx")
+        self.assertEqual(res.suggested_name, "invoice.xlsx")
+        self.assertTrue(out_xlsx.is_file())
+
+        with zipfile.ZipFile(out_xlsx, "r") as zf:
+            names = set(zf.namelist())
+            self.assertIn("[Content_Types].xml", names)
+            self.assertIn("xl/workbook.xml", names)
+            self.assertIn("xl/styles.xml", names)
+            self.assertIn("xl/worksheets/sheet1.xml", names)
+            sheet_xml = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
+            self.assertIn("Ban phim co", sheet_xml)
+            self.assertIn("<v>450000</v>", sheet_xml)
+
+    def test_pdf_to_xlsx_and_sign_pdf_batch_api_e2e(self) -> None:
+        import time
+
+        src = self.tmp_dir / "tbl.pdf"
+        _make_table_pdf(src)
+        pdf_bytes = src.read_bytes()
+        sig_b64 = "data:image/png;base64," + base64.b64encode(_make_signature_png()).decode("ascii")
+
+        def _post_job(fields: dict[str, str]):
+            boundary = "----AutoSuiteV11Job"
+            parts = []
+            for k, v in fields.items():
+                parts.append(
+                    f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode("utf-8")
+                )
+            parts.append(
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"tbl.pdf\"\r\nContent-Type: application/pdf\r\n\r\n".encode("utf-8")
+                + pdf_bytes
+                + f"\r\n--{boundary}--\r\n".encode("utf-8")
+            )
+            r = _asgi(
+                "POST",
+                "/api/jobs",
+                headers={"content-type": f"multipart/form-data; boundary={boundary}"},
+                body=b"".join(parts),
+            )
+            self.assertEqual(r.status_code, 202, r.text)
+            jid = r.json()["job_id"]
+            snap = {}
+            for _ in range(120):
+                snap = _asgi("GET", f"/api/jobs/{jid}").json()
+                if snap["status"] in {"review", "failed"}:
+                    break
+                time.sleep(0.1)
+            return jid, snap
+
+        # 1) PDF -> Excel E2E
+        jid1, snap1 = _post_job({"target_format": "xlsx", "pdf_operation": "pdf_to_xlsx"})
+        self.assertEqual(snap1["status"], "review", snap1)
+        self.assertEqual(len(snap1["outputs"]), 1)
+        self.assertTrue(snap1["outputs"][0]["final_name"].endswith(".xlsx"))
+        dl1 = _asgi("GET", f"/api/jobs/{jid1}/download?output_id={snap1['outputs'][0]['output_id']}")
+        self.assertEqual(dl1.status_code, 200)
+        self.assertIn("spreadsheetml", dl1.headers.get("content-type", ""))
+
+        # 2) Sign PDF E2E
+        jid2, snap2 = _post_job({
+            "target_format": "pdf",
+            "pdf_operation": "sign_pdf",
+            "signature_data": sig_b64,
+            "sign_page": "last",
+            "sign_position": "bottom_right",
+            "sign_scale": "24",
+        })
+        self.assertEqual(snap2["status"], "review", snap2)
+        self.assertEqual(len(snap2["outputs"]), 1)
+        self.assertTrue(snap2["outputs"][0]["final_name"].endswith("-da-ky.pdf"))
+
+
+if __name__ == "__main__":
+    unittest.main()

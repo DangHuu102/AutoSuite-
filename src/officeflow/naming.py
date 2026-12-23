@@ -168,3 +168,19 @@ def propose_docx_output_names(source_names: list[str], destination: Path | None 
         stem = basename.rsplit(".", 1)[0] if "." in basename else basename
         candidates.append(f"{stem}.docx")
     return resolve_unique_docx_names(candidates, destination)
+
+
+def normalize_xlsx_name(raw_name: str) -> str:
+    """Normalize a user-edited output name to one safe Excel (.xlsx) basename."""
+    value = (raw_name or "").strip()
+    if "/" in value or "\\" in value:
+        raise ValueError("Nhập tên tệp, không nhập đường dẫn thư mục.")
+    if value.casefold().endswith(".xlsx"):
+        stem = value[:-5]
+    else:
+        suffix = Path(value).suffix
+        if suffix and suffix.casefold() in _KNOWN_SOURCE_EXTENSIONS:
+            stem = value[: -len(suffix)]
+        else:
+            stem = value
+    return f"{_clean_stem(stem)}.xlsx"

@@ -1,4 +1,4 @@
-# AutoSuite (OfficeFlow v1.0)
+# AutoSuite (OfficeFlow v1.1)
 
 > 🚀 **Phiên bản Máy chủ chính thức (24/7, đầy đủ Word/Excel/PPT, OCR, Tài khoản & Trợ lý AI):**  
 > **https://autosuite.expsolution.io**

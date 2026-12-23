@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
-from typing import Sequence
+from typing import Any, Sequence
 
 from pypdf import PdfReader, PdfWriter
 from pypdf.errors import PdfReadError
@@ -332,9 +332,17 @@ def split_or_rotate_pdf(
     page_ranges: str = "",
     rotation: int = 0,
     split_each_page: bool = False,
+    page_plan: list[dict[str, int]] | None = None,
     base_stem: str | None = None,
 ) -> list[PdfToolOutput]:
-    """Extract chosen page ranges, optionally rotate pages, or split every page into separate PDFs."""
+    """Extract chosen page ranges, rotate pages, apply a visual page plan, or split into separate PDFs."""
+    if page_plan:
+        return organize_pdf_pages(
+            source_path,
+            output_dir,
+            page_plan=page_plan,
+            base_stem=base_stem,
+        )
     output_dir.mkdir(parents=True, exist_ok=True)
     rot = int(rotation or 0) % 360
     if rot not in {0, 90, 180, 270}:
@@ -679,4 +687,480 @@ def stamp_pdf(
         page_count=total,
         byte_size=output_path.stat().st_size,
         detail_label=" · ".join(parts),
+    )
+
+
+def render_pdf_thumbnails(
+    source_path: Path,
+    *,
+    max_pages: int = 36,
+    thumb_width: int = 160,
+) -> dict[str, Any]:
+    """Render lightweight JPEG page thumbnails for the visual PDF Page Organizer."""
+    import base64
+    import pymupdf as fitz
+    from PIL import Image
+
+    try:
+        doc = fitz.open(str(source_path))
+    except Exception as exc:
+        raise ConversionError("Không mở được tệp PDF để tạo ảnh xem trước trang.") from exc
+
+    try:
+        if doc.is_encrypted:
+            raise ConversionError(
+                "Tệp PDF đang bị khóa mật khẩu. Hãy gỡ mật khẩu trước khi sắp xếp trang.",
+                IssueCode.PASSWORD_PROTECTED,
+            )
+        total = len(doc)
+        if total < 1:
+            raise ConversionError("Tệp PDF không có trang hợp lệ.")
+        limit = min(total, max(1, min(60, int(max_pages or 36))))
+        target_w = max(80, min(260, int(thumb_width or 160)))
+        thumbs: list[dict[str, Any]] = []
+        for idx in range(limit):
+            page = doc[idx]
+            rect = page.rect
+            scale = min(1.5, max(0.15, target_w / max(rect.width, 1.0)))
+            pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+            img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=70, optimize=True)
+            img.close()
+            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            thumbs.append(
+                {
+                    "page": idx + 1,
+                    "width": round(rect.width),
+                    "height": round(rect.height),
+                    "data_url": f"data:image/jpeg;base64,{b64}",
+                }
+            )
+        return {
+            "total_pages": total,
+            "rendered_pages": len(thumbs),
+            "truncated": total > limit,
+            "pages": thumbs,
+        }
+    except ConversionError:
+        raise
+    except Exception as exc:
+        raise ConversionError("Không thể tạo ảnh thu nhỏ các trang PDF.") from exc
+    finally:
+        doc.close()
+
+
+def organize_pdf_pages(
+    source_path: Path,
+    output_dir: Path,
+    *,
+    page_plan: list[dict[str, int]],
+    base_stem: str | None = None,
+) -> list[PdfToolOutput]:
+    """Reorder, keep/delete, and rotate individual PDF pages according to a visual page plan."""
+    if not page_plan or not isinstance(page_plan, list):
+        raise ConversionError("Danh sách trang cần giữ đang trống.")
+    if len(page_plan) > 500:
+        raise ConversionError("Quá giới hạn 500 trang trong một lần sắp xếp.")
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    stem = base_stem or source_path.stem
+    try:
+        reader = PdfReader(str(source_path), strict=False)
+    except Exception as exc:
+        raise ConversionError("Không đọc được tệp PDF để sắp xếp trang.") from exc
+
+    if reader.is_encrypted:
+        raise ConversionError(
+            "PDF đang có mật khẩu bảo vệ. Hãy mở khóa trước khi sắp xếp trang.",
+            IssueCode.PASSWORD_PROTECTED,
+        )
+    total = len(reader.pages)
+    if total < 1:
+        raise ConversionError("Tệp PDF không có trang hợp lệ.")
+
+    writer = PdfWriter()
+    rotated_count = 0
+    kept_pages: list[int] = []
+    for item in page_plan:
+        if not isinstance(item, dict):
+            continue
+        try:
+            pno = int(item.get("page", 0))
+            rot = int(item.get("rotate", 0)) % 360
+        except (TypeError, ValueError) as exc:
+            raise ConversionError("Dữ liệu thứ tự trang không hợp lệ.") from exc
+        if pno < 1 or pno > total:
+            raise ConversionError(f"Trang {pno} vượt quá tổng số {total} trang của tệp PDF.")
+        if rot not in {0, 90, 180, 270}:
+            rot = 0
+        writer.add_page(reader.pages[pno - 1])
+        if rot:
+            writer.pages[-1].rotate(rot)
+            rotated_count += 1
+        kept_pages.append(pno)
+
+    if not kept_pages:
+        raise ConversionError("Hãy giữ lại ít nhất 1 trang PDF trước khi xuất.")
+
+    out_file = output_dir / "organized.pdf"
+    with out_file.open("wb") as fh:
+        writer.write(fh)
+
+    detail = f"Đã sắp xếp {len(kept_pages)}/{total} trang"
+    if rotated_count:
+        detail += f" · xoay {rotated_count} trang"
+    return [
+        PdfToolOutput(
+            path=out_file,
+            suggested_name=f"{stem}-sap-xep.pdf",
+            page_count=len(kept_pages),
+            byte_size=out_file.stat().st_size,
+            detail_label=detail,
+        )
+    ]
+
+
+def sign_pdf(
+    source_path: Path,
+    output_path: Path,
+    *,
+    signature_png_bytes: bytes,
+    page_target: str = "last",
+    position: str = "bottom_right",
+    scale_pct: int = 24,
+    suggested_name: str | None = None,
+) -> PdfToolOutput:
+    """Stamp a transparent electronic signature image cleanly onto chosen PDF page(s)."""
+    import pymupdf as fitz
+    from PIL import Image
+
+    if not signature_png_bytes or len(signature_png_bytes) < 64:
+        raise ConversionError("Vui lòng vẽ chữ ký hoặc tải ảnh chữ ký lên trước khi ký PDF.")
+    if len(signature_png_bytes) > 4 * 1024 * 1024:
+        raise ConversionError("Ảnh chữ ký vượt quá giới hạn 4 MB.")
+
+    try:
+        img = Image.open(io.BytesIO(signature_png_bytes)).convert("RGBA")
+        alpha_ch = img.getchannel("A")
+        bbox = alpha_ch.getbbox()
+        if bbox is None:
+            img.close()
+            raise ConversionError("Chữ ký đang trống — hãy vẽ nét chữ ký trước khi xuất PDF.")
+        cropped = img.crop(bbox)
+        img.close()
+        if cropped.width > 1200 or cropped.height > 600:
+            cropped.thumbnail((1200, 600), Image.Resampling.LANCZOS)
+        sig_w, sig_h = cropped.size
+        buf = io.BytesIO()
+        cropped.save(buf, format="PNG", optimize=True)
+        cropped.close()
+        clean_png = buf.getvalue()
+    except ConversionError:
+        raise
+    except Exception as exc:
+        raise ConversionError("Ảnh chữ ký không hợp lệ (hỗ trợ PNG/JPG/WebP).") from exc
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        doc = fitz.open(str(source_path))
+    except Exception as exc:
+        raise ConversionError("Không mở được tệp PDF để ký tên.") from exc
+
+    try:
+        if doc.is_encrypted:
+            raise ConversionError(
+                "PDF đang bị khóa mật khẩu. Hãy mở khóa trước khi ký tên.",
+                IssueCode.PASSWORD_PROTECTED,
+            )
+        total = len(doc)
+        if total < 1:
+            raise ConversionError("PDF không có trang hợp lệ.")
+
+        target_raw = (page_target or "last").strip().lower()
+        if target_raw == "last":
+            target_indices = [total - 1]
+        elif target_raw == "first":
+            target_indices = [0]
+        elif target_raw == "all":
+            target_indices = list(range(total))
+        else:
+            target_indices = _parse_page_ranges(target_raw, total)
+
+        pct = max(12, min(48, int(scale_pct or 24))) / 100.0
+        pos_key = (position or "bottom_right").strip().lower()
+        aspect = max(0.15, min(6.0, sig_h / max(sig_w, 1)))
+
+        for idx in target_indices:
+            page = doc[idx]
+            pr = page.rect
+            box_w = pr.width * pct
+            box_h = min(box_w * aspect, pr.height * 0.25)
+            box_w = box_h / aspect if box_h < box_w * aspect else box_w
+            margin_x = max(28.0, pr.width * 0.06)
+            margin_y = max(32.0, pr.height * 0.06)
+
+            if pos_key == "bottom_left":
+                x0 = margin_x
+                y0 = pr.height - margin_y - box_h
+            elif pos_key == "bottom_center":
+                x0 = (pr.width - box_w) / 2.0
+                y0 = pr.height - margin_y - box_h
+            elif pos_key == "center":
+                x0 = (pr.width - box_w) / 2.0
+                y0 = (pr.height - box_h) / 2.0
+            else:
+                x0 = pr.width - margin_x - box_w
+                y0 = pr.height - margin_y - box_h
+
+            rect = fitz.Rect(x0, y0, x0 + box_w, y0 + box_h)
+            page.insert_image(rect, stream=clean_png, keep_proportion=True, overlay=True)
+
+        doc.save(str(output_path), garbage=3, deflate=True)
+    except ConversionError:
+        raise
+    except Exception as exc:
+        raise ConversionError("Không thể chèn chữ ký vào tệp PDF này.") from exc
+    finally:
+        doc.close()
+
+    return PdfToolOutput(
+        path=output_path,
+        suggested_name=suggested_name or f"{source_path.stem}-da-ky.pdf",
+        page_count=total,
+        byte_size=output_path.stat().st_size,
+        detail_label=f"Đã ký điện tử trên {len(target_indices)}/{total} trang",
+    )
+
+
+def _xlsx_col_letter(col_idx: int) -> str:
+    out = []
+    n = col_idx
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        out.append(chr(65 + rem))
+    return "".join(reversed(out))
+
+
+def _xml_escape(text: str) -> str:
+    clean = "".join(
+        ch for ch in (text or "") if ch in ("\t", "\n", "\r") or ord(ch) >= 0x20
+    )
+    return (
+        clean.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+
+
+def _write_minimal_xlsx(output_path: Path, sheets: list[tuple[str, list[list[str]]]]) -> None:
+    """Write a valid OOXML .xlsx workbook using pure Python stdlib (zero external deps)."""
+    import zipfile
+
+    content_types = [
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
+        '<Default Extension="xml" ContentType="application/xml"/>',
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>',
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>',
+    ]
+    wb_sheets = []
+    wb_rels = [
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">',
+        '<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>',
+    ]
+    sheet_xmls: list[tuple[str, str]] = []
+    used_names: set[str] = set()
+
+    for idx, (raw_title, rows) in enumerate(sheets, start=1):
+        safe_title = re.sub(r'[:\\/?*\[\]]', " ", raw_title or f"Sheet{idx}").strip()[:28] or f"Sheet{idx}"
+        cand = safe_title
+        suffix = 2
+        while cand.lower() in used_names:
+            cand = f"{safe_title[:24]}_{suffix}"
+            suffix += 1
+        used_names.add(cand.lower())
+
+        content_types.append(
+            f'<Override PartName="/xl/worksheets/sheet{idx}.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        )
+        wb_sheets.append(f'<sheet name="{_xml_escape(cand)}" sheetId="{idx}" r:id="rId{idx}"/>')
+        wb_rels.append(
+            f'<Relationship Id="rId{idx}" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+            f'Target="worksheets/sheet{idx}.xml"/>'
+        )
+
+        col_widths: dict[int, int] = {}
+        row_xml_parts: list[str] = []
+        for r_i, row in enumerate(rows, start=1):
+            cells_xml: list[str] = []
+            style_attr = ' s="1"' if r_i == 1 else ""
+            for c_i, val in enumerate(row, start=1):
+                txt = (val or "").strip()
+                if not txt:
+                    continue
+                col_widths[c_i] = min(48, max(col_widths.get(c_i, 10), len(txt) + 3))
+                ref = f"{_xlsx_col_letter(c_i)}{r_i}"
+                num_cand = txt.replace(" ", "")
+                is_num = bool(re.match(r"^-?\d+(?:\.\d+)?$", num_cand)) and not (
+                    len(num_cand) > 1 and num_cand.startswith("0") and "." not in num_cand
+                )
+                if is_num and r_i > 1 and len(num_cand) <= 14:
+                    cells_xml.append(f'<c r="{ref}"{style_attr}><v>{num_cand}</v></c>')
+                else:
+                    cells_xml.append(
+                        f'<c r="{ref}" t="inlineStr"{style_attr}><is><t xml:space="preserve">{_xml_escape(txt)}</t></is></c>'
+                    )
+            if cells_xml:
+                row_xml_parts.append(f'<row r="{r_i}">{"".join(cells_xml)}</row>')
+
+        cols_xml = ""
+        if col_widths:
+            col_defs = "".join(
+                f'<col min="{c}" max="{c}" width="{w}" customWidth="1"/>'
+                for c, w in sorted(col_widths.items())
+            )
+            cols_xml = f"<cols>{col_defs}</cols>"
+
+        ws_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            f"{cols_xml}<sheetData>{''.join(row_xml_parts)}</sheetData></worksheet>"
+        )
+        sheet_xmls.append((f"xl/worksheets/sheet{idx}.xml", ws_xml))
+
+    content_types.append("</Types>")
+    wb_rels.append("</Relationships>")
+    workbook_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        f'<sheets>{"".join(wb_sheets)}</sheets></workbook>'
+    )
+    root_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+        "</Relationships>"
+    )
+    styles_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<fonts count="2">'
+        '<font><sz val="11"/><name val="Calibri"/></font>'
+        '<font><b/><sz val="11"/><color rgb="FF1E3A8A"/><name val="Calibri"/></font>'
+        '</fonts>'
+        '<fills count="3">'
+        '<fill><patternFill patternType="none"/></fill>'
+        '<fill><patternFill patternType="gray125"/></fill>'
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFEFF6FF"/></patternFill></fill>'
+        '</fills>'
+        '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        '<cellXfs count="2">'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+        '<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>'
+        '</cellXfs></styleSheet>'
+    )
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", "".join(content_types))
+        zf.writestr("_rels/.rels", root_rels)
+        zf.writestr("xl/workbook.xml", workbook_xml)
+        zf.writestr("xl/_rels/workbook.xml.rels", "".join(wb_rels))
+        zf.writestr("xl/styles.xml", styles_xml)
+        for path_in_zip, xml_body in sheet_xmls:
+            zf.writestr(path_in_zip, xml_body)
+
+
+def pdf_to_xlsx(
+    source_path: Path,
+    output_path: Path,
+    *,
+    suggested_name: str | None = None,
+) -> PdfToolOutput:
+    """Extract tables (or structured text lines) from a PDF into a clean Excel (.xlsx) workbook."""
+    import pymupdf as fitz
+
+    try:
+        doc = fitz.open(str(source_path))
+    except Exception as exc:
+        raise ConversionError("Không mở được tệp PDF để trích xuất sang Excel.") from exc
+
+    sheets: list[tuple[str, list[list[str]]]] = []
+    table_total = 0
+    total_pages = 0
+    try:
+        if doc.is_encrypted:
+            raise ConversionError(
+                "Tệp PDF đang bị khóa mật khẩu. Hãy mở khóa trước khi chuyển sang Excel.",
+                IssueCode.PASSWORD_PROTECTED,
+            )
+        total_pages = len(doc)
+        if total_pages < 1:
+            raise ConversionError("Tệp PDF không có trang hợp lệ.")
+
+        max_scan = min(total_pages, 80)
+        for p_idx in range(max_scan):
+            page = doc[p_idx]
+            try:
+                finder = page.find_tables()
+                tables = list(finder.tables) if finder else []
+            except Exception:
+                tables = []
+            for t_i, tbl in enumerate(tables, start=1):
+                raw_rows = tbl.extract() or []
+                clean_rows: list[list[str]] = []
+                for row in raw_rows:
+                    cells = [" ".join(str(c or "").split()) for c in (row or [])]
+                    if any(cells):
+                        clean_rows.append(cells)
+                if clean_rows:
+                    table_total += 1
+                    title = f"Trang {p_idx + 1}" if len(tables) == 1 else f"Tr{p_idx + 1}_Bang{t_i}"
+                    sheets.append((title, clean_rows))
+
+        if not sheets:
+            fallback_rows: list[list[str]] = [["Trang", "Nội dung trích xuất"]]
+            for p_idx in range(max_scan):
+                txt = (doc[p_idx].get_text("text") or "").strip()
+                for line in txt.splitlines():
+                    cleaned = line.strip()
+                    if not cleaned:
+                        continue
+                    cols = [c.strip() for c in re.split(r"\t+|\s{3,}", cleaned) if c.strip()]
+                    if len(cols) > 1:
+                        fallback_rows.append([str(p_idx + 1), *cols])
+                    else:
+                        fallback_rows.append([str(p_idx + 1), cleaned])
+            if len(fallback_rows) <= 1:
+                raise ConversionError(
+                    "Không tìm thấy bảng hoặc văn bản chữ trong PDF (nếu là PDF scan ảnh, hãy chạy OCR trước)."
+                )
+            sheets.append(("Du lieu PDF", fallback_rows))
+    except ConversionError:
+        raise
+    except Exception as exc:
+        raise ConversionError("Không thể trích xuất dữ liệu PDF sang Excel (.xlsx).") from exc
+    finally:
+        doc.close()
+
+    _write_minimal_xlsx(output_path, sheets)
+    detail = (
+        f"Trích xuất {table_total} bảng từ {total_pages} trang"
+        if table_total > 0
+        else f"Trích xuất dữ liệu văn bản từ {total_pages} trang"
+    )
+    return PdfToolOutput(
+        path=output_path,
+        suggested_name=suggested_name or f"{source_path.stem}.xlsx",
+        page_count=total_pages,
+        byte_size=output_path.stat().st_size,
+        detail_label=detail,
     )

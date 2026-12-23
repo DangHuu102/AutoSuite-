@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>AutoSuite — Chuyển đổi PDF, Word &amp; OCR tốc độ cao</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%232563eb'/%3E%3Cpath d='M10 11h10l6 6v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z' fill='%23fff'/%3E%3Cpath d='M20 11v6h6' fill='%2393c5fd'/%3E%3Cpath d='M12 21h10M12 17h6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=25">
+  <link rel="stylesheet" href="/static/styles.css?v=26">
 </head>
 <body>
   <div id="drag-overlay" class="drag-overlay" hidden aria-hidden="true">
@@ -125,6 +125,14 @@
             <button type="button" role="menuitem" data-mode="watermarkpdf" class="tool-tab more-menu-item">
               <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
               <span>Đóng dấu / Số trang</span>
+            </button>
+            <button type="button" role="menuitem" data-mode="signpdf" class="tool-tab more-menu-item">
+              <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20H4"/><path d="M4 16c2.5-3 4.5-6 6-6s1.2 4 3 4 2.5-3 4-3 2 2 3 2"/></svg>
+              <span>Ký điện tử PDF</span>
+            </button>
+            <button type="button" role="menuitem" data-mode="pdf2xlsx" class="tool-tab more-menu-item">
+              <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+              <span>PDF → Excel (.xlsx)</span>
             </button>
           </div>
         </div>
@@ -264,7 +272,7 @@
         </div>
 
         <div id="home-cat-bar" class="home-cat-bar" role="tablist" aria-label="Nhóm công cụ">
-          <button type="button" role="tab" aria-selected="true" class="home-cat-pill active" data-home-cat="all">Tất cả (11)</button>
+          <button type="button" role="tab" aria-selected="true" class="home-cat-pill active" data-home-cat="all">Tất cả (13)</button>
           <button type="button" role="tab" aria-selected="false" class="home-cat-pill" data-home-cat="convert">Chuyển đổi định dạng</button>
           <button type="button" role="tab" aria-selected="false" class="home-cat-pill" data-home-cat="organize">Tối ưu &amp; Chỉnh sửa PDF</button>
           <button type="button" role="tab" aria-selected="false" class="home-cat-pill" data-home-cat="security">Bảo mật &amp; Đóng dấu</button>
@@ -376,6 +384,28 @@
             </div>
             <h3 class="home-tool-name">Đóng dấu &amp; Số trang</h3>
             <p class="home-tool-desc">Chèn chữ chìm bản quyền tiếng Việt có dấu và tự động đánh số trang (Trang 1 / N).</p>
+          </button>
+
+          <button type="button" class="home-tool-card" data-home-mode="signpdf" data-cat="security" data-keywords="ky ten dien tu chu ky sign pdf hop dong don tu con dau">
+            <div class="home-card-top">
+              <span class="home-tool-icon tone-teal" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20H4"/><path d="M4 16c2.5-3 4.5-6 6-6s1.2 4 3 4 2.5-3 4-3 2 2 3 2"/></svg>
+              </span>
+              <span class="home-tool-tag tone-teal">Mới</span>
+            </div>
+            <h3 class="home-tool-name">Ký điện tử PDF</h3>
+            <p class="home-tool-desc">Vẽ chữ ký tay, gõ tên hoặc tải ảnh con dấu chèn sắc nét lên hợp đồng, đơn từ PDF.</p>
+          </button>
+
+          <button type="button" class="home-tool-card" data-home-mode="pdf2xlsx" data-cat="convert" data-keywords="pdf sang excel xlsx bang tinh bang so lieu hoa don">
+            <div class="home-card-top">
+              <span class="home-tool-icon tone-emerald" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+              </span>
+              <span class="home-tool-tag tone-emerald">Mới</span>
+            </div>
+            <h3 class="home-tool-name">PDF → Excel (.xlsx)</h3>
+            <p class="home-tool-desc">Trích xuất tự động bảng biểu, số liệu từ PDF sang trang tính Excel chuẩn để tính toán ngay.</p>
           </button>
 
           <button type="button" class="home-tool-card home-tool-card-ai" data-home-action="open-ai" data-cat="ai" data-keywords="tro ly ai chatbot tom tat hoi dap doc tai lieu pdf word pptx xlsx anh">
@@ -506,6 +536,22 @@
               <input type="checkbox" id="chk-split-each">
               <span>Tách mỗi trang thành 1 tệp PDF riêng</span>
             </label>
+
+            <!-- Visual PDF Page Organizer (Thumbnail Grid) -->
+            <div id="visual-organizer-box" class="vpage-box" hidden>
+              <div class="vpage-header">
+                <div class="vpage-title-wrap">
+                  <strong>🗂 Sắp xếp trang trực quan</strong>
+                  <span id="vpage-status" class="muted-meta"></span>
+                </div>
+                <div class="vpage-actions">
+                  <button type="button" id="btn-vpage-select-all" class="btn-mini">Giữ tất cả</button>
+                  <button type="button" id="btn-vpage-reset" class="btn-mini">Khôi phục gốc</button>
+                </div>
+              </div>
+              <div id="vpage-loading" class="muted-meta" hidden>Đang dựng ảnh thu nhỏ từng trang PDF…</div>
+              <div id="vpage-grid" class="vpage-grid"></div>
+            </div>
           </div>
 
           <!-- PDF -> Images Format -->
@@ -561,6 +607,74 @@
               <input type="checkbox" id="chk-add-page-numbers" checked>
               <span>Đánh số trang chân trang (Trang 1 / N)</span>
             </label>
+          </div>
+
+          <!-- Electronic Signature Studio Options -->
+          <div id="opt-sign-controls" class="sign-controls-wrap" hidden>
+            <div class="sign-tabs-row">
+              <div class="pill-group">
+                <span class="pill-group-label">Kiểu chữ ký:</span>
+                <button type="button" data-sign-tab="draw" class="choice-pill active">✍ Vẽ tay</button>
+                <button type="button" data-sign-tab="type" class="choice-pill">⌨ Gõ tên</button>
+                <button type="button" data-sign-tab="upload" class="choice-pill">🖼 Tải ảnh / Con dấu</button>
+              </div>
+              <div id="sign-ink-group" class="sign-ink-group">
+                <button type="button" data-ink="#0f172a" class="ink-dot active" title="Mực đen" style="background:#0f172a"></button>
+                <button type="button" data-ink="#1d4ed8" class="ink-dot" title="Mực xanh" style="background:#1d4ed8"></button>
+                <button type="button" data-ink="#dc2626" class="ink-dot" title="Mực đỏ" style="background:#dc2626"></button>
+                <button type="button" id="btn-sign-clear" class="btn-mini">Xóa nét</button>
+              </div>
+            </div>
+
+            <div id="sign-panel-draw" class="sign-pad-panel">
+              <canvas id="sign-canvas" class="sign-canvas" width="520" height="150"></canvas>
+              <div class="option-micro-note">Kéo chuột hoặc dùng ngón tay ký trực tiếp vào khung trắng phía trên.</div>
+            </div>
+
+            <div id="sign-panel-type" class="sign-pad-panel" hidden>
+              <div class="inline-field">
+                <label for="input-sign-typed">Họ tên / Chữ ký:</label>
+                <input type="text" id="input-sign-typed" placeholder="VD: Nguyễn Văn An" maxlength="60" autocomplete="off">
+              </div>
+            </div>
+
+            <div id="sign-panel-upload" class="sign-pad-panel" hidden>
+              <input type="file" id="input-sign-file" accept=".png,.jpg,.jpeg,.webp">
+              <div id="sign-upload-preview" class="sign-upload-preview" hidden></div>
+            </div>
+
+            <div class="sign-placement-row">
+              <div class="inline-field">
+                <label for="select-sign-page">Ký lên trang:</label>
+                <select id="select-sign-page">
+                  <option value="last" selected>Trang cuối (Khuyên dùng)</option>
+                  <option value="first">Trang đầu (Trang 1)</option>
+                  <option value="all">Tất cả các trang</option>
+                  <option value="custom">Nhập số trang cụ thể…</option>
+                </select>
+              </div>
+              <div id="sign-custom-page-wrap" class="inline-field" hidden>
+                <label for="input-sign-custom-page">Số trang:</label>
+                <input type="text" id="input-sign-custom-page" placeholder="VD: 2 hoặc 1, 3" maxlength="40">
+              </div>
+              <div class="inline-field">
+                <label for="select-sign-pos">Vị trí:</label>
+                <select id="select-sign-pos">
+                  <option value="bottom_right" selected>Góc dưới phải</option>
+                  <option value="bottom_left">Góc dưới trái</option>
+                  <option value="bottom_center">Giữa phía dưới</option>
+                  <option value="center">Chính giữa trang</option>
+                </select>
+              </div>
+              <div class="inline-field">
+                <label for="select-sign-scale">Kích thước:</label>
+                <select id="select-sign-scale">
+                  <option value="18">Nhỏ (18%)</option>
+                  <option value="24" selected>Vừa (24%)</option>
+                  <option value="34">Lớn (34%)</option>
+                </select>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -1283,6 +1397,6 @@
     </button>
   </div>
 
-  <script src="/static/app.js?v=25" defer></script>
+  <script src="/static/app.js?v=26" defer></script>
 </body>
 </html>

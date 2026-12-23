@@ -61,6 +61,7 @@ _DEFAULT_LOCAL_HOSTS = frozenset(
 
 _MIME_PDF = "application/pdf"
 _MIME_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+_MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _MIME_PNG = "image/png"
 _MIME_JPEG = "image/jpeg"
 
@@ -782,10 +783,12 @@ def _normalize_image_name(raw_name: str, default_ext: str = ".png") -> str:
 
 
 def _normalize_for_job(job: Any, raw_name: str) -> str:
-    from .naming import normalize_docx_name, normalize_pdf_name
+    from .naming import normalize_docx_name, normalize_pdf_name, normalize_xlsx_name
 
     if job.target_format == "docx":
         return normalize_docx_name(raw_name)
+    if job.target_format == "xlsx":
+        return normalize_xlsx_name(raw_name)
     if job.target_format == "img":
         default_ext = ".jpg" if getattr(job, "image_format", "png") == "jpg" else ".png"
         return _normalize_image_name(raw_name, default_ext)
@@ -1029,6 +1032,8 @@ def _run_conversion_worker(record: JobRecord) -> None:
             "protect_pdf",
             "unlock_pdf",
             "watermark_pdf",
+            "sign_pdf",
+            "pdf_to_xlsx",
         }
         need_office = (not is_docx and not is_pdf_tool) and any(
             s.extension in OFFICE_EXTENSIONS for s in valid_sources
@@ -1184,7 +1189,7 @@ async def api_create_job(request: Request) -> Response:
         async with request.form(
             max_files=_MAX_FILES,
             max_fields=128,
-            max_part_size=65_536,
+            max_part_size=3 * 1024 * 1024,
         ) as form:
             uploads = [item for item in form.getlist("files") if hasattr(item, "read")]
             if not uploads:
@@ -1205,11 +1210,19 @@ async def api_create_job(request: Request) -> Response:
                 rotation = 0
             split_each_raw = str(form.get("split_each_page") or "false").strip().lower()
             split_each_page = split_each_raw in {"1", "true", "yes", "on"}
+            page_plan_json = str(form.get("page_plan") or "").strip()[:60_000]
             image_format = str(form.get("image_format") or "png").strip().lower()
             pdf_password = str(form.get("pdf_password") or "")[:100]
             watermark_text = str(form.get("watermark_text") or "").strip()[:80]
             add_pg_raw = str(form.get("add_page_numbers") or "false").strip().lower()
             add_page_numbers = add_pg_raw in {"1", "true", "yes", "on"}
+            signature_data = str(form.get("signature_data") or "").strip()[:3_000_000]
+            sign_page = str(form.get("sign_page") or "last").strip()[:40]
+            sign_position = str(form.get("sign_position") or "bottom_right").strip()[:30]
+            try:
+                sign_scale = int(str(form.get("sign_scale") or "24").strip() or "24")
+            except ValueError:
+                sign_scale = 24
 
             def _stage_sync():
                 return create_batch_job(
@@ -1225,10 +1238,15 @@ async def api_create_job(request: Request) -> Response:
                     page_ranges=page_ranges,
                     rotation=rotation,
                     split_each_page=split_each_page,
+                    page_plan_json=page_plan_json,
                     image_format=image_format,
                     pdf_password=pdf_password,
                     watermark_text=watermark_text,
                     add_page_numbers=add_page_numbers,
+                    signature_data=signature_data,
+                    sign_page=sign_page,
+                    sign_position=sign_position,
+                    sign_scale=sign_scale,
                 )
 
             try:
@@ -1381,11 +1399,59 @@ def _media_type_for_output(job: Any, staged_file: Path) -> str:
     ext = staged_file.suffix.casefold()
     if job.target_format == "docx" or ext == ".docx":
         return _MIME_DOCX
+    if job.target_format == "xlsx" or ext == ".xlsx":
+        return _MIME_XLSX
     if ext == ".png":
         return _MIME_PNG
     if ext in {".jpg", ".jpeg"}:
         return _MIME_JPEG
     return _MIME_PDF
+
+
+async def api_pdf_thumbnails(request: Request) -> Response:
+    """Render lightweight JPEG thumbnails for the visual PDF Page Organizer."""
+    sec = await run_in_threadpool(_get_auth_service().get_security_settings)
+    current_user = getattr(request.state, "user", None)
+    if sec.get("require_auth") and current_user is None:
+        return JSONResponse(
+            {"error": "Vui lòng đăng nhập để xem trước trang PDF."},
+            status_code=401,
+        )
+    limiter_key = f"u:{current_user.id}" if current_user is not None else f"ip:{_get_client_ip(request)}"
+    ok_up, retry_after = _get_upload_limiter().check_and_record(limiter_key)
+    if not ok_up:
+        return JSONResponse(
+            {"error": f"Bạn thao tác quá nhanh. Thử lại sau {retry_after} giây."},
+            status_code=429,
+        )
+
+    from .converter import ConversionError
+    from .pdf_tools import render_pdf_thumbnails
+
+    tmp_path: Path | None = None
+    try:
+        async with request.form(max_files=2, max_fields=8, max_part_size=65_536) as form:
+            up = form.get("file")
+            if up is None or not hasattr(up, "read"):
+                return JSONResponse({"error": "Vui lòng gửi tệp .pdf."}, status_code=400)
+            fname = str(getattr(up, "filename", "") or "doc.pdf")
+            if not fname.lower().endswith(".pdf"):
+                return JSONResponse({"error": "Chỉ hỗ trợ xem trước trang đối với tệp .pdf."}, status_code=400)
+            data = await up.read()
+            if not data or len(data) > 40 * 1024 * 1024:
+                return JSONResponse({"error": "Tệp PDF xem trước cần nhỏ hơn 40 MB."}, status_code=413)
+            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+                tf.write(data)
+                tmp_path = Path(tf.name)
+            result = await run_in_threadpool(render_pdf_thumbnails, tmp_path)
+            return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    except ConversionError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except Exception:
+        return JSONResponse({"error": "Không thể tạo ảnh thu nhỏ các trang PDF."}, status_code=400)
+    finally:
+        if tmp_path is not None:
+            _safe_unlink(tmp_path)
 
 
 async def api_download_single(request: Request) -> Response:
@@ -3199,6 +3265,7 @@ routes = [
     ),
     Route("/api/admin/users/{user_id}", endpoint=api_admin_delete_user, methods=["DELETE"]),
     Route("/api/jobs", endpoint=api_create_job, methods=["POST"]),
+    Route("/api/pdf/thumbnails", endpoint=api_pdf_thumbnails, methods=["POST"]),
     Route("/api/jobs/{job_id}", endpoint=api_get_job, methods=["GET"]),
     Route("/api/jobs/{job_id}", endpoint=api_delete_job, methods=["DELETE"]),
     Route("/api/jobs/{job_id}/chain", endpoint=api_chain_job, methods=["POST"]),

@@ -714,6 +714,24 @@ def _get_chat_executor() -> ThreadPoolExecutor:
     return _chat_executor
 
 
+def _sync_cloud_ai_runtime() -> None:
+    """Sync encrypted Admin DB Cloud AI settings into doc_chat runtime."""
+    try:
+        from .doc_chat import set_cloud_ai_override
+
+        creds = _get_auth_service().get_ai_runtime_credentials()
+        if creds.get("has_db_key") == "1":
+            set_cloud_ai_override(
+                api_key=creds.get("api_key", ""),
+                base_url=creds.get("base_url", ""),
+                model=creds.get("model", ""),
+            )
+        else:
+            set_cloud_ai_override(api_key="", base_url="", model="")
+    except Exception:
+        pass
+
+
 @asynccontextmanager
 async def _lifespan(_app: Starlette) -> AsyncIterator[None]:
     from .staging import cleanup_orphaned_staging_once
@@ -735,6 +753,7 @@ async def _lifespan(_app: Starlette) -> AsyncIterator[None]:
 
     await run_in_threadpool(cleanup_orphaned_staging_once)
     await run_in_threadpool(lambda: _get_auth_service().ensure_default_admin())
+    await run_in_threadpool(_sync_cloud_ai_runtime)
 
     async def _sweeper() -> None:
         while True:
@@ -1142,6 +1161,7 @@ async def api_capabilities(_request: Request) -> Response:
     from .validation import IMAGE_EXTENSIONS, OFFICE_EXTENSIONS, REJECTED_EXTENSIONS, ensure_heif_support
 
     sec = await run_in_threadpool(_get_auth_service().get_security_settings)
+    ai_cfg = await run_in_threadpool(_get_auth_service().get_ai_config_safe)
     return JSONResponse(
         {
             "max_files_per_batch": _MAX_FILES,
@@ -1154,7 +1174,7 @@ async def api_capabilities(_request: Request) -> Response:
             "libreoffice_ready": bool(find_libreoffice()),
             "ocr_ready": bool(find_ocrmypdf() and find_tesseract()),
             "heic_ready": bool(ensure_heif_support()),
-            "openai_key_configured": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
+            "openai_key_configured": bool(ai_cfg.get("configured", False)),
             "require_auth": bool(sec.get("require_auth", False)),
             "allow_registration": bool(sec.get("allow_registration", True)),
             "smtp_configured": bool(sec.get("smtp_configured", False)),
@@ -2214,6 +2234,7 @@ async def api_chat_assistant(request: Request) -> Response:
 
     def _producer() -> None:
         try:
+            _sync_cloud_ai_runtime()
             meta, token_iter = stream_assistant_reply(
                 question,
                 history,
@@ -2954,6 +2975,7 @@ async def api_admin_stats(request: Request) -> Response:
     auth_svc = _get_auth_service()
     db_stats = await run_in_threadpool(auth_svc.repo.get_dashboard_stats)
     sec = await run_in_threadpool(auth_svc.get_security_settings)
+    await run_in_threadpool(_sync_cloud_ai_runtime)
     chat_info = await run_in_threadpool(detect_chat_backend)
     with _store._lock:
         active_jobs = len(_store._jobs)
@@ -2970,6 +2992,7 @@ async def api_admin_stats(request: Request) -> Response:
             "heic_ready": bool(ensure_heif_support()),
             "ollama_running": bool(chat_info.get("ollama_running")),
             "ollama_model": chat_info.get("preferred_ollama_model") or "",
+            "cloud_ai_configured": bool(chat_info.get("openai_ready")),
             "tunnel_host": _active_tunnel_host(),
             "settings": sec,
         },
@@ -3109,6 +3132,78 @@ async def api_admin_test_smtp(request: Request) -> Response:
         {"ok": True, "message": f"Đã gửi email thử nghiệm thành công tới {target}!"},
         headers={"Cache-Control": "no-store"},
     )
+
+
+async def api_admin_get_ai(request: Request) -> Response:
+    admin, err = _require_role(request, "Admin")
+    if err is not None or admin is None:
+        return err or JSONResponse({"error": "Không có quyền truy cập."}, status_code=403)
+    auth_svc = _get_auth_service()
+    cfg = await run_in_threadpool(auth_svc.get_ai_config_safe)
+    return JSONResponse(cfg, headers={"Cache-Control": "no-store"})
+
+
+async def api_admin_update_ai(request: Request) -> Response:
+    admin, err = _require_role(request, "Admin")
+    if err is not None or admin is None:
+        return err or JSONResponse({"error": "Không có quyền truy cập."}, status_code=403)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("Invalid body")
+    except Exception:
+        return JSONResponse({"error": "Dữ liệu cấu hình Trợ lý AI không hợp lệ."}, status_code=400)
+
+    from .auth import ValidationError
+
+    auth_svc = _get_auth_service()
+    try:
+        updated = await run_in_threadpool(
+            lambda: auth_svc.update_ai_config(
+                api_key=str(body["api_key"]) if "api_key" in body and body["api_key"] is not None else None,
+                base_url=str(body["base_url"]) if "base_url" in body and body["base_url"] is not None else None,
+                model=str(body["model"]) if "model" in body and body["model"] is not None else None,
+            )
+        )
+    except ValidationError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    await run_in_threadpool(_sync_cloud_ai_runtime)
+    await run_in_threadpool(
+        auth_svc.repo.add_audit_log,
+        admin.id,
+        admin.username,
+        "update_ai",
+        updated.get("model") or "cloud_ai",
+        f"configured={updated.get('configured')}, source={updated.get('source')}",
+    )
+    return JSONResponse({"ok": True, "ai": updated}, headers={"Cache-Control": "no-store"})
+
+
+async def api_admin_test_ai(request: Request) -> Response:
+    admin, err = _require_role(request, "Admin")
+    if err is not None or admin is None:
+        return err or JSONResponse({"error": "Không có quyền truy cập."}, status_code=403)
+    from .doc_chat import test_cloud_ai_connection
+
+    auth_svc = _get_auth_service()
+    creds = await run_in_threadpool(auth_svc.get_ai_runtime_credentials)
+    if not creds.get("api_key"):
+        return JSONResponse(
+            {"error": "Chưa cấu hình API Key. Hãy dán API Key và bấm Lưu trước khi kiểm tra."},
+            status_code=400,
+        )
+    try:
+        msg = await run_in_threadpool(
+            lambda: test_cloud_ai_connection(
+                api_key=creds["api_key"],
+                base_url=creds["base_url"],
+                model=creds["model"],
+            )
+        )
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True, "message": msg}, headers={"Cache-Control": "no-store"})
 
 
 async def api_admin_update_status(request: Request) -> Response:
@@ -3274,6 +3369,9 @@ routes = [
     Route("/api/admin/smtp", endpoint=api_admin_get_smtp, methods=["GET"]),
     Route("/api/admin/smtp", endpoint=api_admin_update_smtp, methods=["PATCH"]),
     Route("/api/admin/smtp/test", endpoint=api_admin_test_smtp, methods=["POST"]),
+    Route("/api/admin/ai", endpoint=api_admin_get_ai, methods=["GET"]),
+    Route("/api/admin/ai", endpoint=api_admin_update_ai, methods=["PATCH"]),
+    Route("/api/admin/ai/test", endpoint=api_admin_test_ai, methods=["POST"]),
     Route("/api/admin/users", endpoint=api_admin_list_users, methods=["GET"]),
     Route("/api/admin/users", endpoint=api_admin_create_user, methods=["POST"]),
     Route("/api/admin/users/{user_id}/role", endpoint=api_admin_update_role, methods=["PATCH"]),

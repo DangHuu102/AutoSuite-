@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>AutoSuite — Chuyển đổi PDF, Word &amp; OCR tốc độ cao</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%232563eb'/%3E%3Cpath d='M10 11h10l6 6v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z' fill='%23fff'/%3E%3Cpath d='M20 11v6h6' fill='%2393c5fd'/%3E%3Cpath d='M12 21h10M12 17h6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=27">
+  <link rel="stylesheet" href="/static/styles.css?v=28">
 </head>
 <body>
   <div id="drag-overlay" class="drag-overlay" hidden aria-hidden="true">
@@ -1320,6 +1320,39 @@
           </div>
         </details>
 
+        <details id="drawer-admin-ai" class="drawer smtp-drawer">
+          <summary class="drawer-summary">
+            <span>✨ Cấu hình Trợ lý AI trực tuyến (Gemini / Groq / OpenAI)</span>
+            <span id="admin-ai-status" class="role-badge">Chế độ cục bộ</span>
+          </summary>
+          <div class="drawer-body">
+            <div class="ai-preset-row">
+              <span class="muted-meta">Điền nhanh nhà cung cấp:</span>
+              <button type="button" class="btn-mini ai-preset-btn" data-ai-preset-url="https://generativelanguage.googleapis.com/v1beta/openai" data-ai-preset-model="gemini-2.5-flash">Google Gemini</button>
+              <button type="button" class="btn-mini ai-preset-btn" data-ai-preset-url="https://api.groq.com/openai/v1" data-ai-preset-model="llama-3.3-70b-versatile">Groq (Miễn phí nhanh)</button>
+              <button type="button" class="btn-mini ai-preset-btn" data-ai-preset-url="https://api.openai.com/v1" data-ai-preset-model="gpt-4o-mini">OpenAI</button>
+            </div>
+            <form id="form-admin-ai" class="smtp-form" novalidate>
+              <div class="admin-create-grid">
+                <input type="url" id="ai-cfg-base-url" placeholder="Base URL (https://...)" maxlength="240" autocomplete="off">
+                <input type="text" id="ai-cfg-model" placeholder="Tên model (vd: gemini-2.5-flash)" maxlength="100" autocomplete="off">
+                <input type="password" id="ai-cfg-api-key" placeholder="API Key (được mã hóa an toàn trong DB)" maxlength="300" autocomplete="new-password">
+              </div>
+              <div class="smtp-actions-row">
+                <button type="submit" id="btn-save-ai-cfg" class="btn btn-cobalt btn-admin-create">💾 Lưu cấu hình AI</button>
+                <div class="smtp-test-group">
+                  <button type="button" id="btn-test-ai-cfg" class="btn-mini">⚡ Kiểm tra kết nối</button>
+                  <button type="button" id="btn-clear-ai-cfg" class="btn-mini danger-text" hidden>🗑 Xóa key</button>
+                </div>
+              </div>
+              <div id="admin-ai-msg" class="alert" hidden></div>
+              <p class="smtp-guide">
+                <strong>Bảo mật:</strong> API Key được mã hóa trước khi lưu vào cơ sở dữ liệu máy chủ. Khi gắn key (VD: Gemini hoặc Groq miễn phí), Trợ lý AI sẽ trả lời tự nhiên mọi câu hỏi &amp; phân tích tài liệu sâu hơn.
+              </p>
+            </form>
+          </div>
+        </details>
+
         <form id="form-admin-create-user" class="admin-create-form" novalidate>
           <div class="admin-create-grid">
             <input type="text" id="admin-new-username" placeholder="Tên đăng nhập (VD: nhanvien1)" maxlength="40" autocomplete="off" required>
@@ -1399,7 +1432,8 @@
 
       <div id="fchat-chips" class="fchat-chips">
         <button type="button" class="doc-chat-chip fchat-chip" data-fprompt="Hướng dẫn chuyển Word sang PDF nhanh nhất?">Word → PDF</button>
-        <button type="button" class="doc-chat-chip fchat-chip" data-fprompt="Làm sao chuyển ảnh chụp sang PDF tìm kiếm chữ được?">Ảnh OCR</button>
+        <button type="button" class="doc-chat-chip fchat-chip" data-fprompt="Làm sao ký tên điện tử lên PDF?">Ký PDF</button>
+        <button type="button" class="doc-chat-chip fchat-chip" data-fprompt="Chuyển PDF sang Excel kiểu gì?">PDF → Excel</button>
         <button type="button" class="doc-chat-chip fchat-chip" data-fprompt="Tóm tắt 5 ý chính quan trọng nhất trong tài liệu này.">Tóm tắt tệp</button>
       </div>
 
@@ -1424,6 +1458,6 @@
     </button>
   </div>
 
-  <script src="/static/app.js?v=27" defer></script>
+  <script src="/static/app.js?v=28" defer></script>
 </body>
 </html>

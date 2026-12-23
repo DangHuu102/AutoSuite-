@@ -31,6 +31,65 @@ from .ai_filter import OLLAMA_BASE_URL, list_local_models
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
 
+_CLOUD_AI_LOCK = threading.Lock()
+_CLOUD_AI_OVERRIDE: dict[str, str] = {"api_key": "", "base_url": "", "model": ""}
+
+
+def set_cloud_ai_override(
+    *, api_key: str = "", base_url: str = "", model: str = ""
+) -> None:
+    """Update runtime Cloud AI credentials synced from encrypted SQLite Admin settings."""
+    with _CLOUD_AI_LOCK:
+        _CLOUD_AI_OVERRIDE["api_key"] = (api_key or "").strip()
+        _CLOUD_AI_OVERRIDE["base_url"] = (base_url or "").strip()
+        _CLOUD_AI_OVERRIDE["model"] = (model or "").strip()
+
+
+def _get_effective_cloud_ai() -> tuple[str, str, str]:
+    """Return (api_key, chat_url, model) preferring Admin DB override, then env vars."""
+    with _CLOUD_AI_LOCK:
+        ov_key = _CLOUD_AI_OVERRIDE["api_key"]
+        ov_base = _CLOUD_AI_OVERRIDE["base_url"]
+        ov_model = _CLOUD_AI_OVERRIDE["model"]
+
+    api_key = ov_key or os.environ.get("OPENAI_API_KEY", "").strip()
+    raw_base = (
+        ov_base
+        or os.environ.get("OFFICEFLOW_OPENAI_BASE_URL", "").strip()
+        or os.environ.get("OPENAI_BASE_URL", "").strip()
+    ).rstrip("/")
+    if not raw_base:
+        chat_url = OPENAI_CHAT_URL
+    elif raw_base.endswith("/chat/completions"):
+        chat_url = raw_base
+    else:
+        chat_url = f"{raw_base}/chat/completions"
+
+    model = (
+        ov_model
+        or os.environ.get("OFFICEFLOW_OPENAI_MODEL", "").strip()
+        or DEFAULT_OPENAI_MODEL
+    )
+    return api_key, chat_url, model
+
+
+def _guard_repetition_stream(token_iter: Iterator[str]) -> Iterator[str]:
+    """Stop degenerate LLM word/phrase repetition loops in real time."""
+    accumulated = ""
+    tail_loop_re = re.compile(r"(.{6,140}?)(?:\s*\1){2,}$", re.DOTALL)
+    word_loop_re = re.compile(r"(?:\b(\S{2,24})\b(?:\s+\1\b){4,})$", re.IGNORECASE)
+
+    for raw_delta in token_iter:
+        if not raw_delta:
+            continue
+        candidate = accumulated + raw_delta
+        window = candidate[-600:]
+        if len(window) >= 24 and (tail_loop_re.search(window) or word_loop_re.search(window)):
+            # Degenerate repetition detected — stop emitting further repeated tokens
+            break
+        accumulated = candidate[-1200:]
+        yield raw_delta
+
 MAX_PAGES_INDEXED = 80
 MAX_CHARS_PER_PAGE = 4000
 MAX_CONTEXT_CHARS = 6500
@@ -510,15 +569,15 @@ def detect_chat_backend() -> dict[str, Any]:
         if not preferred_ollama:
             preferred_ollama = ollama_models[0]
 
-    openai_ready = bool(os.environ.get("OPENAI_API_KEY", "").strip())
-    default_openai = os.environ.get("OFFICEFLOW_OPENAI_MODEL", DEFAULT_OPENAI_MODEL).strip() or "gpt-4o-mini"
+    api_key, _chat_url, default_openai = _get_effective_cloud_ai()
+    openai_ready = bool(api_key)
 
     if preferred_ollama:
         active_mode = "ollama"
         label = f"Ollama cục bộ ({preferred_ollama})"
     elif openai_ready:
         active_mode = "openai"
-        label = f"OpenAI API ({default_openai})"
+        label = f"Trợ lý AI Cloud ({default_openai})"
     else:
         active_mode = "instant_local"
         label = "Trích xuất nhanh cục bộ (không cần bật AI)"
@@ -603,10 +662,15 @@ def _instant_local_answer(
         )
 
     lines_by_page: list[tuple[int, str]] = []
+    seen_all_norm: set[str] = set()
     for pg in selected_pages:
         for raw_line in pg.text.splitlines():
             clean = " ".join(raw_line.split()).strip()
             if len(clean) >= 6:
+                norm_key = _fold_ascii(clean)[:72]
+                if norm_key in seen_all_norm:
+                    continue
+                seen_all_norm.add(norm_key)
                 lines_by_page.append((pg.page_num, clean))
 
     if _FIGURES_INTENT_RE.search(question):
@@ -697,7 +761,10 @@ def _stream_ollama(
             "think": False,
             "keep_alive": "10m",
             "options": {
-                "temperature": 0.2,
+                "temperature": 0.3,
+                "top_p": 0.9,
+                "repeat_penalty": 1.18,
+                "repeat_last_n": 128,
                 "num_predict": 512,
                 "num_ctx": _resolve_ollama_num_ctx(),
             },
@@ -732,37 +799,32 @@ def _stream_ollama(
 
 def _resolve_openai_chat_url() -> str:
     """Support OpenAI and any OpenAI-compatible API (Gemini, Groq, OpenRouter, DeepSeek)."""
-    base = (
-        os.environ.get("OFFICEFLOW_OPENAI_BASE_URL")
-        or os.environ.get("OPENAI_BASE_URL")
-        or ""
-    ).strip().rstrip("/")
-    if not base:
-        return OPENAI_CHAT_URL
-    if base.endswith("/chat/completions"):
-        return base
-    return f"{base}/chat/completions"
+    _, chat_url, _ = _get_effective_cloud_ai()
+    return chat_url
 
 
 def _stream_openai(
     model: str, messages: list[dict[str, str]], timeout: float = 90.0
 ) -> Iterator[str]:
-    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    api_key, chat_url, effective_model = _get_effective_cloud_ai()
     if not api_key:
-        raise RuntimeError("Chưa cấu hình OPENAI_API_KEY trên máy chủ.")
+        raise RuntimeError("Chưa cấu hình API Key cho Trợ lý AI trên máy chủ.")
+    use_model = (model or "").strip() or effective_model
     trimmed = _trim_messages_to_budget(messages)
-    payload = json.dumps(
-        {
-            "model": model,
-            "messages": trimmed,
-            "stream": True,
-            "temperature": 0.2,
-            "max_tokens": 512,
-        },
-        ensure_ascii=False,
-    ).encode("utf-8")
+    req_body: dict[str, Any] = {
+        "model": use_model,
+        "messages": trimmed,
+        "stream": True,
+        "temperature": 0.3,
+        "max_tokens": 512,
+    }
+    # Add anti-repetition penalties on endpoints that support OpenAI penalties cleanly
+    if "generativelanguage.googleapis.com" not in chat_url.lower():
+        req_body["frequency_penalty"] = 0.35
+        req_body["presence_penalty"] = 0.2
+    payload = json.dumps(req_body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
-        _resolve_openai_chat_url(),
+        chat_url,
         data=payload,
         headers={
             "Content-Type": "application/json",
@@ -785,12 +847,68 @@ def _stream_openai(
             except json.JSONDecodeError:
                 continue
             if chunk.get("error"):
-                raise RuntimeError("OpenAI API báo lỗi khi sinh câu trả lời.")
+                raise RuntimeError("API AI báo lỗi khi sinh câu trả lời.")
             choices = chunk.get("choices") or []
             if choices:
                 delta = (choices[0].get("delta") or {}).get("content") or ""
                 if delta:
                     yield delta
+
+
+def test_cloud_ai_connection(
+    *, api_key: str, base_url: str, model: str, timeout: float = 15.0
+) -> str:
+    """Verify Cloud AI credentials with a minimal non-streaming ping."""
+    clean_key = (api_key or "").strip()
+    if not clean_key:
+        raise RuntimeError("Chưa có API Key để kiểm tra kết nối.")
+    raw_base = (base_url or "").strip().rstrip("/")
+    if not raw_base:
+        chat_url = OPENAI_CHAT_URL
+    elif raw_base.endswith("/chat/completions"):
+        chat_url = raw_base
+    else:
+        chat_url = f"{raw_base}/chat/completions"
+    use_model = (model or "").strip() or DEFAULT_OPENAI_MODEL
+    payload = json.dumps(
+        {
+            "model": use_model,
+            "messages": [{"role": "user", "content": "Reply with OK"}],
+            "max_tokens": 12,
+            "temperature": 0.0,
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        chat_url,
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {clean_key}",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    opener = urllib.request.build_opener(_RejectRedirects())
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            data = json.loads(raw)
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:200]
+        except Exception:
+            pass
+        raise RuntimeError(f"Máy chủ AI trả lỗi HTTP {exc.code}: {detail or exc.reason}") from exc
+    except Exception as exc:
+        raise RuntimeError(f"Không kết nối được tới máy chủ AI: {exc}") from exc
+
+    choices = data.get("choices") or []
+    if not choices:
+        raise RuntimeError("Máy chủ AI không trả về phản hồi hợp lệ.")
+    reply = str((choices[0].get("message") or {}).get("content") or "").strip()
+    return f"Kết nối thành công tới {use_model}! ({reply[:40] or 'OK'})"
 
 
 def stream_document_answer(
@@ -847,7 +965,7 @@ def stream_document_answer(
         def _ollama_with_fallback() -> Iterator[str]:
             yielded_any = False
             try:
-                for tok in _stream_ollama(model, messages):
+                for tok in _guard_repetition_stream(_stream_ollama(model, messages)):
                     yielded_any = True
                     yield tok
             except Exception:
@@ -900,7 +1018,7 @@ def stream_document_answer(
         def _openai_with_fallback() -> Iterator[str]:
             yielded_any = False
             try:
-                for tok in _stream_openai(model, messages):
+                for tok in _guard_repetition_stream(_stream_openai(model, messages)):
                     yielded_any = True
                     yield tok
             except Exception:
@@ -1195,9 +1313,13 @@ def stream_assistant_reply(
         )
 
     if pages:
+        api_key_eff, _, _ = _get_effective_cloud_ai()
         auto_consent = bool(
-            os.environ.get("OPENAI_API_KEY", "").strip()
-            and os.environ.get("OFFICEFLOW_CLOUD_AI_AUTO", "").strip().lower() in {"1", "true", "yes"}
+            api_key_eff
+            and (
+                os.environ.get("OFFICEFLOW_CLOUD_AI_AUTO", "").strip().lower() in {"1", "true", "yes"}
+                or bool(_CLOUD_AI_OVERRIDE["api_key"])
+            )
         )
         return stream_document_answer(
             doc_name=doc_name or "tai-lieu",
@@ -1232,7 +1354,7 @@ def stream_assistant_reply(
         def _gen_cloud() -> Iterator[str]:
             yielded = False
             try:
-                for tok in _stream_openai(model, messages, timeout=25.0):
+                for tok in _guard_repetition_stream(_stream_openai(model, messages, timeout=25.0)):
                     yielded = True
                     yield tok
             except Exception:
@@ -1266,7 +1388,7 @@ def stream_assistant_reply(
             def _gen() -> Iterator[str]:
                 yielded = False
                 try:
-                    for tok in _stream_ollama(model, messages, timeout=18.0):
+                    for tok in _guard_repetition_stream(_stream_ollama(model, messages, timeout=18.0)):
                         yielded = True
                         yield tok
                 except Exception:

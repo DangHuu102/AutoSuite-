@@ -3271,6 +3271,16 @@ html[data-theme="dark"] .admin-table th {
   border-color: #334155;
 }
 
+html[data-theme="dark"] .drawer[open] .drawer-summary {
+  background: #1e293b;
+  color: #f1f5f9;
+  border-bottom-color: #334155;
+}
+
+html[data-theme="dark"] .smtp-drawer {
+  border-color: #334155;
+}
+
 html[data-theme="dark"] .admin-table td {
   border-color: #334155;
   color: #e2e8f0;
@@ -4655,6 +4665,14 @@ html[data-theme="dark"] .history-fmt.xlsx {
 html[data-theme="dark"] .history-fmt.img {
   background: #4c0519;
   color: #fecdd3;
+}
+
+.ai-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin-bottom: 0.65rem;
 }
 
 @media (max-width: 680px) {

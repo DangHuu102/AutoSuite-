@@ -1168,6 +1168,98 @@ class AuthService:
             "email_otp_required": self.get_security_settings()["email_otp_required"],
         }
 
+    def get_ai_runtime_credentials(self) -> dict[str, str]:
+        """Return decrypted Cloud AI settings (DB override -> env fallback) for internal backend use."""
+        raw_enc = self.repo.get_setting("ai_api_key", "").strip()
+        db_key = ""
+        if raw_enc:
+            try:
+                db_key = self.tokens.decrypt_secret(raw_enc).strip()
+            except Exception:
+                db_key = ""
+        env_key = os.environ.get("OPENAI_API_KEY", "").strip()
+        api_key = db_key or env_key
+
+        db_base = self.repo.get_setting("ai_base_url", "").strip()
+        env_base = (
+            os.environ.get("OFFICEFLOW_OPENAI_BASE_URL", "").strip()
+            or os.environ.get("OPENAI_BASE_URL", "").strip()
+        )
+        base_url = db_base or env_base or "https://api.openai.com/v1"
+
+        db_model = self.repo.get_setting("ai_model", "").strip()
+        env_model = os.environ.get("OFFICEFLOW_OPENAI_MODEL", "").strip()
+        model = db_model or env_model or "gpt-4o-mini"
+
+        source = "admin_db" if db_key else ("env" if env_key else "none")
+        return {
+            "api_key": api_key,
+            "base_url": base_url,
+            "model": model,
+            "source": source,
+            "has_db_key": "1" if db_key else "0",
+        }
+
+    def get_ai_config_safe(self) -> dict[str, Any]:
+        """Return safe non-secret summary of Cloud AI config for Admin UI."""
+        creds = self.get_ai_runtime_credentials()
+        key = creds["api_key"]
+        masked = ""
+        if key:
+            masked = f"{key[:4]}…{key[-4:]}" if len(key) > 10 else "••••••••"
+        return {
+            "configured": bool(key),
+            "base_url": creds["base_url"],
+            "model": creds["model"],
+            "api_key_masked": masked,
+            "source": creds["source"],
+        }
+
+    def update_ai_config(
+        self,
+        *,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        """Save encrypted Cloud AI key + validated HTTPS base URL + model name."""
+        import ipaddress
+        from urllib.parse import urlparse
+
+        if base_url is not None:
+            clean_url = base_url.strip()[:240]
+            if clean_url:
+                parsed = urlparse(clean_url)
+                host = (parsed.hostname or "").strip().lower()
+                if parsed.scheme != "https" or not host:
+                    raise ValidationError("Base URL của Cloud AI phải dùng giao thức https:// hợp lệ.")
+                if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
+                    raise ValidationError("Base URL Cloud AI không được trỏ vào địa chỉ nội bộ.")
+                try:
+                    ip_obj = ipaddress.ip_address(host)
+                    if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved:
+                        raise ValidationError("Base URL Cloud AI không được trỏ vào IP nội bộ.")
+                except ValueError:
+                    pass
+                self.repo.set_setting("ai_base_url", clean_url.rstrip("/"))
+            else:
+                self.repo.set_setting("ai_base_url", "")
+
+        if model is not None:
+            clean_model = model.strip()[:100]
+            self.repo.set_setting("ai_model", clean_model)
+
+        if api_key is not None:
+            raw_key = api_key.strip()
+            if raw_key == "__CLEAR__":
+                self.repo.set_setting("ai_api_key", "")
+            elif raw_key:
+                if len(raw_key) < 8 or len(raw_key) > 300:
+                    raise ValidationError("API Key không hợp lệ (cần từ 8 đến 300 ký tự).")
+                self.repo.set_setting("ai_api_key", self.tokens.encrypt_secret(raw_key))
+
+        return self.get_ai_config_safe()
+
     def request_email_otp(
         self,
         email: str,

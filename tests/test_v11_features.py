@@ -369,6 +369,86 @@ class TestV11Features(unittest.TestCase):
         f2 = _instant_help_answer("còn ngày mai thì sao", history=[{"role": "assistant", "content": f1}])
         self.assertNotEqual(f1, f2)
 
+    def test_v112_repetition_guard_and_encrypted_admin_ai_config(self) -> None:
+        from unittest.mock import patch
+        from officeflow import doc_chat
+
+        # 1) Streaming repetition guard halts degenerate loops while preserving normal text
+        normal = "".join(doc_chat._guard_repetition_stream(iter(["Xin ", "chào ", "bạn ", "AutoSuite!"])))
+        self.assertEqual(normal, "Xin chào bạn AutoSuite!")
+
+        loop_tokens = ["Tài liệu này "] + ["bị lặp từ "] * 12
+        guarded = "".join(doc_chat._guard_repetition_stream(iter(loop_tokens)))
+        self.assertLess(guarded.count("bị lặp từ"), 5, f"Loop not halted: {guarded}")
+
+        # 2) Extractive local answer deduplicates repeated lines across pages
+        pages = [
+            doc_chat.PageChunk(1, "Tong gia tri hop dong: 120.000.000 VND\nTong gia tri hop dong: 120.000.000 VND"),
+            doc_chat.PageChunk(2, "Tong gia tri hop dong: 120.000.000 VND\nNgay ky: 12/05/2026"),
+        ]
+        ans = doc_chat._instant_local_answer("hd.pdf", pages, pages, "so tien va ngay ky")
+        self.assertEqual(ans.count("120.000.000 VND"), 1)
+
+        # 3) Admin Cloud AI config API: RBAC + SSRF guard + encrypted at rest + runtime sync
+        r_guest = _asgi("GET", "/api/admin/ai")
+        self.assertEqual(r_guest.status_code, 401)
+
+        r_login = _asgi(
+            "POST",
+            "/api/auth/login",
+            json_body={"identifier": "admin", "password": "Admin@123", "remember": True},
+        )
+        cookie = r_login.headers.get("set-cookie", "").split(";", 1)[0]
+
+        # Reject private/local SSRF base URL
+        r_ssrf = _asgi(
+            "PATCH",
+            "/api/admin/ai",
+            headers={"cookie": cookie},
+            json_body={"base_url": "http://127.0.0.1:8080/v1", "api_key": "sk-test-secret-9999"},
+        )
+        self.assertEqual(r_ssrf.status_code, 400)
+
+        # Save valid HTTPS Gemini config and confirm encrypted storage in SQLite
+        secret_key = "AIzaSyTestEncryptedKey1234567890"
+        r_save = _asgi(
+            "PATCH",
+            "/api/admin/ai",
+            headers={"cookie": cookie},
+            json_body={
+                "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                "model": "gemini-2.5-flash",
+                "api_key": secret_key,
+            },
+        )
+        self.assertEqual(r_save.status_code, 200, r_save.text)
+        ai_data = r_save.json()["ai"]
+        self.assertTrue(ai_data["configured"])
+        self.assertEqual(ai_data["model"], "gemini-2.5-flash")
+        self.assertNotIn(secret_key, r_save.text)
+
+        raw_db_val = self.repo.get_setting("ai_api_key", "")
+        self.assertTrue(raw_db_val.startswith("enc1$"), f"Key must be encrypted at rest, got {raw_db_val[:12]}")
+        self.assertNotIn(secret_key, raw_db_val)
+
+        # Runtime backend detects configured key & test endpoint succeeds when mocked
+        self.assertTrue(doc_chat.detect_chat_backend()["openai_ready"])
+        with patch("officeflow.doc_chat.test_cloud_ai_connection", return_value="Kết nối thành công tới gemini-2.5-flash!"):
+            r_test = _asgi("POST", "/api/admin/ai/test", headers={"cookie": cookie})
+            self.assertEqual(r_test.status_code, 200, r_test.text)
+            self.assertIn("thành công", r_test.json()["message"])
+
+        # Clear key cleanly
+        r_clr = _asgi(
+            "PATCH",
+            "/api/admin/ai",
+            headers={"cookie": cookie},
+            json_body={"api_key": "__CLEAR__"},
+        )
+        self.assertEqual(r_clr.status_code, 200)
+        self.assertEqual(self.repo.get_setting("ai_api_key", ""), "")
+        doc_chat.set_cloud_ai_override(api_key="", base_url="", model="")
+
 
 if __name__ == "__main__":
     unittest.main()

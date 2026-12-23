@@ -191,6 +191,15 @@
     btnSaveSmtp: $("btn-save-smtp"),
     btnTestSmtp: $("btn-test-smtp"),
     adminSmtpMsg: $("admin-smtp-msg"),
+    adminAiStatus: $("admin-ai-status"),
+    formAdminAi: $("form-admin-ai"),
+    aiCfgBaseUrl: $("ai-cfg-base-url"),
+    aiCfgModel: $("ai-cfg-model"),
+    aiCfgApiKey: $("ai-cfg-api-key"),
+    btnSaveAiCfg: $("btn-save-ai-cfg"),
+    btnTestAiCfg: $("btn-test-ai-cfg"),
+    btnClearAiCfg: $("btn-clear-ai-cfg"),
+    adminAiMsg: $("admin-ai-msg"),
     btnRefreshAdmin: $("btn-refresh-admin"),
     formAdminCreateUser: $("form-admin-create-user"),
     adminNewUsername: $("admin-new-username"),
@@ -3864,9 +3873,9 @@
           if (st.ocr_ready) eng.push("OCR");
           if (st.heic_ready) eng.push("HEIC");
           els.statEngines.textContent = eng.join(" · ") || "Cơ bản";
-          els.statAiSub.textContent = st.ollama_running
+          els.statAiSub.textContent = st.ollama_running || st.cloud_ai_configured
             ? "Trợ lý AI: Đang hoạt động"
-            : "AI trích xuất nhanh";
+            : "AI hướng dẫn & trích xuất nhanh";
           if (st.settings) {
             if (els.chkAdminRequireAuth) els.chkAdminRequireAuth.checked = Boolean(st.settings.require_auth);
             if (els.chkAdminAllowReg) els.chkAdminAllowReg.checked = Boolean(st.settings.allow_registration);
@@ -3893,6 +3902,29 @@
           if (els.adminSmtpStatus) {
             els.adminSmtpStatus.textContent = smtp.configured ? "✓ Đã sẵn sàng" : "Chưa cấu hình";
             els.adminSmtpStatus.className = smtp.configured ? "role-badge ok" : "role-badge";
+          }
+        })
+        .catch(() => {});
+
+      // Load Admin Cloud AI config (masked API key)
+      fetch("/api/admin/ai", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((ai) => {
+          if (!ai) return;
+          if (els.aiCfgBaseUrl) els.aiCfgBaseUrl.value = ai.base_url || "https://api.openai.com/v1";
+          if (els.aiCfgModel) els.aiCfgModel.value = ai.model || "gpt-4o-mini";
+          if (els.aiCfgApiKey) {
+            els.aiCfgApiKey.value = "";
+            els.aiCfgApiKey.placeholder = ai.configured
+              ? `${ai.api_key_masked || "••••••••"} (Đã lưu — để trống nếu giữ nguyên)`
+              : "API Key (được mã hóa an toàn trong DB)";
+          }
+          if (els.btnClearAiCfg) els.btnClearAiCfg.hidden = ai.source !== "admin_db";
+          if (els.adminAiStatus) {
+            els.adminAiStatus.textContent = ai.configured
+              ? `✓ Đã kết nối (${ai.model || "AI"})`
+              : "Chế độ cục bộ";
+            els.adminAiStatus.className = ai.configured ? "role-badge ok" : "role-badge";
           }
         })
         .catch(() => {});
@@ -4610,6 +4642,120 @@
       } finally {
         els.btnTestSmtp.disabled = false;
         els.btnTestSmtp.textContent = "✉ Gửi mail thử";
+      }
+    });
+  }
+
+  document.querySelectorAll(".ai-preset-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (els.aiCfgBaseUrl) els.aiCfgBaseUrl.value = btn.dataset.aiPresetUrl || "";
+      if (els.aiCfgModel) els.aiCfgModel.value = btn.dataset.aiPresetModel || "";
+      if (els.aiCfgApiKey) els.aiCfgApiKey.focus();
+      showToast(`Đã điền sẵn cấu hình ${btn.textContent}. Hãy dán API Key rồi bấm Lưu.`);
+    });
+  });
+
+  if (els.formAdminAi) {
+    els.formAdminAi.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      if (els.adminAiMsg) els.adminAiMsg.hidden = true;
+      if (els.btnSaveAiCfg) els.btnSaveAiCfg.disabled = true;
+      try {
+        const payload = {
+          base_url: (els.aiCfgBaseUrl && els.aiCfgBaseUrl.value || "").trim(),
+          model: (els.aiCfgModel && els.aiCfgModel.value || "").trim(),
+        };
+        if (els.aiCfgApiKey && els.aiCfgApiKey.value.trim()) {
+          payload.api_key = els.aiCfgApiKey.value.trim();
+        }
+        const res = await fetch("/api/admin/ai", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (els.adminAiMsg) els.adminAiMsg.hidden = false;
+        if (!res.ok) {
+          if (els.adminAiMsg) {
+            els.adminAiMsg.className = "alert alert-error";
+            els.adminAiMsg.textContent = data.error || "Không lưu được cấu hình AI.";
+          }
+        } else {
+          if (els.adminAiMsg) {
+            els.adminAiMsg.className = "alert alert-success";
+            els.adminAiMsg.textContent = data.ai && data.ai.configured
+              ? "✓ Đã mã hóa & lưu cấu hình Trợ lý AI! Hãy bấm 'Kiểm tra kết nối' để xác nhận."
+              : "Đã lưu cấu hình AI (chưa có API Key — chatbot vẫn dùng chế độ hướng dẫn & đọc tệp cục bộ).";
+          }
+          if (els.aiCfgApiKey) els.aiCfgApiKey.value = "";
+          await syncCapabilities();
+          loadAdminScreen();
+        }
+      } catch (_) {
+        if (els.adminAiMsg) {
+          els.adminAiMsg.hidden = false;
+          els.adminAiMsg.className = "alert alert-error";
+          els.adminAiMsg.textContent = "Lỗi kết nối máy chủ khi lưu cấu hình AI.";
+        }
+      } finally {
+        if (els.btnSaveAiCfg) els.btnSaveAiCfg.disabled = false;
+      }
+    });
+  }
+
+  if (els.btnTestAiCfg) {
+    els.btnTestAiCfg.addEventListener("click", async () => {
+      if (els.adminAiMsg) els.adminAiMsg.hidden = true;
+      els.btnTestAiCfg.disabled = true;
+      els.btnTestAiCfg.textContent = "Đang kiểm tra…";
+      try {
+        const res = await fetch("/api/admin/ai/test", { method: "POST" });
+        const data = await res.json();
+        if (els.adminAiMsg) els.adminAiMsg.hidden = false;
+        if (!res.ok) {
+          if (els.adminAiMsg) {
+            els.adminAiMsg.className = "alert alert-error";
+            els.adminAiMsg.textContent = data.error || "Kiểm tra kết nối AI thất bại.";
+          }
+        } else {
+          if (els.adminAiMsg) {
+            els.adminAiMsg.className = "alert alert-success";
+            els.adminAiMsg.textContent = `✓ ${data.message || "Kết nối Trợ lý AI thành công!"}`;
+          }
+          showToast("✓ Kết nối Trợ lý AI thành công!");
+        }
+      } catch (_) {
+        if (els.adminAiMsg) {
+          els.adminAiMsg.hidden = false;
+          els.adminAiMsg.className = "alert alert-error";
+          els.adminAiMsg.textContent = "Lỗi kết nối máy chủ khi kiểm tra AI.";
+        }
+      } finally {
+        els.btnTestAiCfg.disabled = false;
+        els.btnTestAiCfg.textContent = "⚡ Kiểm tra kết nối";
+      }
+    });
+  }
+
+  if (els.btnClearAiCfg) {
+    els.btnClearAiCfg.addEventListener("click", async () => {
+      if (!window.confirm("Bạn chắc chắn muốn xóa API Key AI đang lưu trong máy chủ?")) return;
+      els.btnClearAiCfg.disabled = true;
+      try {
+        const res = await fetch("/api/admin/ai", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ api_key: "__CLEAR__" }),
+        });
+        if (res.ok) {
+          showToast("Đã xóa API Key AI khỏi cơ sở dữ liệu.");
+          await syncCapabilities();
+          loadAdminScreen();
+        }
+      } catch (_) {
+        showToast("Không xóa được API Key AI.", true);
+      } finally {
+        els.btnClearAiCfg.disabled = false;
       }
     });
   }

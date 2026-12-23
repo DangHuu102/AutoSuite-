@@ -16,6 +16,7 @@
 
   const MIME_PDF = "application/pdf";
   const MIME_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  const MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   const MIME_PNG = "image/png";
   const MIME_JPEG = "image/jpeg";
 
@@ -305,6 +306,13 @@
     progressCounter: $("progress-counter"),
     btnCancelJob: $("btn-cancel-job"),
     downloadIssues: $("download-issues-box"),
+    batchOutcomeStrip: $("batch-outcome-strip"),
+    outStatTotal: $("out-stat-total"),
+    outStatOk: $("out-stat-ok"),
+    outStatFailWrap: $("out-stat-fail-wrap"),
+    outStatFail: $("out-stat-fail"),
+    outStatSkipWrap: $("out-stat-skip-wrap"),
+    outStatSkip: $("out-stat-skip"),
     emptyCard: $("download-empty-card"),
     btnRetryKeepFiles: $("btn-retry-keep-files"),
     btnRetryEmpty: $("btn-retry-from-empty"),
@@ -363,6 +371,8 @@
     aiConsentWrap: $("ai-cloud-consent-wrap"),
     aiConsent: $("ai-cloud-consent"),
     aiPrompt: $("ai-filter-prompt"),
+    aiReviewConfirmWrap: $("ai-review-confirm-wrap"),
+    chkAiReviewed: $("chk-ai-reviewed"),
     btnRunAi: $("btn-run-ai"),
     btnApplyAiNames: $("btn-apply-ai-names"),
     aiResultsList: $("ai-results-list"),
@@ -370,6 +380,7 @@
     downloadReportLinks: $("download-report-links"),
     chkAdminAdvancedTools: $("chk-admin-advanced-tools"),
     btnConvertAnother: $("btn-convert-another"),
+    btnDiscardTemp: $("btn-discard-temp"),
     linkReportCsv: $("link-report-csv"),
     linkReportJson: $("link-report-json"),
     brandHome: $("brand-home"),
@@ -1222,6 +1233,44 @@
     els.stagedFileList.innerHTML = "";
     let pageSerial = 0;
 
+    // FR-004 / FR-005: Preview collision-safe proposed output filenames before converting
+    const reservedOutNames = new Set();
+    const computeProposedOut = (fileName, kind) => {
+      const ext0 = getExt(fileName);
+      const rawStem = cleanStemClient(stripExt(fileName, ext0) || "tai-lieu");
+      if (route.mergeImages && kind === "image") {
+        const merged = cleanStemClient(stripExt(els.inputMergedName.value || "Anh-gop.pdf", ".pdf"));
+        return { name: `${merged}.pdf`, isDup: false };
+      }
+      if (route.pdfOperation === "merge_pdf") {
+        const merged = cleanStemClient(stripExt(els.inputMergedName.value || "PDF-gop.pdf", ".pdf"));
+        return { name: `${merged}.pdf`, isDup: false };
+      }
+      let baseOut = `${rawStem}.pdf`;
+      if (route.targetFormat === "docx") baseOut = `${rawStem}.docx`;
+      else if (route.targetFormat === "xlsx" || route.pdfOperation === "pdf_to_xlsx") baseOut = `${rawStem}.xlsx`;
+      else if (route.targetFormat === "img" || route.pdfOperation === "pdf_to_img") {
+        baseOut = `${rawStem}-trang-1.${state.imageFormat === "jpg" ? "jpg" : "png"}`;
+      } else if (route.pdfOperation === "compress_pdf") baseOut = `${rawStem}-nen.pdf`;
+      else if (route.pdfOperation === "protect_pdf") baseOut = `${rawStem}-khoa.pdf`;
+      else if (route.pdfOperation === "unlock_pdf") baseOut = `${rawStem}-mo-khoa.pdf`;
+      else if (route.pdfOperation === "watermark_pdf") baseOut = `${rawStem}-dong-dau.pdf`;
+      else if (route.pdfOperation === "sign_pdf") baseOut = `${rawStem}-da-ky.pdf`;
+
+      const outExt = getExt(baseOut) || ".pdf";
+      const outStem = stripExt(baseOut, outExt);
+      let cand = baseOut;
+      let serial = 1;
+      let isDup = false;
+      while (reservedOutNames.has(cand.toLowerCase())) {
+        cand = `${outStem} (${serial})${outExt}`;
+        serial++;
+        isDup = true;
+      }
+      reservedOutNames.add(cand.toLowerCase());
+      return { name: cand, isDup };
+    };
+
     route.inspectedItems.forEach((item, index) => {
       const { file, kind, eligible, reason } = item;
       const ext = getExt(file.name);
@@ -1304,6 +1353,20 @@
         errSpan.className = "file-error-pill";
         errSpan.textContent = reason;
         nameCol.appendChild(errSpan);
+      } else if (eligible) {
+        const prop = computeProposedOut(file.name, kind);
+        const propDiv = document.createElement("div");
+        propDiv.className = "file-proposed-line";
+        const arrowSpan = document.createElement("span");
+        arrowSpan.textContent = `→ Dự kiến: ${prop.name}`;
+        propDiv.appendChild(arrowSpan);
+        if (prop.isDup) {
+          const dupBadge = document.createElement("span");
+          dupBadge.className = "file-dup-badge";
+          dupBadge.textContent = "Trùng tên — tự đổi hậu tố";
+          propDiv.appendChild(dupBadge);
+        }
+        nameCol.appendChild(propDiv);
       }
       left.appendChild(nameCol);
 
@@ -1418,7 +1481,7 @@
       !inspected.fatalInvalid &&
       !inspected.route.switchSuggestion &&
       !inspected.route.allowReorder &&
-      !["split_pdf", "protect_pdf", "unlock_pdf", "watermark_pdf"].includes(
+      !["split_pdf", "protect_pdf", "unlock_pdf", "watermark_pdf", "sign_pdf"].includes(
         inspected.route.pdfOperation
       );
     if (shouldAutostart) {
@@ -1893,12 +1956,17 @@
       fallbackLink.click();
       return;
     }
-    const ext = getExt(suggestedName) || (targetFmt === "docx" ? ".docx" : targetFmt === "img" ? ".png" : ".pdf");
+    const ext =
+      getExt(suggestedName) ||
+      (targetFmt === "docx" ? ".docx" : targetFmt === "xlsx" ? ".xlsx" : targetFmt === "img" ? ".png" : ".pdf");
     let mime = MIME_PDF;
     let desc = "Tài liệu PDF (.pdf)";
     if (ext === ".docx") {
       mime = MIME_DOCX;
       desc = "Microsoft Word (.docx)";
+    } else if (ext === ".xlsx") {
+      mime = MIME_XLSX;
+      desc = "Bảng tính Excel (.xlsx)";
     } else if (ext === ".png") {
       mime = MIME_PNG;
       desc = "Ảnh PNG (.png)";
@@ -1939,15 +2007,27 @@
       const dirHandle = await window.showDirectoryPicker({ mode: "readwrite" });
       const usedNames = new Set();
       let saved = 0;
+      let renamedCollisions = 0;
+      const fileExistsInDir = async (fname) => {
+        try {
+          await dirHandle.getFileHandle(fname);
+          return true;
+        } catch (_) {
+          return false;
+        }
+      };
       for (const item of items) {
         const ext = getExt(item.finalName) || ".pdf";
         const baseStem = stripExt(item.finalName, ext);
         let uniqueName = `${baseStem}${ext}`;
         let serial = 1;
-        while (usedNames.has(uniqueName.toLowerCase())) {
+        let collided = false;
+        while (usedNames.has(uniqueName.toLowerCase()) || (await fileExistsInDir(uniqueName))) {
           uniqueName = `${baseStem} (${serial})${ext}`;
           serial++;
+          collided = true;
         }
+        if (collided) renamedCollisions++;
         usedNames.add(uniqueName.toLowerCase());
 
         feedbackEl.textContent = `Đang lưu (${saved + 1}/${items.length}): ${uniqueName}…`;
@@ -1959,7 +2039,10 @@
         await res.body.pipeTo(writable);
         saved++;
       }
-      feedbackEl.textContent = `✓ Đã lưu trọn bộ ${saved} tệp vào thư mục "${dirHandle.name}".`;
+      feedbackEl.textContent =
+        renamedCollisions > 0
+          ? `✓ Đã lưu trọn bộ ${saved} tệp vào thư mục "${dirHandle.name}" (tự thêm hậu tố cho ${renamedCollisions} tệp trùng tên để không ghi đè tệp có sẵn).`
+          : `✓ Đã lưu trọn bộ ${saved} tệp vào thư mục "${dirHandle.name}".`;
     } catch (err) {
       if (err && err.name === "AbortError") {
         feedbackEl.hidden = true;
@@ -2057,6 +2140,25 @@
       els.downloadIssues.hidden = true;
     }
 
+    // FR-011 Batch Outcome Summary Strip (Total Source / Succeeded / Failed / Skipped)
+    const sourcesList = job.sources || [];
+    const totalSrc = sourcesList.length;
+    const okSrc = sourcesList.filter((s) => s.status === "converted").length;
+    const failSrc = sourcesList.filter((s) => s.status === "failed").length;
+    const skipSrc = sourcesList.filter((s) => s.status === "skipped").length;
+    if (els.batchOutcomeStrip) {
+      const showOutcomeStrip = totalSrc > 1 || failSrc > 0 || skipSrc > 0;
+      els.batchOutcomeStrip.hidden = !showOutcomeStrip;
+      if (showOutcomeStrip) {
+        if (els.outStatTotal) els.outStatTotal.textContent = String(totalSrc);
+        if (els.outStatOk) els.outStatOk.textContent = String(okSrc);
+        if (els.outStatFail) els.outStatFail.textContent = String(failSrc);
+        if (els.outStatFailWrap) els.outStatFailWrap.hidden = failSrc === 0;
+        if (els.outStatSkip) els.outStatSkip.textContent = String(skipSrc);
+        if (els.outStatSkipWrap) els.outStatSkipWrap.hidden = skipSrc === 0;
+      }
+    }
+
     const outputs = job.outputs || [];
     if (outputs.length === 0) {
       els.emptyCard.hidden = false;
@@ -2074,7 +2176,9 @@
     els.optionalDrawers.hidden = false;
     els.footerBar.hidden = false;
     if (els.drawerAi) els.drawerAi.hidden = !showAdvanced || isDocx || isImg || isXlsx;
-    if (els.downloadReportLinks) els.downloadReportLinks.hidden = !showAdvanced;
+    if (els.downloadReportLinks) {
+      els.downloadReportLinks.hidden = !(showAdvanced || totalSrc > 1 || failSrc > 0 || skipSrc > 0);
+    }
     els.guestHistoryNudge.hidden = Boolean(state.user);
 
     els.linkReportCsv.href = `/api/jobs/${job.job_id}/report.csv`;
@@ -2108,30 +2212,32 @@
       els.singleNameStem.value = initialStem;
 
       els.singleMetaChips.innerHTML = "";
-      const addChip = (txt, good = false) => {
+      const addChip = (txt, tone = "") => {
         const s = document.createElement("span");
-        s.className = good ? "meta-chip good" : "meta-chip";
+        s.className = tone === true || tone === "good" ? "meta-chip good" : tone === "warn" ? "meta-chip warn" : "meta-chip";
         s.textContent = txt;
         els.singleMetaChips.appendChild(s);
       };
       addChip(formatBytes(out.byte_size || 0));
-      if (!isImg) addChip(`${out.page_count || 1} trang`);
+      if (!isImg && !outIsXlsx) addChip(`${out.page_count || 1} trang`);
       if (out.detail_label) {
-        addChip(`✓ ${out.detail_label}`, true);
+        addChip(`✓ ${out.detail_label}`, "good");
       } else if (isDocx) {
         if (out.conversion_mode === "visual_layout") {
-          addChip("✓ Giữ nguyên 100% bố cục & hình ảnh", true);
+          addChip("✓ Giữ nguyên 100% bố cục & hình ảnh", "good");
         } else if (out.table_count > 0) {
-          addChip(`✓ Giữ nguyên ${out.table_count} bảng biểu`, true);
+          addChip(`✓ Giữ nguyên ${out.table_count} bảng biểu`, "good");
         } else if (out.conversion_mode === "pdf2docx_layout") {
-          addChip("✓ Giữ nguyên bố cục & định dạng Word", true);
+          addChip("✓ Giữ nguyên bố cục & định dạng Word", "good");
         } else {
-          addChip("✓ Văn bản Word chỉnh sửa được", true);
+          addChip("✓ Văn bản Word chỉnh sửa được", "good");
         }
       } else if (out.searchable_text === true) {
-        addChip("✓ Chuẩn A4 · Có lớp chữ OCR tìm kiếm", true);
+        addChip("✓ Chuẩn A4 · Có lớp chữ OCR tìm kiếm", "good");
+      } else if (out.searchable_text === false) {
+        addChip("⚠ Chưa nhận diện được chữ OCR — hãy mở Xem trước kiểm tra", "warn");
       } else if (out.searchable_text === null) {
-        addChip("✓ Xuất chuẩn từ Word / Office", true);
+        addChip("✓ Xuất chuẩn từ Word / Office", "good");
       }
 
       const syncSingleLinks = () => {
@@ -2310,9 +2416,11 @@
               ? out.conversion_mode === "visual_layout"
                 ? "Giữ nguyên bố cục"
                 : `Giữ ${out.table_count || 0} bảng`
-              : out.searchable_text
+              : out.searchable_text === true
                 ? "Có OCR A4"
-                : "PDF chuẩn";
+                : out.searchable_text === false
+                  ? "⚠ Chưa nhận diện được chữ OCR (cần xem lại)"
+                  : "PDF chuẩn";
         metaDiv.textContent = `Nguồn: ${out.source_label} · ${isImg || outIsXlsx ? "" : `${out.page_count || 1} trang · `}${detail} · ${formatBytes(out.byte_size || 0)}`;
         mainDiv.append(group, metaDiv);
 
@@ -2604,12 +2712,12 @@
         const opt = document.createElement("option");
         opt.value = "";
         opt.textContent = data.ollama_running
-          ? "Chưa cài model trong Ollama"
-          : "Ollama chưa bật (127.0.0.1:11434)";
+          ? "Chưa cài mô hình AI cục bộ"
+          : "Bộ xử lý AI cục bộ chưa bật";
         els.aiOllamaModel.appendChild(opt);
       }
     } catch (_) {
-      els.aiOllamaModel.innerHTML = "<option value=''>Không kết nối được Ollama</option>";
+      els.aiOllamaModel.innerHTML = "<option value=''>Chưa kết nối được bộ xử lý AI cục bộ</option>";
     }
   }
 
@@ -2617,7 +2725,11 @@
     if (!els.aiResultsList || !els.btnApplyAiNames) return;
     els.aiResultsList.innerHTML = "";
     const withSug = (job.outputs || []).filter((o) => o.ai_suggestion || o.ai_error);
-    els.btnApplyAiNames.hidden = !withSug.some((o) => o.ai_suggestion);
+    const hasValidSug = withSug.some((o) => o.ai_suggestion);
+    els.btnApplyAiNames.hidden = !hasValidSug;
+    if (els.aiReviewConfirmWrap) els.aiReviewConfirmWrap.hidden = !hasValidSug;
+    if (els.chkAiReviewed) els.chkAiReviewed.checked = false;
+    els.btnApplyAiNames.disabled = true;
     for (const o of withSug) {
       const div = document.createElement("div");
       div.className = "ai-res-item";
@@ -3498,9 +3610,18 @@
         els.btnRunAi.textContent = "✨ Chạy AI gợi ý tên tệp";
       }
     });
+    if (els.chkAiReviewed && els.btnApplyAiNames) {
+      els.chkAiReviewed.addEventListener("change", () => {
+        els.btnApplyAiNames.disabled = !els.chkAiReviewed.checked;
+      });
+    }
     els.btnApplyAiNames.addEventListener("click", async () => {
       const job = state.currentJob;
       if (!job) return;
+      if (els.chkAiReviewed && !els.chkAiReviewed.checked) {
+        showToast("Vui lòng đánh dấu xác nhận đã xem gợi ý AI trước khi áp dụng.", true);
+        return;
+      }
       const names = {};
       const selected = [];
       for (const o of job.outputs || []) {
@@ -3524,6 +3645,12 @@
           showToast("Đã áp dụng tên gợi ý từ AI.");
         }
       } catch (_) {}
+    });
+  }
+  if (els.btnDiscardTemp) {
+    els.btnDiscardTemp.addEventListener("click", async () => {
+      await resetToUpload(true, false);
+      showToast("✓ Đã hủy lô và xóa sạch toàn bộ tệp tạm.");
     });
   }
 

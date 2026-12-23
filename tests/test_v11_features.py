@@ -449,6 +449,85 @@ class TestV11Features(unittest.TestCase):
         self.assertEqual(self.repo.get_setting("ai_api_key", ""), "")
         doc_chat.set_cloud_ai_override(api_key="", base_url="", model="")
 
+    def test_v120_unlock_encrypted_pdf_batch_and_digital_sig_guard_and_name_dedup(self) -> None:
+        import time
+        from pypdf import PdfWriter
+        from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NumberObject
+        from officeflow.ocr import OCRProcessor
+        from officeflow.pdf_tools import protect_pdf
+
+        # 1) Create an encrypted PDF and verify unlock_pdf works end-to-end via /api/jobs
+        plain_pdf = self.tmp_dir / "secret-src.pdf"
+        _make_multipage_pdf(plain_pdf, count=2)
+        locked_pdf = self.tmp_dir / "locked.pdf"
+        protect_pdf(plain_pdf, locked_pdf, password="MyPass2026")
+        locked_bytes = locked_pdf.read_bytes()
+
+        boundary = "----AutoSuiteUnlockBoundary"
+        body = b"".join([
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"target_format\"\r\n\r\npdf\r\n".encode("utf-8"),
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"pdf_operation\"\r\n\r\nunlock_pdf\r\n".encode("utf-8"),
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"pdf_password\"\r\n\r\nMyPass2026\r\n".encode("utf-8"),
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"locked.pdf\"\r\nContent-Type: application/pdf\r\n\r\n".encode("utf-8")
+            + locked_bytes
+            + f"\r\n--{boundary}--\r\n".encode("utf-8"),
+        ])
+        r = _asgi("POST", "/api/jobs", headers={"content-type": f"multipart/form-data; boundary={boundary}"}, body=body)
+        self.assertEqual(r.status_code, 202, r.text)
+        jid = r.json()["job_id"]
+        snap = {}
+        for _ in range(120):
+            snap = _asgi("GET", f"/api/jobs/{jid}").json()
+            if snap["status"] in {"review", "failed"}:
+                break
+            time.sleep(0.1)
+        self.assertEqual(snap["status"], "review", snap)
+        self.assertEqual(len(snap["outputs"]), 1, snap)
+        self.assertTrue(snap["outputs"][0]["final_name"].endswith("-mo-khoa.pdf"))
+
+        # 2) Duplicate-name PDFs in compress_pdf batch get distinct output names (FR-005)
+        plain_bytes = plain_pdf.read_bytes()
+        b2 = "----AutoSuiteDupCompress"
+        body2 = b"".join([
+            f"--{b2}\r\nContent-Disposition: form-data; name=\"target_format\"\r\n\r\npdf\r\n".encode("utf-8"),
+            f"--{b2}\r\nContent-Disposition: form-data; name=\"pdf_operation\"\r\n\r\ncompress_pdf\r\n".encode("utf-8"),
+            f"--{b2}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"same.pdf\"\r\nContent-Type: application/pdf\r\n\r\n".encode("utf-8") + plain_bytes + b"\r\n",
+            f"--{b2}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"same.pdf\"\r\nContent-Type: application/pdf\r\n\r\n".encode("utf-8") + plain_bytes + f"\r\n--{b2}--\r\n".encode("utf-8"),
+        ])
+        r2 = _asgi("POST", "/api/jobs", headers={"content-type": f"multipart/form-data; boundary={b2}"}, body=body2)
+        self.assertEqual(r2.status_code, 202)
+        jid2 = r2.json()["job_id"]
+        snap2 = {}
+        for _ in range(120):
+            snap2 = _asgi("GET", f"/api/jobs/{jid2}").json()
+            if snap2["status"] in {"review", "failed"}:
+                break
+            time.sleep(0.1)
+        self.assertEqual(snap2["status"], "review", snap2)
+        out_names = [o["final_name"] for o in snap2["outputs"]]
+        self.assertEqual(len(out_names), 2)
+        self.assertEqual(len(set(n.casefold() for n in out_names)), 2, f"Duplicate output names: {out_names}")
+
+        # 3) Digitally signed PDF is rejected cleanly before OCR (spec.md Edge Case L122)
+        signed_pdf = self.tmp_dir / "digitally-signed.pdf"
+        writer = PdfWriter()
+        writer.add_blank_page(width=595, height=842)
+        sig_field = DictionaryObject({
+            NameObject("/FT"): NameObject("/Sig"),
+            NameObject("/T"): NameObject("/Signature1"),
+        })
+        writer._root_object[NameObject("/AcroForm")] = DictionaryObject({
+            NameObject("/SigFlags"): NumberObject(3),
+            NameObject("/Fields"): ArrayObject([writer._add_object(sig_field)]),
+        })
+        with signed_pdf.open("wb") as fh:
+            writer.write(fh)
+        self.assertTrue(OCRProcessor._has_digital_signature(signed_pdf))
+        ocr_proc = OCRProcessor(executable="ocrmypdf")
+        with self.assertRaises(ConversionError) as ctx:
+            ocr_proc.process(signed_pdf, self.tmp_dir / "signed-ocr.pdf", language="vie")
+        self.assertIn("chữ ký số", ctx.exception.message_vi)
+
 
 if __name__ == "__main__":
     unittest.main()

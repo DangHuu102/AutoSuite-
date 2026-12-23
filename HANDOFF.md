@@ -1,36 +1,28 @@
-# HANDOFF — AutoSuite / OfficeFlow (`v0.5.0`)
+# HANDOFF — AutoSuite / OfficeFlow (`v1.2.0`)
 
-Cập nhật lần cuối: `2026-12-03`
+Cập nhật lần cuối: `2026-12-24`
+Production URL: `https://autosuite.expsolution.io`
+GitHub Remote: `https://github.com/DangHuu102/AutoSuite-.git` (branch `master`)
 
-## 1. Tổng quan bản nâng cấp v0.5.0 (Giải quyết triệt để toàn bộ 12 điểm đau thực tế)
+## 1. Tổng quan kiến trúc & tính năng hiện tại (`v1.2.0`)
 
-1. **Bộ công cụ PDF thiết yếu hoàn chỉnh chuẩn iLovePDF / Smallpdf (`src/officeflow/pdf_tools.py` — lazy import, 0 MB RAM khi chờ)**:
-   - **Ghép PDF / Ảnh (`merge`)**: Tự nhận diện ghép 2+ PDF thành 1 PDF theo đúng thứ tự kéo thả, hoặc ghép 2+ ảnh scan thành 1 PDF chuẩn A4 có OCR.
-   - **Nén PDF (`compress_pdf`)**: 2 chế độ **Cân bằng** (nén luồng + gom đối tượng trùng + tối ưu ảnh > 1800px giữ nét chữ) và **Nén mạnh** (giảm dung lượng tối đa cho cổng nộp hồ sơ 2–5 MB), hiển thị ngay `% giảm dung lượng`.
-   - **Tách / Xoay PDF (`split_pdf`)**: Tách theo khoảng trang linh hoạt (`1-3, 5, 7-9`), tách rời mỗi trang thành 1 PDF riêng, hoặc xoay `90° / 180° / 270°`.
-   - **PDF → Ảnh (`pdf_to_img`)**: Xuất từng trang PDF sang **PNG** sắc nét hoặc **JPG** nhẹ dung lượng (200 DPI), xem trước trực tiếp bằng `<img>` và tải từng ảnh hoặc trọn bộ `.ZIP`.
+1. **Đáp ứng đầy đủ đặc tả gốc (`specs/001-office-to-pdf-batch/spec.md` & `contracts/batch-conversion.md`)**:
+   - **Preflight minh bạch (US2 / FR-004 / FR-005)**: Hiển thị tên đầu ra dự kiến (`→ Dự kiến: ...`) và gắn nhãn cảnh báo trùng tên ngay trên danh sách tệp trước khi chạy; kiểm tra tệp tồn tại thật trong thư mục đích (`showDirectoryPicker`) để **không bao giờ ghi đè âm thầm** tệp có sẵn trên ổ đĩa.
+   - **Tổng kết lô rõ ràng (US3 / FR-011)**: Dải thống kê `Tổng tệp nguồn · Thành công · Lỗi · Bỏ qua` kèm xuất báo cáo `CSV` (BOM UTF-8, chống formula injection) và `JSON` không lưu nội dung tài liệu.
+   - **Kiểm soát bản tạm & OCR an toàn (US2-4 / FR-008 / FR-014 / FR-015)**: Nút **🗑 Hủy lô & xóa bản tạm** xóa tức thì staging trên máy chủ; cảnh báo rõ khi OCR không tìm thấy chữ (`searchable_text === false`); chặn sớm PDF có **chữ ký số** (`_has_digital_signature`) trước khi OCR để không làm hỏng chữ ký số.
+   - **Gợi ý AI có xác nhận của người dùng (US5 / FR-018)**: Hộp kiểm `#chk-ai-reviewed` bắt buộc người dùng xác nhận đã xem gợi ý giữ/bỏ qua và tên đề xuất trước khi áp dụng.
 
-2. **Hỗ trợ ảnh iPhone (`.heic`/`.heif`) & Máy scan TIFF nhiều trang (`validation.py`, `ocr.py`)**:
-   - Cài đặt `pillow-heif==1.9.0`, đăng ký lazy qua `ensure_heif_support()` để nhận trực tiếp ảnh chụp từ iPhone (`.heic`, `.heif`).
-   - Hỗ trợ đầy đủ `.tif`/`.tiff` nhiều trang qua `ImageSequence.Iterator` (xuất đủ mọi trang lên khổ A4 chuẩn + OCR tiếng Việt).
+2. **Bộ 13 công cụ chuyển đổi & xử lý tài liệu (`converter.py`, `ocr.py`, `pdf_to_word.py`, `pdf_tools.py`)**:
+   - Word/Excel/PowerPoint/RTF/ODF → PDF chuẩn (LibreOffice headless, bỏ slide ẩn/ghi chú).
+   - PDF → Word (`.docx`) giữ bố cục hoặc OCR sửa chữ; PDF → Excel (`.xlsx`, zero-dep OOXML).
+   - Scan / Ảnh (PNG/JPG/WEBP/HEIC/TIFF nhiều trang) → PDF chuẩn A4 có lớp chữ OCR tiếng Việt/Anh.
+   - Ghép PDF/Ảnh, Nén PDF, Tách/Xoay/Sắp xếp trang trực quan bằng ảnh thu nhỏ (`POST /api/pdf/thumbnails`), PDF → Ảnh 200 DPI, Khóa/Mở mật khẩu AES-256 (đã sửa lỗi preflight `unlock_pdf` trong `batch.py`), Đóng dấu & Đánh số trang, Ký điện tử PDF (vẽ tay + Hoàn tác, gõ tên, tải ảnh con dấu, xem trước vị trí A4).
 
-3. **Hủy tiến trình nặng thật sự (True Subprocess Cancellation — `converter.py`, `ocr.py`, `batch.py`, `webapp.py`)**:
-   - Truyền `cancel_event: threading.Event` từ `JobRecord` xuống `LibreOfficeConverter` và `OCRProcessor`.
-   - Khi người dùng bấm **Hủy tác vụ**, máy chủ lập tức kết thúc toàn bộ cây tiến trình con (`taskkill /F /T /PID` trên Windows / `proc.kill()` trên Linux), giải phóng ngay CPU, RAM và luồng xử lý.
+3. **Trợ lý AI chống lặp & Quản trị bảo mật (`doc_chat.py`, `auth.py`, `webapp.py`)**:
+   - Chống lặp từ/cụm từ theo thời gian thực (`_guard_repetition_stream`, `repeat_penalty`, khử lặp dòng tài liệu, chống lặp hội thoại).
+   - Xác thực SQLite + RBAC (`Admin` / `User`), chặn email rác/sai chính tả, OTP 6 số qua Gmail SMTP (mã hóa `enc1$`), và **Cấu hình Trợ lý AI trực tuyến (Gemini / Groq / OpenAI)** mã hóa trong DB kèm chống SSRF ngay trong `#view-admin`.
+   - Gia cố VPS `k24-vm1` (`autosuite.service`): `OFFICEFLOW_REQUIRE_AUTH=1`, `OFFICEFLOW_REQUIRE_EMAIL_OTP=1`, `OFFICEFLOW_MAX_JOBS=16`, `MemoryMax=900M` (~26 MB RAM chạy thực tế).
 
-4. **Bảo mật đa người dùng, Quản trị & Triển khai VPS 24/24 chuẩn Production (`auth.py`, `webapp.py`, `Dockerfile`, `docker-compose.yml`, `Caddyfile`)**:
-   - **Khóa quyền sở hữu lô tệp (`_get_authorized_job`)**: Mọi endpoint `/api/jobs/{job_id}/*` kiểm tra `record.user_id == current_user.id` (trả `401`/`403` nếu người khác truy cập lô của tài khoản đã đăng nhập; `Admin` có quyền xem khi cần).
-   - **Mở rộng đa người dùng**: Nâng `BoundedJobStore` lên `32` lô (`OFFICEFLOW_MAX_JOBS`), tránh đẩy mất tệp khi nhiều người dùng cùng lúc.
-   - **Quản trị an toàn**: Tự khởi tạo tài khoản Admin mặc định (`admin` / `Admin@123`), hiện cảnh báo đỏ trong `#admin` nếu chưa đổi mật khẩu mặc định, bổ sung nút **`Đặt lại MK`** (`POST /api/admin/users/{id}/reset-password`) cấp mật khẩu tạm cho User quên mật khẩu.
-   - **Docker & HTTPS sẵn sàng cho VPS**: Bổ sung bộ font tiếng Việt (`fonts-liberation`, `fonts-dejavu-core`, `fonts-noto-core`) vào `Dockerfile`, gắn Volume bền vững `autosuite-data:/data` vào `docker-compose.yml` để giữ trọn tài khoản & lịch sử sau mỗi lần cập nhật, kèm `Caddyfile` (profile `https`) tự cấp chứng chỉ Let's Encrypt miễn phí.
-
-5. **Hoàn thiện UX & Minh bạch trên giao diện (`index.html`, `styles.css`, `app.js` — `?v=10`)**:
-   - 8 tab công cụ nhận diện màu riêng, tự xuống hàng cân đối không bao giờ bị cắt.
-   - Kiểm tra sẵn `libreoffice_ready` / `ocr_ready` qua `/api/capabilities` để cảnh báo sớm nếu thiếu bộ máy.
-   - Chú thích rõ chế độ `PDF → Word` (bố cục ảnh vs OCR sửa chữ), ghi chú bảo mật xóa tệp tạm ở mục Lịch sử `#account`, và dải chân trang tin cậy (Trust Footer).
-
-## 2. Trạng thái kiểm thử & vận hành
-
-- **Kiểm thử tự động**: **42/42 bài kiểm thử PASS** (bao gồm `tests/test_pdf_tools_and_security.py`, `test_auth.py`, `test_webapp.py`, `test_integration_converters.py`, `test_naming_and_validation.py`, `test_phase11_merge_and_doctor.py`, `test_staging_batch_and_reporting.py`, `test_ai_filter_and_cli.py`).
-- **Dịch vụ chạy ngầm 24/24 trên máy**: `http://autosuite.localhost:8501` (`daemon_24x7.py` + `Startup\AutoSuite-24x7.vbs`).
-- **GitHub Remote**: `https://github.com/DangHuu102/AutoSuite-.git`.
+## 2. Trạng thái kiểm thử
+- **Unit & Integration Tests**: Toàn bộ 8 bộ test chính (`test_v11_features`, `test_v10_pain_points`, `test_v09_pain_points`, `test_v08_pain_points`, `test_email_otp`, `test_auth`, `test_v07_pain_points`, `test_doc_chat`) + các bộ cốt lõi (`test_naming_and_validation`, `test_staging_batch_and_reporting`, `test_ai_filter_and_cli`, `test_pdf_tools_and_security`) đều xanh.
+- **Live Browser & HTTPS Production QA**: 0 lỗi console ở cả Chế độ Sáng & Tối, đã kiểm chứng trên `https://autosuite.expsolution.io`.

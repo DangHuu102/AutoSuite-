@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>AutoSuite — Chuyển đổi PDF, Word &amp; OCR tốc độ cao</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%232563eb'/%3E%3Cpath d='M10 11h10l6 6v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z' fill='%23fff'/%3E%3Cpath d='M20 11v6h6' fill='%2393c5fd'/%3E%3Cpath d='M12 21h10M12 17h6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=28">
+  <link rel="stylesheet" href="/static/styles.css?v=29">
 </head>
 <body>
   <div id="drag-overlay" class="drag-overlay" hidden aria-hidden="true">
@@ -739,6 +739,12 @@
     <!-- VIEW 3: MP4/MP3-STYLE HERO DOWNLOAD & OPTIONAL DRAWERS -->
     <section id="view-download" class="view-panel" hidden>
       <div id="download-issues-box" class="issues-stack" hidden></div>
+      <div id="batch-outcome-strip" class="batch-outcome-strip" hidden aria-label="Tổng kết lô chuyển đổi">
+        <span class="outcome-pill total">Tổng tệp nguồn: <strong id="out-stat-total">0</strong></span>
+        <span class="outcome-pill ok">✓ Thành công: <strong id="out-stat-ok">0</strong></span>
+        <span class="outcome-pill fail" id="out-stat-fail-wrap" hidden>⚠ Lỗi: <strong id="out-stat-fail">0</strong></span>
+        <span class="outcome-pill skip" id="out-stat-skip-wrap" hidden>⊘ Bỏ qua: <strong id="out-stat-skip">0</strong></span>
+      </div>
 
       <!-- Empty / All-Failed State -->
       <div id="download-empty-card" class="card empty-result-card" hidden>
@@ -904,7 +910,7 @@
 
         <details id="drawer-ai" class="drawer" hidden>
           <summary class="drawer-summary">
-            <span>✨ AI Phân loại &amp; Gợi ý đặt tên PDF (Ollama / OpenAI)</span>
+            <span>✨ AI Phân loại &amp; Gợi ý đặt tên PDF</span>
             <span class="drawer-chevron" aria-hidden="true">▾</span>
           </summary>
           <div class="drawer-body">
@@ -942,9 +948,14 @@
               <input type="text" id="ai-filter-prompt" value="Giữ giấy tờ hành chính, hóa đơn và hồ sơ quan trọng; gợi ý tên tệp gọn rõ.">
             </div>
 
+            <label id="ai-review-confirm-wrap" class="checkbox-row" hidden style="margin-bottom:0.55rem">
+              <input type="checkbox" id="chk-ai-reviewed">
+              <span>Tôi đã xem qua các gợi ý giữ/bỏ qua và tên đề xuất của AI trước khi áp dụng</span>
+            </label>
+
             <div class="ai-action-bar">
               <button type="button" id="btn-run-ai" class="btn btn-cobalt">✨ Chạy AI gợi ý tên tệp</button>
-              <button type="button" id="btn-apply-ai-names" class="btn btn-outline-cobalt" hidden>✓ Áp dụng tất cả tên gợi ý</button>
+              <button type="button" id="btn-apply-ai-names" class="btn btn-outline-cobalt" hidden disabled>✓ Áp dụng tất cả tên gợi ý</button>
             </div>
             <div id="ai-results-list" class="ai-results-list"></div>
           </div>
@@ -960,11 +971,16 @@
         </div>
       </div>
 
-      <!-- Reset & Optional Hidden Audit Report Footer -->
+      <!-- Reset & Optional Audit Report Footer -->
       <div id="download-footer-bar" class="download-footer-bar" hidden>
-        <button type="button" id="btn-convert-another" class="btn btn-reset">
-          ↻ Chuyển đổi tệp khác
-        </button>
+        <div class="download-footer-btns">
+          <button type="button" id="btn-convert-another" class="btn btn-reset">
+            ↻ Chuyển đổi tệp khác
+          </button>
+          <button type="button" id="btn-discard-temp" class="btn btn-ghost-danger">
+            🗑 Hủy lô &amp; xóa bản tạm
+          </button>
+        </div>
         <div id="download-report-links" class="report-links" hidden>
           <a id="link-report-csv" href="#" download class="muted-link">Tải báo cáo CSV</a>
           <span class="dot-sep">·</span>
@@ -1458,6 +1474,6 @@
     </button>
   </div>
 
-  <script src="/static/app.js?v=28" defer></script>
+  <script src="/static/app.js?v=29" defer></script>
 </body>
 </html>

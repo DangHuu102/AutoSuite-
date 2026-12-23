@@ -561,6 +561,51 @@ class OCRProcessor:
             searchable_text_chars=text_length,
         )
 
+    @staticmethod
+    def _has_digital_signature(pdf_path: Path) -> bool:
+        """Detect PDF digital signatures (/Sig / /ByteRange / SigFlags) before OCR mutates the PDF."""
+        try:
+            reader = PdfReader(str(pdf_path), strict=False)
+            if reader.is_encrypted:
+                return False
+            root = reader.trailer.get("/Root")
+            if hasattr(root, "get_object"):
+                root = root.get_object()
+            if isinstance(root, dict):
+                acro = root.get("/AcroForm")
+                if hasattr(acro, "get_object"):
+                    acro = acro.get_object()
+                if isinstance(acro, dict):
+                    sig_flags = acro.get("/SigFlags")
+                    if isinstance(sig_flags, int) and (sig_flags & 1):
+                        return True
+                    fields = acro.get("/Fields") or []
+                    if hasattr(fields, "get_object"):
+                        fields = fields.get_object()
+                    for field_ref in fields if isinstance(fields, list) else []:
+                        field = field_ref.get_object() if hasattr(field_ref, "get_object") else field_ref
+                        if isinstance(field, dict):
+                            if str(field.get("/FT") or "") == "/Sig":
+                                return True
+                            val = field.get("/V")
+                            if hasattr(val, "get_object"):
+                                val = val.get_object()
+                            if isinstance(val, dict) and (
+                                str(val.get("/Type") or "") == "/Sig" or "/ByteRange" in val
+                            ):
+                                return True
+            for page in reader.pages[:20]:
+                annots = page.get("/Annots") or []
+                if hasattr(annots, "get_object"):
+                    annots = annots.get_object()
+                for a_ref in annots if isinstance(annots, list) else []:
+                    a = a_ref.get_object() if hasattr(a_ref, "get_object") else a_ref
+                    if isinstance(a, dict) and str(a.get("/FT") or "") == "/Sig":
+                        return True
+        except Exception:
+            return False
+        return False
+
     def process(
         self,
         source_path: Path,
@@ -574,6 +619,11 @@ class OCRProcessor:
         extension = source_path.suffix.casefold()
         if extension != ".pdf" and extension not in IMAGE_EXTENSIONS:
             raise ConversionError("OCR chỉ nhận PDF hoặc ảnh scan.", IssueCode.UNSUPPORTED_TYPE)
+        if extension == ".pdf" and self._has_digital_signature(source_path):
+            raise ConversionError(
+                "PDF có chữ ký số. Thêm lớp chữ OCR sẽ làm mất hiệu lực chữ ký số nên hệ thống từ chối sửa tệp này.",
+                IssueCode.OCR_FAILED,
+            )
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         if extension in IMAGE_EXTENSIONS:

@@ -234,7 +234,8 @@ def create_batch_job(
                 if (
                     pdf_operation == "unlock_pdf"
                     and source.extension == ".pdf"
-                    and source.status is SourceStatus.SKIPPED
+                    and source.status in {SourceStatus.FAILED, SourceStatus.SKIPPED}
+                    and source.issues
                     and all(i.issue_code is IssueCode.PASSWORD_PROTECTED for i in source.issues)
                 ):
                     source.status = SourceStatus.VALID
@@ -582,13 +583,22 @@ def convert_batch(
                             base_stem=stem,
                         )
                     for item in items:
+                        existing_lower = {o.final_name.casefold() for o in job.outputs}
+                        cand_name = item.suggested_name
+                        if cand_name.casefold() in existing_lower:
+                            ext_part = Path(cand_name).suffix
+                            stem_part = cand_name[: -len(ext_part)] if ext_part else cand_name
+                            serial = 1
+                            while f"{stem_part} ({serial}){ext_part}".casefold() in existing_lower:
+                                serial += 1
+                            cand_name = f"{stem_part} ({serial}){ext_part}"
                         job.outputs.append(
                             OutputPdf(
                                 output_id=uuid4().hex,
                                 source_id=source.source_id,
                                 source_ids=[source.source_id],
-                                proposed_name=item.suggested_name,
-                                final_name=item.suggested_name,
+                                proposed_name=cand_name,
+                                final_name=cand_name,
                                 staging_path=item.path,
                                 page_count=item.page_count,
                                 searchable_text=None,

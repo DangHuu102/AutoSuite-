@@ -347,6 +347,28 @@ class TestV11Features(unittest.TestCase):
         self.assertEqual(snap_ch["status"], "review", snap_ch)
         self.assertTrue(snap_ch["outputs"][0]["final_name"].endswith(".xlsx"))
 
+    def test_assistant_instant_help_covers_v11_tools_and_never_repeats_verbatim(self) -> None:
+        from officeflow.doc_chat import _instant_help_answer
+
+        r_sign = _instant_help_answer("Làm sao ký tên điện tử lên PDF?")
+        self.assertIn("Ký điện tử", r_sign)
+        self.assertIn("Hoàn tác", r_sign)
+
+        r_xlsx = _instant_help_answer("Chuyển PDF sang Excel kiểu gì?")
+        self.assertIn(".xlsx", r_xlsx)
+
+        r_org = _instant_help_answer("Cách sắp xếp trang và xóa trang PDF")
+        self.assertIn("lưới ảnh thu nhỏ", r_org)
+
+        # Anti-repetition guard: asking twice in a row must NOT repeat the exact same response
+        r1 = _instant_help_answer("bạn có thể giúp được gì?")
+        r2 = _instant_help_answer("bạn có thể giúp được gì?", history=[{"role": "assistant", "content": r1}])
+        self.assertNotEqual(r1, r2)
+
+        f1 = _instant_help_answer("hôm nay thời tiết thế nào")
+        f2 = _instant_help_answer("còn ngày mai thì sao", history=[{"role": "assistant", "content": f1}])
+        self.assertNotEqual(f1, f2)
+
 
 if __name__ == "__main__":
     unittest.main()

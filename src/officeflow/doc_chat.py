@@ -934,82 +934,206 @@ def stream_document_answer(
 
 _ASSISTANT_SYSTEM_PROMPT = (
     "Bạn là Trợ lý AI tích hợp sẵn trong ứng dụng văn phòng AutoSuite. "
-    "Hãy trả lời ngắn gọn, thân thiện, rõ ràng bằng tiếng Việt (hoặc ngôn ngữ người dùng hỏi).\n"
+    "Hãy trả lời ngắn gọn, thân thiện, tự nhiên, không lặp lại câu trả lời trước đó, bằng tiếng Việt (hoặc ngôn ngữ người dùng hỏi).\n"
     "Các tính năng của AutoSuite mà bạn hỗ trợ hướng dẫn:\n"
     "- Tự động nhận diện: Thả bất kỳ tệp Word (.doc/.docx), Excel, PowerPoint, PDF, Ảnh (.png/.jpg/.heic) để tự chuyển.\n"
     "- Word / Office → PDF: Chuyển .doc, .docx, .xls, .xlsx, .ppt, .pptx, .rtf, .odt sang PDF chuẩn.\n"
     "- PDF → Word: Chuyển PDF sang .docx giữ nguyên bố cục/bảng biểu hoặc trích chữ OCR để sửa.\n"
+    "- PDF → Excel (.xlsx): Trích xuất tự động bảng biểu, hóa đơn, số liệu từ PDF sang trang tính Excel.\n"
     "- Scan / Ảnh → PDF OCR: Căn trang A4 + nhận diện chữ tiếng Việt/Anh tìm kiếm được.\n"
     "- Ghép PDF / Ảnh: Ghép nhiều PDF hoặc nhiều ảnh thành 1 file PDF duy nhất.\n"
-    "- Công cụ PDF nâng cao (trong menu Công cụ PDF): Nén PDF, Tách/Xoay trang PDF, PDF → Ảnh PNG/JPG, Khóa/Mở mật khẩu AES-256, Đóng dấu chìm & Đánh số trang.\n"
-    "- Tài khoản & Quên mật khẩu: Hỗ trợ xác minh mã OTP 6 số qua Gmail và đặt lại mật khẩu.\n"
-    "Nếu người dùng muốn tóm tắt hoặc hỏi nội dung tệp, nhắc họ có thể bấm biểu tượng kẹp ghim (📎) ngay trong khung chat để tải file PDF/Word/TXT lên hỏi trực tiếp."
+    "- Công cụ PDF nâng cao (trong menu Công cụ PDF): Nén PDF, Tách/Xoay/Sắp xếp trang trực quan bằng ảnh thu nhỏ, PDF → Ảnh PNG/JPG, Khóa/Mở mật khẩu AES-256, Đóng dấu chìm & Đánh số trang, Ký điện tử PDF (vẽ tay + hoàn tác, gõ tên, tải ảnh con dấu, xem trước vị trí A4).\n"
+    "- Tài khoản & Quên mật khẩu: Hỗ trợ xác minh mã OTP 6 số qua Gmail, xem thống kê/tìm kiếm lịch sử chuyển đổi và đặt lại mật khẩu.\n"
+    "Nếu người dùng muốn tóm tắt hoặc hỏi nội dung tệp, nhắc họ có thể bấm biểu tượng kẹp ghim (📎) ngay trong khung chat để tải file PDF/Word/PowerPoint/Excel/Ảnh/TXT lên hỏi trực tiếp."
 )
 
 
-def _instant_help_answer(question: str) -> str:
+def _instant_help_answer(
+    question: str,
+    history: Sequence[dict[str, str]] | None = None,
+) -> str:
     q = _fold_ascii(question)
-    if any(k in q for k in ("word", "docx", "doc", "excel", "ppt", "powerpoint")) and "pdf" in q:
-        if "pdf sang word" in q or "sang word" in q or "thanh word" in q:
-            return (
-                "Để chuyển **PDF sang Word (.docx)**:\n"
-                "- Chọn tab **PDF → Word** (hoặc thả thẳng tệp `.pdf` vào tab **Tự động**).\n"
-                "- Chọn *Giữ nguyên bố cục & ảnh* nếu là slide/hồ sơ đẹp, hoặc *Chỉ trích chữ & bảng (OCR)* nếu muốn gõ chỉnh sửa nội dung.\n"
-                "- Bấm **Chuyển sang Word (.docx)** và tải về máy!"
-            )
+    last_assistant = ""
+    if history:
+        for turn in reversed(list(history)):
+            if str(turn.get("role") or "").strip().lower() == "assistant":
+                last_assistant = str(turn.get("content") or "").strip()
+                break
+
+    def _pick_non_repeating(primary: str, alternate: str) -> str:
+        if last_assistant and primary.strip() == last_assistant:
+            return alternate
+        return primary
+
+    # 1. Polite acknowledgements / farewells
+    if re.fullmatch(r"\s*(cam on|thanks|thank you|tks|ok|oke|okay|duoc roi|hieu roi|tot qua|tuyet|tam biet|bye)\W*\s*", q):
+        return _pick_non_repeating(
+            "Không có gì đâu! Khi nào cần chuyển đổi, ký PDF hay tóm tắt tài liệu cứ nhắn mình nhé.",
+            "Rất vui được hỗ trợ bạn! Bạn có thể bấm biểu tượng **📎** bên dưới bất cứ lúc nào để nhờ mình đọc tệp.",
+        )
+
+    # 2. Electronic Signature Studio
+    if any(k in q for k in ("ky ten", "ky dien tu", "chu ky", "con dau", "sign", "ky pdf")):
+        return (
+            "Để **Ký điện tử lên tệp PDF**:\n"
+            "- Mở menu **Công cụ PDF ▾** (hoặc chọn thẻ **Ký điện tử PDF** ở trang chủ) rồi thả tệp `.pdf`.\n"
+            "- Bạn có 3 cách tạo chữ ký: **✍ Vẽ tay** (có nút **↩ Hoàn tác** từng nét & chọn màu mực), **⌨ Gõ tên** hoặc **🖼 Tải ảnh con dấu**.\n"
+            "- Xem ngay vị trí trên khung **A4 thu nhỏ**, chọn trang ký (trang cuối / đầu / tất cả / số trang cụ thể) rồi bấm **Ký tên lên PDF**!"
+        )
+
+    # 3. PDF -> Excel (.xlsx)
+    if any(k in q for k in ("excel", "xlsx", "bang tinh", "bang so lieu")) and (
+        "pdf" in q or any(k in q for k in ("sang excel", "ra excel", "thanh excel", "xuat excel", "trich bang"))
+    ):
+        return (
+            "Để chuyển **PDF sang Excel (`.xlsx`)**:\n"
+            "- Chọn công cụ **PDF → Excel (.xlsx)** từ trang chủ hoặc menu **Công cụ PDF ▾**.\n"
+            "- Thả 1 hoặc nhiều tệp `.pdf` có bảng biểu / hóa đơn rồi bấm **Xuất sang Excel** — bảng dữ liệu sẽ được giữ nguyên theo cột và tải về ngay.\n"
+            "- Mẹo: Sau khi chuyển hoặc nén bất kỳ PDF nào, bạn cũng có nút **📊 Xuất Excel** 1 chạm ngay tại màn hình tải xuống."
+        )
+
+    # 4. PDF -> Image (PNG/JPG)
+    if any(k in q for k in ("pdf sang anh", "pdf thanh anh", "xuat anh", "sang png", "sang jpg", "pdf2img")):
+        return (
+            "Để xuất **PDF sang ảnh PNG / JPG**:\n"
+            "- Mở menu **Công cụ PDF ▾** → chọn **PDF → Ảnh PNG/JPG**.\n"
+            "- Thả tệp `.pdf`, chọn định dạng **PNG** (nét chữ rõ) hoặc **JPG** (nhẹ dung lượng) rồi bấm chuyển đổi — tải từng ảnh hoặc trọn bộ `.zip`."
+        )
+
+    # 5. Word / Office <-> PDF
+    if any(k in q for k in ("pdf sang word", "sang word", "thanh word", "ra word", "pdf2word", "sua pdf")):
+        return (
+            "Để chuyển **PDF sang Word (`.docx`)**:\n"
+            "- Chọn tab **PDF → Word** (hoặc thả thẳng tệp `.pdf` vào tab **Tự động**).\n"
+            "- Chọn *Giữ nguyên bố cục & ảnh* nếu là slide/hồ sơ đẹp, hoặc *Chỉ trích chữ & bảng (OCR)* nếu muốn gõ chỉnh sửa nội dung.\n"
+            "- Bấm **Chuyển sang Word (.docx)** và tải về máy!"
+        )
+    if any(k in q for k in ("word", "docx", "doc", "excel", "ppt", "powerpoint", "office")) and (
+        "pdf" in q or "chuyen" in q or "doi" in q
+    ):
         return (
             "Để chuyển **Word / Excel / PowerPoint sang PDF**:\n"
-            "- Thả tệp `.doc`, `.docx`, `.xlsx`, `.pptx` vào tab **Tự động** hoặc **Word / Office → PDF**.\n"
-            "- Bấm nút xanh **Chuyển sang PDF ngay** — hệ thống giữ nguyên dàn trang in và xuất PDF chuẩn."
+            "- Thả tệp `.doc`, `.docx`, `.xlsx`, `.pptx`, `.rtf` vào tab **Tự động** hoặc **Word / Office → PDF**.\n"
+            "- Bấm nút **Chuyển sang PDF ngay** — hệ thống giữ nguyên dàn trang in và xuất PDF chuẩn."
         )
-    if any(k in q for k in ("anh", "scan", "ocr", "heic", "chup")):
+
+    # 6. Scan / Image -> PDF OCR
+    if any(k in q for k in ("anh", "scan", "ocr", "heic", "chup", "dan anh")):
         return (
             "Để chuyển **Ảnh chụp / Scan sang PDF có lớp chữ OCR**:\n"
             "- Chọn tab **Scan / Ảnh → PDF** (hỗ trợ PNG, JPG, WEBP, ảnh iPhone HEIC và dán trực tiếp bằng `Ctrl+V`).\n"
-            "- Nếu có nhiều ảnh, bạn có thể kéo thả sắp xếp thứ tự trang rồi ghép thành 1 PDF chuẩn A4."
+            "- Nếu có nhiều ảnh, bạn có thể kéo thả sắp xếp thứ tự trang rồi ghép thành 1 PDF chuẩn A4 có thể bôi đen, sao chép chữ."
         )
-    if any(k in q for k in ("nen", "giam dung luong", "compress")):
+
+    # 7. Compress PDF
+    if any(k in q for k in ("nen", "giam dung luong", "compress", "file nang", "nhe hon")):
         return (
             "Để **Nén giảm dung lượng PDF**:\n"
-            "- Mở menu **Công cụ PDF ▾** trên thanh công cụ → chọn **Nén PDF**.\n"
-            "- Thả file `.pdf`, chọn mức *Cân bằng* hoặc *Nén mạnh* rồi bấm chạy."
+            "- Mở menu **Công cụ PDF ▾** → chọn **Nén PDF**.\n"
+            "- Thả tệp `.pdf`, chọn mức *Nhẹ*, *Cân bằng* hoặc *Nén mạnh* rồi bấm chạy."
         )
+
+    # 8. Lock / Unlock PDF
     if any(k in q for k in ("khoa", "mat khau", "pass", "mo khoa", "protect", "unlock")):
         return (
             "Để **Đặt mật khẩu (AES-256) hoặc Gỡ mật khẩu PDF**:\n"
             "- Mở menu **Công cụ PDF ▾** → chọn **Khóa / Mở PDF**.\n"
             "- Nhập mật khẩu muốn đặt (hoặc mật khẩu gốc hiện tại nếu cần gỡ khóa) rồi bấm xử lý.\n"
-            "- Lưu ý: Gỡ mật khẩu yêu cầu đúng mật khẩu hiện tại, không thể mở trộm file của người khác."
+            "- Lưu ý: Gỡ mật khẩu yêu cầu đúng mật khẩu gốc để bảo vệ quyền riêng tư."
         )
-    if any(k in q for k in ("dong dau", "watermark", "so trang", "tach", "xoay", "ghep")):
+
+    # 9. Visual Page Organizer / Split / Rotate / Merge / Watermark
+    if any(k in q for k in ("sap xep", "xoa trang", "tach", "xoay", "thu tu trang", "khoang trang")):
         return (
-            "Các công cụ chỉnh sửa PDF nằm ở:\n"
-            "- **Ghép PDF / Ảnh**: ngay trên thanh công cụ chính.\n"
-            "- **Tách / Xoay PDF**, **PDF → Ảnh**, **Đóng dấu / Số trang**: bấm vào menu **Công cụ PDF ▾** ở cuối thanh công cụ."
+            "Để **Tách, Xóa, Xoay hoặc Sắp xếp trang PDF trực quan**:\n"
+            "- Mở menu **Công cụ PDF ▾** → chọn **Tách & Xoay PDF** rồi thả 1 tệp `.pdf`.\n"
+            "- Hệ thống sẽ hiện **lưới ảnh thu nhỏ từng trang** để bạn bấm bỏ trang thừa, xoay 90° từng trang hoặc đảo thứ tự `← →` trước khi xuất file."
         )
-    if any(k in q for k in ("quen mat khau", "otp", "gmail", "dang ky", "tai khoan")):
+    if any(k in q for k in ("ghep", "noi file", "merge", "gop")):
+        return (
+            "Để **Ghép nhiều tệp PDF hoặc Ảnh thành 1 PDF**:\n"
+            "- Chọn tab **Ghép PDF / Ảnh** ngay trên thanh công cụ, thả các tệp vào và kéo thả sắp xếp thứ tự.\n"
+            "- Ngoài ra, khi chuyển đổi hàng loạt xong, bạn cũng có nút **🔗 Ghép các PDF đã chọn** ngay tại màn hình tải xuống."
+        )
+    if any(k in q for k in ("dong dau", "watermark", "so trang", "ban nhap")):
+        return (
+            "Để **Đóng dấu chìm (Watermark) & Đánh số trang PDF**:\n"
+            "- Mở menu **Công cụ PDF ▾** → chọn **Đóng dấu & Số trang**.\n"
+            "- Nhập nội dung dấu chìm tiếng Việt có dấu (VD: *BẢN NHÁP*, *NỘI BỘ*) và bật đánh số `Trang 1 / N`."
+        )
+
+    # 10. Account / OTP / Forgot password
+    if any(k in q for k in ("quen mat khau", "otp", "gmail", "dang ky", "tai khoan", "dang nhap")):
         return (
             "Về **Tài khoản & OTP Gmail**:\n"
             "- Bấm **Đăng nhập** → chọn **Quên mật khẩu?** để nhận mã OTP 6 số qua Gmail và đặt lại mật khẩu mới.\n"
-            "- Quản trị viên (Admin) có thể vào **Quản trị → Cấu hình Gmail gửi mã OTP** để kết nối Gmail App Password miễn phí."
+            "- Vào trang **Tài khoản** (bấm tên tài khoản ở góc trên phải) để xem thống kê cá nhân, tìm kiếm/xóa lịch sử chuyển đổi hoặc đổi mật khẩu."
         )
-    if any(k in q for k in ("tom tat", "doc file", "hoi dap", "phan tich")):
+
+    # 11. Document Q&A / Summarize
+    if any(k in q for k in ("tom tat", "doc file", "hoi dap", "phan tich", "dinh kem", "trich xuat")):
         return (
             "Bạn có thể **tóm tắt & hỏi đáp tài liệu ngay tại đây**:\n"
-            "- Bấm nút **📎 Đính kèm tệp** ở góc dưới khung chat để tải lên tệp **PDF (kể cả PDF scan), Word (`.docx`), PowerPoint (`.pptx`), Excel (`.xlsx`), Ảnh chụp hoặc `.txt`**.\n"
-            "- Sau đó gõ yêu cầu (VD: *Tóm tắt 5 ý chính*, *Liệt kê số liệu & ngày tháng*) — mình sẽ đọc và trích dẫn `[Trang N]` chính xác!"
+            "- Bấm biểu tượng **📎** ở góc dưới khung chat để tải lên **PDF (kể cả bản scan), Word (`.docx`), PowerPoint (`.pptx`), Excel (`.xlsx`), Ảnh chụp hoặc `.txt`**.\n"
+            "- Sau đó đặt câu hỏi (VD: *Tóm tắt ý chính*, *Liệt kê số liệu & ngày tháng*) — mình sẽ trích dẫn đúng `[Trang N]`!"
         )
+
+    # 12. Theme / History / Privacy / Limits
     if any(k in q for k in ("toi", "sang", "dark mode", "giao dien", "lich su")):
         return (
             "Về **Giao diện & Lịch sử cá nhân**:\n"
-            "- Bấm biểu tượng **🌙 / ☀️** ở thanh trên cùng để chuyển đổi giữa chế độ Sáng và Tối.\n"
-            "- Bấm vào **tên tài khoản** của bạn ở góc trên phải để xem, mở lại hoặc xóa lịch sử chuyển đổi và đổi mật khẩu."
+            "- Bấm biểu tượng **🌙 / ☀️** ở thanh trên cùng để chuyển Sáng / Tối.\n"
+            "- Vào trang **Tài khoản** để xem thống kê tổng số tệp đã xử lý, tìm kiếm nhanh theo tên file hoặc xóa lịch sử."
         )
-    return (
-        "Xin chào! Mình là **Trợ lý AI AutoSuite**. Mình có thể giúp bạn:\n"
-        "- **Hướng dẫn nhanh**: Chuyển Word/Excel/PPT ↔ PDF, Scan ảnh OCR, Ghép/Nén/Tách/Khóa/Đóng dấu PDF.\n"
-        "- **Đọc & Tóm tắt tài liệu**: Bấm biểu tượng **📎** bên dưới để đính kèm tệp **PDF, Word, PowerPoint, Excel, Ảnh chụp hoặc TXT** và hỏi đáp trực tiếp!"
+    if any(k in q for k in ("bao mat", "an toan", "rieng tu", "luu tru", "xoa file", "gioi han", "bao nhieu mb", "mien phi")):
+        return (
+            "Về **Bảo mật & Giới hạn tệp AutoSuite**:\n"
+            "- Tệp của bạn được xử lý trực tiếp trên máy chủ riêng và **tự động dọn sạch** sau khi tải xuống (không chia sẻ ra bên ngoài).\n"
+            "- Hỗ trợ tối đa **20 tệp/lô**, mỗi tệp tới **100 MB** (tổng tối đa 500 MB/lô)."
+        )
+
+    # 13. Greetings / Capabilities overview
+    if any(
+        k in q
+        for k in (
+            "xin chao",
+            "chao",
+            "hello",
+            "hi ",
+            "giup duoc gi",
+            "lam duoc gi",
+            "ban la ai",
+            "co tinh nang gi",
+            "tinh nang",
+            "huong dan",
+            "bat dau",
+        )
+    ) or q in {"hi", "hey", "alo", "menu", "help"}:
+        primary_intro = (
+            "Chào bạn! Mình là **Trợ lý AutoSuite**. Mình có thể hỗ trợ nhanh 2 nhóm việc:\n"
+            "- **13 công cụ tài liệu**: Word/Excel/PPT ↔ PDF, PDF → Excel (`.xlsx`), Scan ảnh OCR, Ghép/Nén/Tách & Sắp xếp trang trực quan, Ký điện tử PDF, Khóa AES-256, Đóng dấu.\n"
+            "- **Đọc & Hỏi đáp tệp trực tiếp**: Bấm nút **📎** bên dưới để đính kèm **PDF, Word, PowerPoint, Excel, Ảnh chụp hoặc TXT** rồi hỏi nội dung ngay!"
+        )
+        alt_intro = (
+            "Bạn muốn làm thao tác nào trước? Hãy chọn nhanh một chủ đề:\n"
+            "- Gõ **ký điện tử**, **PDF sang Excel**, **PDF sang Word**, **nén PDF** hoặc **sắp xếp trang** để xem hướng dẫn chi tiết.\n"
+            "- Hoặc bấm **📎** ở góc dưới trái để tải tài liệu lên cho mình tóm tắt giúp bạn!"
+        )
+        return _pick_non_repeating(primary_intro, alt_intro)
+
+    # 14. General fallback (context-aware & never repeats the exact same reply twice)
+    snippet = " ".join(question.split()).strip()[:70]
+    primary_fb = (
+        f"Mình chưa nhận diện rõ yêu cầu *“{snippet}”* trong nhóm hướng dẫn AutoSuite.\n"
+        "- Nếu bạn cần hỏi **nội dung trong một tệp**, hãy bấm biểu tượng **📎** bên dưới để đính kèm tệp rồi hỏi lại nhé.\n"
+        "- Nếu cần hướng dẫn công cụ, hãy gõ tên tính năng cụ thể (VD: *ký điện tử*, *PDF sang Excel*, *tách trang*, *nén PDF*, *OCR ảnh*)."
     )
+    alt_fb = (
+        "Hiện máy chủ đang chạy chế độ **Trợ lý hướng dẫn AutoSuite & Đọc tài liệu cục bộ** (chưa kết nối AI tổng quát bên ngoài), nên mình hỗ trợ tốt nhất cho:\n"
+        "- Hướng dẫn các công cụ trên AutoSuite (chuyển đổi, ký PDF, xuất Excel, nén/ghép/tách/khóa PDF).\n"
+        "- Tóm tắt & tìm thông tin trong tệp bạn đính kèm qua nút **📎**."
+    )
+    return _pick_non_repeating(primary_fb, alt_fb)
 
 
 def _is_autosuite_guide_question(question: str) -> bool:
@@ -1021,11 +1145,16 @@ def _is_autosuite_guide_question(question: str) -> bool:
         "cach nen",
         "cach tach",
         "cach ghep",
+        "cach ky",
         "o dau",
         "word sang pdf",
         "pdf sang word",
+        "pdf sang excel",
         "pdf sang anh",
         "anh chup sang pdf",
+        "ky dien tu",
+        "ky ten",
+        "sap xep trang",
         "quen mat khau",
         "ma otp",
         "khoa pdf",
@@ -1062,7 +1191,7 @@ def stream_assistant_reply(
                 "cited_pages": [],
                 "has_text": True,
             },
-            iter([_instant_help_answer(clean_q)]),
+            iter([_instant_help_answer(clean_q, history=history)]),
         )
 
     if pages:
@@ -1108,7 +1237,7 @@ def stream_assistant_reply(
                     yield tok
             except Exception:
                 if not yielded:
-                    yield _instant_help_answer(clean_q)
+                    yield _instant_help_answer(clean_q, history=history)
                 else:
                     raise
 
@@ -1142,7 +1271,7 @@ def stream_assistant_reply(
                         yield tok
                 except Exception:
                     if not yielded:
-                        yield _instant_help_answer(clean_q)
+                        yield _instant_help_answer(clean_q, history=history)
                     else:
                         raise
 
@@ -1163,5 +1292,5 @@ def stream_assistant_reply(
             "cited_pages": [],
             "has_text": True,
         },
-        iter([_instant_help_answer(clean_q)]),
+        iter([_instant_help_answer(clean_q, history=history)]),
     )

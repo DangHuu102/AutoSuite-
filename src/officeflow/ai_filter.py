@@ -15,10 +15,21 @@ from pypdf import PdfReader
 
 OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 _OPENAI_BASE_URL = "https://api.openai.com/v1"
-_MAX_PAGES = 8
-_MAX_TEXT_CHARS = 12_000
+_MAX_PAGES = 6
+_MAX_TEXT_CHARS = 6_000
+_DEFAULT_OLLAMA_NUM_CTX = 4096
 _DEFAULT_MODEL_TIMEOUT_SECONDS = 45
 _DEFAULT_OPENAI_TIMEOUT_SECONDS = 60
+
+
+def _resolve_ollama_num_ctx() -> int:
+    raw = os.environ.get("OFFICEFLOW_OLLAMA_NUM_CTX", "").strip()
+    if raw:
+        try:
+            return max(1024, min(16384, int(raw)))
+        except ValueError:
+            pass
+    return _DEFAULT_OLLAMA_NUM_CTX
 _SUGGESTION_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -233,8 +244,13 @@ def _suggest_filter_with_verified_local_model(
             "model": model,
             "stream": False,
             "think": False,
+            "keep_alive": "10m",
             "format": _SUGGESTION_SCHEMA,
-            "options": {"temperature": 0.1, "num_predict": 300},
+            "options": {
+                "temperature": 0.1,
+                "num_predict": 300,
+                "num_ctx": _resolve_ollama_num_ctx(),
+            },
             "messages": [
                 {
                     "role": "system",

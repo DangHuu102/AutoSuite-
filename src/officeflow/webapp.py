@@ -438,6 +438,7 @@ class BoundedJobStore:
     def evict_expired(self) -> int:
         now = time.monotonic()
         evicted: list[JobRecord] = []
+        active_ids: set[str] = set()
         with self._lock:
             for jid, rec in list(self._jobs.items()):
                 if (
@@ -445,8 +446,20 @@ class BoundedJobStore:
                     and (now - rec.last_accessed) > self.ttl_seconds
                 ):
                     evicted.append(self._jobs.pop(jid))
+                else:
+                    active_ids.add(jid)
         if evicted:
             self._finalize_eviction(evicted)
+        # Periodically sweep orphan staging folders older than 2 hours on 24/7 VPS
+        last_sweep = getattr(self, "_last_orphan_sweep", 0.0)
+        if (now - last_sweep) >= 1800.0:
+            self._last_orphan_sweep = now
+            try:
+                from .staging import cleanup_orphaned_staging
+
+                cleanup_orphaned_staging(max_age_hours=2.0, active_batch_ids=active_ids)
+            except Exception:
+                pass
         return len(evicted)
 
     def clear_all(self) -> None:

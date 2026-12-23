@@ -41,18 +41,25 @@ def _rmtree_force(target: Path) -> None:
 
 
 def cleanup_orphaned_staging(
-    max_age_hours: int = 48
+    max_age_hours: float = 48,
+    *,
+    active_batch_ids: set[str] | frozenset[str] | None = None,
 ) -> int:
-    """Remove only old OfficeFlow batch folders; never follow or delete symlinks."""
+    """Remove only old OfficeFlow batch folders; never follow or delete symlinks or active batches."""
     if STAGING_ROOT.is_symlink() or not STAGING_ROOT.is_dir():
         return 0
-    cutoff = time.time() - max_age_hours * 60 * 60
+    cutoff = time.time() - float(max_age_hours) * 60 * 60
+    skip = active_batch_ids or frozenset()
     removed = 0
     for child in STAGING_ROOT.iterdir():
         try:
+            if not child.name.startswith(_BATCH_PREFIX):
+                continue
+            bid = child.name[len(_BATCH_PREFIX):]
+            if bid in skip:
+                continue
             if (
-                child.name.startswith(_BATCH_PREFIX)
-                and not child.is_symlink()
+                not child.is_symlink()
                 and child.is_dir()
                 and child.stat().st_mtime < cutoff
             ):

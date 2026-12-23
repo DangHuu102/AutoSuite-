@@ -141,11 +141,85 @@ class TestV10PainPoints(unittest.TestCase):
                 "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
             )
 
-        with patch.dict(os.environ, {"OFFICEFLOW_REQUIRE_AUTH": "1"}, clear=False):
+        with patch.dict(
+            os.environ,
+            {"OFFICEFLOW_REQUIRE_AUTH": "1", "OFFICEFLOW_REQUIRE_EMAIL_OTP": "1"},
+            clear=False,
+        ):
             repo2 = AuthRepository(self.tmp_dir / "v10_boot.db")
             svc2 = AuthService(repo2)
             svc2.ensure_default_admin()
-            self.assertTrue(svc2.get_security_settings()["require_auth"])
+            sec2 = svc2.get_security_settings()
+            self.assertTrue(sec2["require_auth"])
+            self.assertTrue(sec2["require_email_otp"])
+
+    def test_num_ctx_and_prompt_budget_enforced_in_ai_modules(self) -> None:
+        import os
+        from unittest.mock import patch
+        from officeflow import ai_filter, doc_chat
+
+        self.assertEqual(ai_filter._resolve_ollama_num_ctx(), 4096)
+        self.assertEqual(doc_chat._resolve_ollama_num_ctx(), 4096)
+        with patch.dict(os.environ, {"OFFICEFLOW_OLLAMA_NUM_CTX": "2048"}, clear=False):
+            self.assertEqual(ai_filter._resolve_ollama_num_ctx(), 2048)
+            self.assertEqual(doc_chat._resolve_ollama_num_ctx(), 2048)
+        # Clamp extreme values so runaway context cannot burn RAM/tokens
+        with patch.dict(os.environ, {"OFFICEFLOW_OLLAMA_NUM_CTX": "999999"}, clear=False):
+            self.assertEqual(doc_chat._resolve_ollama_num_ctx(), 16384)
+
+        # Prompt budget trimmer keeps total chars strictly <= budget
+        bloated = [
+            {"role": "system", "content": "SYS"},
+            {"role": "user", "content": "A" * 5000},
+            {"role": "assistant", "content": "B" * 4000},
+            {"role": "user", "content": "C" * 4000},
+            {"role": "user", "content": "Final question?"},
+        ]
+        trimmed = doc_chat._trim_messages_to_budget(bloated, max_total_chars=3000)
+        self.assertLessEqual(sum(len(m["content"]) for m in trimmed), 3050)
+        self.assertEqual(trimmed[0]["role"], "system")
+        self.assertEqual(trimmed[-1]["content"], "Final question?")
+
+    def test_disposable_and_typo_emails_blocked_on_register(self) -> None:
+        from officeflow.auth import ValidationError
+
+        with self.assertRaises(ValidationError) as ctx1:
+            RegisterInputModel.from_dict(
+                {
+                    "username": "spammer1",
+                    "email": "trash@yopmail.com",
+                    "password": "Password123!",
+                    "confirm_password": "Password123!",
+                }
+            )
+        self.assertIn("email ảo", str(ctx1.exception).lower())
+
+        with self.assertRaises(ValidationError) as ctx2:
+            RegisterInputModel.from_dict(
+                {
+                    "username": "typo1",
+                    "email": "huu@gmial.com",
+                    "password": "Password123!",
+                    "confirm_password": "Password123!",
+                }
+            )
+        self.assertIn("@gmail.com", str(ctx2.exception))
+
+    def test_pdf_to_images_rejects_encrypted_pdf_with_vietnamese_error(self) -> None:
+        from pypdf import PdfWriter
+        from officeflow.converter import ConversionError
+        from officeflow.pdf_tools import pdf_to_images
+
+        enc_pdf = self.tmp_dir / "locked.pdf"
+        w = PdfWriter()
+        w.add_blank_page(width=595, height=842)
+        w.encrypt("Secret123")
+        with enc_pdf.open("wb") as fh:
+            w.write(fh)
+
+        with self.assertRaises(ConversionError) as ctx:
+            pdf_to_images(enc_pdf, self.tmp_dir / "imgs")
+        self.assertIn("mật khẩu", str(ctx.exception).lower())
 
 
 if __name__ == "__main__":

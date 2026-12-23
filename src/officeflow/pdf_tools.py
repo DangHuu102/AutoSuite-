@@ -432,6 +432,17 @@ def pdf_to_images(
 
     results: list[PdfToolOutput] = []
     try:
+        from pypdf import PdfReader
+
+        if PdfReader(str(source_path)).is_encrypted:
+            raise ConversionError(
+                "Tệp PDF đang được bảo vệ bằng mật khẩu. Hãy dùng công cụ 'Khóa / Mở PDF' để gỡ mật khẩu trước khi xuất ảnh."
+            )
+    except ConversionError:
+        raise
+    except Exception:
+        pass
+    try:
         pdf_doc = pdfium.PdfDocument(str(source_path))
     except Exception as exc:
         raise ConversionError("Không mở được PDF để xuất ảnh.") from exc

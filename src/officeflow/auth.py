@@ -37,8 +37,83 @@ OTP_MAX_ATTEMPTS = 5
 VALID_OTP_PURPOSES = frozenset({"register", "reset"})
 _OTP_CODE_RE = re.compile(r"^\d{6}$")
 
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]{2,}$")
+_EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$")
 _USERNAME_RE = re.compile(r"^[\w.\-\u00C0-\u1EF9 ]{3,40}$", re.UNICODE)
+
+_DISPOSABLE_EMAIL_DOMAINS = frozenset({
+    "10minutemail.com",
+    "10minutemail.net",
+    "burnermail.io",
+    "dispostable.com",
+    "emailondeck.com",
+    "fakeinbox.com",
+    "getnada.com",
+    "guerrillamail.com",
+    "guerrillamail.info",
+    "guerrillamail.net",
+    "guerrillamail.org",
+    "maildrop.cc",
+    "mailinator.com",
+    "mailnesia.com",
+    "mintemail.com",
+    "mohmal.com",
+    "sharklasers.com",
+    "temp-mail.io",
+    "temp-mail.org",
+    "tempmail.com",
+    "tempmail.net",
+    "tempmailo.com",
+    "throwawaymail.com",
+    "trashmail.com",
+    "yopmail.com",
+    "yopmail.fr",
+    "yopmail.net",
+})
+
+_EMAIL_DOMAIN_TYPOS = {
+    "gmai.com": "gmail.com",
+    "gmal.com": "gmail.com",
+    "gmial.com": "gmail.com",
+    "gamil.com": "gmail.com",
+    "gnail.com": "gmail.com",
+    "gmail.con": "gmail.com",
+    "gmail.co": "gmail.com",
+    "gmail.cm": "gmail.com",
+    "gmail.om": "gmail.com",
+    "yaho.com": "yahoo.com",
+    "yahoo.con": "yahoo.com",
+    "outlok.com": "outlook.com",
+    "outloo.com": "outlook.com",
+    "hotmal.com": "hotmail.com",
+    "hotmai.com": "hotmail.com",
+}
+
+
+def validate_registration_email(email: str) -> str | None:
+    """Return a Vietnamese error message if a registration email is invalid, typo'd, or disposable."""
+    if not email:
+        return "Vui lòng nhập địa chỉ email."
+    if len(email) > 120 or not _EMAIL_RE.match(email):
+        return "Địa chỉ email không hợp lệ."
+    local, domain = email.rsplit("@", 1)
+    if (
+        not local
+        or local.startswith(".")
+        or local.endswith(".")
+        or ".." in local
+        or ".." in domain
+        or domain.startswith("-")
+        or domain.endswith("-")
+    ):
+        return "Địa chỉ email không đúng định dạng."
+    if domain in _EMAIL_DOMAIN_TYPOS:
+        suggested = _EMAIL_DOMAIN_TYPOS[domain]
+        return f"Tên miền @{domain} có vẻ bị gõ nhầm — có phải bạn muốn nhập @{suggested}?"
+    if domain in _DISPOSABLE_EMAIL_DOMAINS or any(
+        domain.endswith(f".{d}") for d in _DISPOSABLE_EMAIL_DOMAINS
+    ):
+        return "Không chấp nhận email ảo / email dùng một lần. Vui lòng dùng địa chỉ email thật."
+    return None
 
 
 def _default_data_dir() -> Path:
@@ -169,10 +244,9 @@ class RegisterInputModel:
         elif not _USERNAME_RE.match(username):
             errors["username"] = "Tên người dùng chỉ gồm chữ, số, dấu cách, gạch ngang hoặc gạch dưới."
 
-        if not email:
-            errors["email"] = "Vui lòng nhập địa chỉ email."
-        elif len(email) > 120 or not _EMAIL_RE.match(email):
-            errors["email"] = "Địa chỉ email không hợp lệ."
+        email_err = validate_registration_email(email)
+        if email_err:
+            errors["email"] = email_err
 
         if not password:
             errors["password"] = "Vui lòng nhập mật khẩu."
@@ -1010,6 +1084,9 @@ class AuthService:
         if os.environ.get("OFFICEFLOW_REQUIRE_AUTH", "").strip().lower() in {"1", "true", "yes"}:
             if self.repo.get_setting("require_auth", "") == "":
                 self.repo.set_setting("require_auth", "1")
+        if os.environ.get("OFFICEFLOW_REQUIRE_EMAIL_OTP", "").strip().lower() in {"1", "true", "yes"}:
+            if self.repo.get_setting("require_email_otp", "") == "":
+                self.repo.set_setting("require_email_otp", "1")
         if os.environ.get("OFFICEFLOW_SEED_ADMIN", "1").strip().lower() in {"0", "false", "no"}:
             return None
         if self.repo.count_admins() > 0:
@@ -1104,7 +1181,11 @@ class AuthService:
         clean_purpose = (purpose or "").strip().lower()
         if clean_purpose not in VALID_OTP_PURPOSES:
             raise ValidationError("Mục đích gửi mã OTP không hợp lệ.")
-        if not clean_email or len(clean_email) > 120 or not _EMAIL_RE.match(clean_email):
+        if clean_purpose == "register":
+            email_err = validate_registration_email(clean_email)
+            if email_err:
+                raise ValidationError(email_err, {"email": email_err})
+        elif not clean_email or len(clean_email) > 120 or not _EMAIL_RE.match(clean_email):
             raise ValidationError(
                 "Vui lòng nhập địa chỉ email hợp lệ.",
                 {"email": "Vui lòng nhập địa chỉ email hợp lệ."},

@@ -33,9 +33,52 @@ OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
 
 MAX_PAGES_INDEXED = 80
 MAX_CHARS_PER_PAGE = 4000
-MAX_CONTEXT_CHARS = 11000
-MAX_HISTORY_TURNS = 6
+MAX_CONTEXT_CHARS = 6500
+MAX_HISTORY_TURNS = 4
+MAX_HISTORY_MSG_CHARS = 450
 MAX_USER_MESSAGE_CHARS = 1000
+MAX_TOTAL_PROMPT_CHARS = 8500
+DEFAULT_OLLAMA_NUM_CTX = 4096
+
+
+def _resolve_ollama_num_ctx() -> int:
+    """Bounded Ollama context window (default 4096) to prevent KV-cache RAM & token burn."""
+    raw = os.environ.get("OFFICEFLOW_OLLAMA_NUM_CTX", "").strip()
+    if raw:
+        try:
+            return max(1024, min(16384, int(raw)))
+        except ValueError:
+            pass
+    return DEFAULT_OLLAMA_NUM_CTX
+
+
+def _trim_messages_to_budget(
+    messages: list[dict[str, str]],
+    max_total_chars: int = MAX_TOTAL_PROMPT_CHARS,
+) -> list[dict[str, str]]:
+    """Ensure total prompt characters never overflow num_ctx or burn runaway tokens."""
+    if not messages:
+        return []
+    out = [{"role": m["role"], "content": str(m.get("content") or "")} for m in messages]
+    total = sum(len(m["content"]) for m in out)
+    if total <= max_total_chars:
+        return out
+    # Drop oldest middle history turns first (keep system[0] and latest user[-1])
+    while total > max_total_chars and len(out) > 2:
+        drop_idx = 1 if len(out) <= 4 else 3
+        if drop_idx >= len(out) - 1:
+            drop_idx = 1
+        removed = out.pop(drop_idx)
+        total -= len(removed["content"])
+    # If still over budget (e.g. huge excerpt), trim the largest non-system message
+    if total > max_total_chars and len(out) >= 2:
+        excess = total - max_total_chars
+        target_idx = 1 if len(out) > 2 else len(out) - 1
+        cur = out[target_idx]["content"]
+        keep = max(400, len(cur) - excess - 24)
+        if keep < len(cur):
+            out[target_idx]["content"] = cur[:keep] + "\n...[đã rút gọn]"
+    return out
 
 _STOPWORDS_VI_EN = frozenset(
     {
@@ -538,12 +581,12 @@ def _build_messages(
 
     for turn in list(history)[-MAX_HISTORY_TURNS:]:
         role = turn.get("role")
-        content = str(turn.get("content") or "").strip()[:MAX_USER_MESSAGE_CHARS]
+        content = str(turn.get("content") or "").strip()[:MAX_HISTORY_MSG_CHARS]
         if role in {"user", "assistant"} and content:
             messages.append({"role": role, "content": content})
 
     messages.append({"role": "user", "content": question.strip()[:MAX_USER_MESSAGE_CHARS]})
-    return messages
+    return _trim_messages_to_budget(messages)
 
 
 def _instant_local_answer(
@@ -574,8 +617,7 @@ def _instant_local_answer(
             bullets = "\n".join(f"- {ln[:220]} [Trang {pno}]" for pno, ln in hits)
             return (
                 f"Các số liệu, ngày tháng và khoản mục nổi bật trong **{doc_name}**:\n\n"
-                f"{bullets}\n\n"
-                "_Chế độ trích xuất nhanh cục bộ (bật Ollama để phân tích ngữ nghĩa sâu hơn)._"
+                f"{bullets}"
             )
 
     if _TABLE_INTENT_RE.search(question):
@@ -607,8 +649,7 @@ def _instant_local_answer(
             bullets = "\n".join(f"- {ln[:220]} [Trang {pno}]" for pno, ln in picked)
             return (
                 f"Tóm tắt nhanh các ý chính từ **{doc_name}** ({len(pages)} trang có chữ):\n\n"
-                f"{bullets}\n\n"
-                "_Chế độ trích xuất nhanh cục bộ — bật Ollama trên máy để AI viết tóm tắt tự nhiên hơn._"
+                f"{bullets}"
             )
 
     # Keyword passage retrieval
@@ -633,7 +674,7 @@ def _instant_local_answer(
     return (
         f"Chưa tìm thấy từ khóa trùng khớp trực tiếp cho câu hỏi trong **{doc_name}**. "
         f"Dưới đây là các ý mở đầu của tài liệu:\n\n{preview}\n\n"
-        "_Gợi ý: Hỏi bằng từ khóa có trong tài liệu hoặc bật Ollama cục bộ để AI hiểu ngữ nghĩa tự nhiên._"
+        "_Gợi ý: Hãy thử hỏi bằng từ khóa chính xác xuất hiện trong tài liệu._"
     )
 
 
@@ -647,14 +688,19 @@ class _RejectRedirects(urllib.request.HTTPRedirectHandler):
 def _stream_ollama(
     model: str, messages: list[dict[str, str]], timeout: float = 25.0
 ) -> Iterator[str]:
+    trimmed = _trim_messages_to_budget(messages)
     payload = json.dumps(
         {
             "model": model,
-            "messages": messages,
+            "messages": trimmed,
             "stream": True,
             "think": False,
             "keep_alive": "10m",
-            "options": {"temperature": 0.2, "num_predict": 512, "num_ctx": 4096},
+            "options": {
+                "temperature": 0.2,
+                "num_predict": 512,
+                "num_ctx": _resolve_ollama_num_ctx(),
+            },
         },
         ensure_ascii=False,
     ).encode("utf-8")
@@ -704,13 +750,14 @@ def _stream_openai(
     api_key = os.environ.get("OPENAI_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError("Chưa cấu hình OPENAI_API_KEY trên máy chủ.")
+    trimmed = _trim_messages_to_budget(messages)
     payload = json.dumps(
         {
             "model": model,
-            "messages": messages,
+            "messages": trimmed,
             "stream": True,
             "temperature": 0.2,
-            "max_tokens": 700,
+            "max_tokens": 512,
         },
         ensure_ascii=False,
     ).encode("utf-8")
@@ -1046,9 +1093,9 @@ def stream_assistant_reply(
         model = str(backend["default_openai_model"] or DEFAULT_OPENAI_MODEL)
         messages: list[dict[str, str]] = [{"role": "system", "content": _ASSISTANT_SYSTEM_PROMPT}]
         if history:
-            for turn in list(history)[-(MAX_HISTORY_TURNS * 2) :]:
+            for turn in list(history)[-MAX_HISTORY_TURNS:]:
                 role = str(turn.get("role") or "").strip().lower()
-                content = str(turn.get("content") or "").strip()[:800]
+                content = str(turn.get("content") or "").strip()[:MAX_HISTORY_MSG_CHARS]
                 if role in {"user", "assistant"} and content:
                     messages.append({"role": role, "content": content})
         messages.append({"role": "user", "content": clean_q})

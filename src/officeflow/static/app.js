@@ -696,7 +696,7 @@
     if (els.homeHubTitle) {
       els.homeHubTitle.textContent = loggedIn
         ? "Chọn công cụ bạn cần"
-        : "Khám phá toàn bộ 11 công cụ trên AutoSuite";
+        : "Khám phá toàn bộ 13 công cụ trên AutoSuite";
     }
     if (els.homeHubSub) {
       els.homeHubSub.textContent = loggedIn

@@ -149,6 +149,12 @@
     btnAccountLogout: $("btn-account-logout"),
     btnRefreshHistory: $("btn-refresh-history"),
     btnClearHistory: $("btn-clear-history"),
+    accountStatsStrip: $("account-stats-strip"),
+    accStatRuns: $("acc-stat-runs"),
+    accStatFiles: $("acc-stat-files"),
+    accStatBytes: $("acc-stat-bytes"),
+    accountHistorySearchWrap: $("account-history-search-wrap"),
+    accountHistorySearch: $("account-history-search"),
     adminUserSearch: $("admin-user-search"),
     historyLoading: $("history-loading"),
     historyEmpty: $("history-empty"),
@@ -258,6 +264,7 @@
     btnVpageReset: $("btn-vpage-reset"),
     optSignControls: $("opt-sign-controls"),
     signInkGroup: $("sign-ink-group"),
+    btnSignUndo: $("btn-sign-undo"),
     btnSignClear: $("btn-sign-clear"),
     signPanelDraw: $("sign-panel-draw"),
     signPanelType: $("sign-panel-type"),
@@ -266,6 +273,10 @@
     inputSignTyped: $("input-sign-typed"),
     inputSignFile: $("input-sign-file"),
     signUploadPreview: $("sign-upload-preview"),
+    signPreviewPage: $("sign-preview-page"),
+    signPreviewSlot: $("sign-preview-slot"),
+    signPreviewImg: $("sign-preview-img"),
+    signPreviewPlaceholder: $("sign-preview-placeholder"),
     selectSignPage: $("select-sign-page"),
     signCustomPageWrap: $("sign-custom-page-wrap"),
     inputSignCustomPage: $("input-sign-custom-page"),
@@ -1988,8 +1999,9 @@
     els.batchSaveFeedback.hidden = true;
 
     const isDocx = job.target_format === "docx";
+    const isXlsx = job.target_format === "xlsx";
     const isImg = job.target_format === "img";
-    const defaultExt = isDocx ? ".docx" : isImg ? ".png" : ".pdf";
+    const defaultExt = isDocx ? ".docx" : isXlsx ? ".xlsx" : isImg ? ".png" : ".pdf";
 
     // Render structured Diagnostics Card for any issues
     const allIssues = [];
@@ -2052,7 +2064,7 @@
     els.emptyCard.hidden = true;
     els.optionalDrawers.hidden = false;
     els.footerBar.hidden = false;
-    if (els.drawerAi) els.drawerAi.hidden = !showAdvanced || isDocx;
+    if (els.drawerAi) els.drawerAi.hidden = !showAdvanced || isDocx || isImg || isXlsx;
     if (els.downloadReportLinks) els.downloadReportLinks.hidden = !showAdvanced;
     els.guestHistoryNudge.hidden = Boolean(state.user);
 
@@ -2068,20 +2080,20 @@
       els.batchCard.hidden = true;
 
       const out = outputs[0];
-      const isXlsx = job.target_format === "xlsx" || getExt(out.final_name) === ".xlsx";
-      const outExt = getExt(out.final_name) || (isXlsx ? ".xlsx" : defaultExt);
+      const outIsXlsx = isXlsx || getExt(out.final_name) === ".xlsx";
+      const outExt = getExt(out.final_name) || (outIsXlsx ? ".xlsx" : defaultExt);
       els.singleElapsed.textContent = elapsedStr;
-      els.singleExtBadge.textContent = isXlsx
+      els.singleExtBadge.textContent = outIsXlsx
         ? "XLSX"
         : isDocx
           ? "DOCX"
           : isImg
             ? outExt.replace(".", "").toUpperCase()
             : "PDF";
-      els.singleExtBadge.className = `ext-icon-badge ${isXlsx ? "xlsx" : isDocx ? "docx" : isImg ? "img" : "pdf"}`;
+      els.singleExtBadge.className = `ext-icon-badge ${outIsXlsx ? "xlsx" : isDocx ? "docx" : isImg ? "img" : "pdf"}`;
       els.singleExtLocked.textContent = outExt;
-      if (els.btnSingleQuickPreview) els.btnSingleQuickPreview.hidden = isXlsx;
-      if (els.drawerPreview) els.drawerPreview.hidden = isXlsx;
+      if (els.btnSingleQuickPreview) els.btnSingleQuickPreview.hidden = outIsXlsx;
+      if (els.drawerPreview) els.drawerPreview.hidden = outIsXlsx;
 
       const initialStem = stripExt(out.final_name, outExt);
       els.singleNameStem.value = initialStem;
@@ -2141,14 +2153,14 @@
 
       els.btnSingleQuickPreview.onclick = () => openQuickPreview(out.output_id);
       if (els.btnSingleQuickChat) {
-        const canChat = !isImg && !isXlsx;
+        const canChat = !isImg && !outIsXlsx;
         els.btnSingleQuickChat.hidden = !canChat;
         els.btnSingleQuickChat.onclick = () => openQuickDocChat(out.output_id);
       }
 
       // Copy extracted text & Download .TXT for PDF/DOCX
       if (els.singleTextTools) {
-        const canText = !isImg;
+        const canText = !isImg && !outIsXlsx;
         els.singleTextTools.hidden = !canText;
         if (canText) {
           els.btnSingleDownloadTxt.href = `/api/jobs/${job.job_id}/outputs/${out.output_id}/text?download=1`;
@@ -2180,7 +2192,7 @@
 
       // Zero re-upload Job Chaining ("Làm tiếp ngay với tệp này")
       if (els.singleChainStrip) {
-        const isPdfOut = !isDocx && !isImg;
+        const isPdfOut = !isDocx && !isImg && !outIsXlsx;
         els.singleChainStrip.hidden = !isPdfOut;
         if (isPdfOut) {
           els.singleChainStrip.querySelectorAll(".chain-btn").forEach((btn) => {
@@ -2218,7 +2230,13 @@
           els.btnBatchZip.href = `/api/jobs/${job.job_id}/download-zip?${zipParams.toString()}`;
           els.btnBatchZip.setAttribute(
             "download",
-            isDocx ? "AutoSuite-Word.zip" : isImg ? "AutoSuite-Images.zip" : "AutoSuite-PDF.zip"
+            isDocx
+              ? "AutoSuite-Word.zip"
+              : isXlsx
+                ? "AutoSuite-Excel.zip"
+                : isImg
+                  ? "AutoSuite-Images.zip"
+                  : "AutoSuite-PDF.zip"
           );
           els.btnBatchZip.removeAttribute("aria-disabled");
           els.btnBatchZip.tabIndex = 0;
@@ -2274,20 +2292,23 @@
 
         const metaDiv = document.createElement("div");
         metaDiv.className = "batch-item-meta";
+        const outIsXlsx = isXlsx || getExt(out.final_name) === ".xlsx";
         const detail = out.detail_label
           ? out.detail_label
-          : isDocx
-            ? out.conversion_mode === "visual_layout"
-              ? "Giữ nguyên bố cục"
-              : `Giữ ${out.table_count || 0} bảng`
-            : out.searchable_text
-              ? "Có OCR A4"
-              : "PDF chuẩn";
-        metaDiv.textContent = `Nguồn: ${out.source_label} · ${isImg ? "" : `${out.page_count || 1} trang · `}${detail} · ${formatBytes(out.byte_size || 0)}`;
+          : outIsXlsx
+            ? "Bảng tính Excel (.xlsx)"
+            : isDocx
+              ? out.conversion_mode === "visual_layout"
+                ? "Giữ nguyên bố cục"
+                : `Giữ ${out.table_count || 0} bảng`
+              : out.searchable_text
+                ? "Có OCR A4"
+                : "PDF chuẩn";
+        metaDiv.textContent = `Nguồn: ${out.source_label} · ${isImg || outIsXlsx ? "" : `${out.page_count || 1} trang · `}${detail} · ${formatBytes(out.byte_size || 0)}`;
         mainDiv.append(group, metaDiv);
 
         // Batch per-file quick text export & zero re-upload chaining tools
-        if (!isImg) {
+        if (!isImg && !outIsXlsx) {
           const extraRow = document.createElement("div");
           extraRow.className = "batch-extra-row";
 
@@ -2324,6 +2345,7 @@
             [
               ["compress", "🗜 Nén"],
               ["docx", "📝 Word"],
+              ["xlsx", "📊 Excel"],
               ["watermark", "✍ Đóng dấu"],
             ].forEach(([act, lbl]) => {
               const cBtn = document.createElement("button");
@@ -2344,6 +2366,7 @@
         viewBtn.type = "button";
         viewBtn.className = "btn-mini";
         viewBtn.textContent = "👁 Xem";
+        viewBtn.hidden = outIsXlsx;
         viewBtn.addEventListener("click", () => openQuickPreview(out.output_id));
 
         const dlA = document.createElement("a");
@@ -2735,6 +2758,9 @@
       body.pdf_operation = "watermark_pdf";
       body.watermark_text = wm.trim();
       body.add_page_numbers = true;
+    } else if (action === "xlsx") {
+      body.target_format = "xlsx";
+      body.pdf_operation = "pdf_to_xlsx";
     } else if (action === "img") {
       body.target_format = "img";
       body.pdf_operation = "pdf_to_img";
@@ -3702,15 +3728,38 @@
       els.historyList.innerHTML = "";
       els.historyEmpty.hidden = items.length > 0;
       if (els.btnClearHistory) els.btnClearHistory.hidden = items.length === 0;
+      if (els.accountHistorySearch) els.accountHistorySearch.value = "";
+      if (els.accountHistorySearchWrap) els.accountHistorySearchWrap.hidden = items.length < 2;
+
+      const updateAccountStatsFromDom = () => {
+        const rows = Array.from(els.historyList.querySelectorAll(".history-item"));
+        const runs = rows.length;
+        const files = rows.reduce((s, r) => s + Number(r.dataset.fileCount || 0), 0);
+        const bytes = rows.reduce((s, r) => s + Number(r.dataset.totalBytes || 0), 0);
+        if (els.accountStatsStrip) els.accountStatsStrip.hidden = runs === 0;
+        if (els.accStatRuns) els.accStatRuns.textContent = String(runs);
+        if (els.accStatFiles) els.accStatFiles.textContent = String(files);
+        if (els.accStatBytes) els.accStatBytes.textContent = formatBytes(bytes);
+        if (els.btnClearHistory) els.btnClearHistory.hidden = runs === 0;
+        if (els.accountHistorySearchWrap) els.accountHistorySearchWrap.hidden = runs < 2;
+      };
+
       for (const item of items) {
         const li = document.createElement("li");
         li.className = "history-item";
+        li.dataset.fileCount = String(item.file_count || 0);
+        li.dataset.totalBytes = String(item.total_bytes || 0);
 
         const left = document.createElement("div");
         left.className = "history-left";
+        const fmt = String(item.target_format || "pdf").toLowerCase();
+        const fmtClass = fmt === "docx" ? "docx" : fmt === "xlsx" ? "xlsx" : fmt === "img" ? "img" : "pdf";
+        const fmtLabel = fmt === "docx" ? "DOCX" : fmt === "xlsx" ? "XLSX" : fmt === "img" ? "IMG" : "PDF";
+        li.dataset.searchHay = normalizeViSearch(`${item.summary_names || ""} ${fmtLabel} ${fmt}`);
+
         const badge = document.createElement("span");
-        badge.className = `history-fmt ${item.target_format === "docx" ? "docx" : "pdf"}`;
-        badge.textContent = item.target_format === "docx" ? "DOCX" : "PDF";
+        badge.className = `history-fmt ${fmtClass}`;
+        badge.textContent = fmtLabel;
 
         const info = document.createElement("div");
         info.style.minWidth = "0";
@@ -3753,12 +3802,14 @@
           await fetch(`/api/account/history/${item.id}`, { method: "DELETE" });
           li.remove();
           if (!els.historyList.children.length) els.historyEmpty.hidden = false;
+          updateAccountStatsFromDom();
         });
         actRight.appendChild(delBtn);
 
         li.append(left, actRight);
         els.historyList.appendChild(li);
       }
+      updateAccountStatsFromDom();
     } catch (_) {
       els.historyLoading.hidden = true;
       els.historyEmpty.hidden = false;
@@ -4039,6 +4090,17 @@
     state.files = [];
     state.lastSubmittedFiles = [];
     state.currentJob = null;
+    try { resetVisualPageOrganizer(); } catch (_) {}
+    try {
+      signState.uploadedDataUrl = "";
+      if (els.inputSignTyped) els.inputSignTyped.value = "";
+      if (els.inputSignFile) els.inputSignFile.value = "";
+      if (els.signUploadPreview) {
+        els.signUploadPreview.innerHTML = "";
+        els.signUploadPreview.hidden = true;
+      }
+      clearSignCanvas();
+    } catch (_) {}
   }
 
   function handleSessionExpired(message) {
@@ -4078,6 +4140,16 @@
   if (els.adminUserSearch) {
     els.adminUserSearch.addEventListener("input", filterAdminUsersTable);
   }
+  if (els.accountHistorySearch) {
+    els.accountHistorySearch.addEventListener("input", () => {
+      if (!els.historyList) return;
+      const q = normalizeViSearch(els.accountHistorySearch.value || "");
+      els.historyList.querySelectorAll(".history-item").forEach((li) => {
+        const hay = li.dataset.searchHay || normalizeViSearch(li.textContent || "");
+        li.hidden = Boolean(q && !hay.includes(q));
+      });
+    });
+  }
   if (els.btnClearHistory) {
     els.btnClearHistory.addEventListener("click", async () => {
       if (!window.confirm("Bạn chắc chắn muốn xóa toàn bộ lịch sử chuyển đổi của mình?")) {
@@ -4094,6 +4166,9 @@
           els.historyList.innerHTML = "";
           els.historyEmpty.hidden = false;
           els.btnClearHistory.hidden = true;
+          if (els.accountStatsStrip) els.accountStatsStrip.hidden = true;
+          if (els.accountHistorySearchWrap) els.accountHistorySearchWrap.hidden = true;
+          if (els.accountHistorySearch) els.accountHistorySearch.value = "";
           showToast("Đã xóa sạch lịch sử chuyển đổi của bạn.");
         } else {
           showToast("Không xóa được lịch sử. Vui lòng thử lại.", true);
@@ -5099,14 +5174,67 @@
     ink: "#0f172a",
     hasDrawing: false,
     drawing: false,
+    strokes: [], // [{ color, points: [{x, y}] }]
+    activeStroke: null,
     uploadedDataUrl: "",
   };
 
-  function clearSignCanvas() {
+  function redrawSignCanvas() {
     if (!els.signCanvas) return;
     const ctx = els.signCanvas.getContext("2d");
-    if (ctx) ctx.clearRect(0, 0, els.signCanvas.width, els.signCanvas.height);
-    signState.hasDrawing = false;
+    if (!ctx) return;
+    ctx.clearRect(0, 0, els.signCanvas.width, els.signCanvas.height);
+    for (const stroke of signState.strokes) {
+      if (!stroke.points || stroke.points.length === 0) continue;
+      ctx.beginPath();
+      ctx.strokeStyle = stroke.color || "#0f172a";
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
+      if (stroke.points.length === 1) {
+        ctx.lineTo(stroke.points[0].x + 0.5, stroke.points[0].y + 0.5);
+      } else {
+        for (let i = 1; i < stroke.points.length; i++) {
+          ctx.lineTo(stroke.points[i].x, stroke.points[i].y);
+        }
+      }
+      ctx.stroke();
+    }
+    signState.hasDrawing = signState.strokes.length > 0;
+    if (els.btnSignUndo) {
+      els.btnSignUndo.disabled = signState.strokes.length === 0;
+    }
+  }
+
+  function updateSignLivePreview() {
+    if (els.signPreviewPage && els.selectSignPos) {
+      const pos = els.selectSignPos.value || "bottom_right";
+      els.signPreviewPage.className = `sign-preview-page pos-${pos}`;
+    }
+    if (els.signPreviewSlot && els.selectSignScale) {
+      const scale = Math.max(14, Math.min(48, parseInt(els.selectSignScale.value || "24", 10) || 24));
+      els.signPreviewSlot.style.width = `${scale}%`;
+    }
+    if (!els.signPreviewImg || !els.signPreviewPlaceholder) return;
+    const url = exportCurrentSignatureDataUrl();
+    if (url) {
+      els.signPreviewImg.src = url;
+      els.signPreviewImg.hidden = false;
+      els.signPreviewPlaceholder.hidden = true;
+    } else {
+      els.signPreviewImg.removeAttribute("src");
+      els.signPreviewImg.hidden = true;
+      els.signPreviewPlaceholder.hidden = false;
+    }
+  }
+
+  function clearSignCanvas() {
+    signState.strokes = [];
+    signState.activeStroke = null;
+    signState.drawing = false;
+    redrawSignCanvas();
+    updateSignLivePreview();
   }
 
   function exportCurrentSignatureDataUrl() {
@@ -5148,21 +5276,33 @@
       signState.drawing = true;
       signState.hasDrawing = true;
       const p = getPos(ev);
+      const stroke = { color: signState.ink, points: [p] };
+      signState.activeStroke = stroke;
+      signState.strokes.push(stroke);
+      if (els.btnSignUndo) els.btnSignUndo.disabled = false;
       ctx.beginPath();
       ctx.moveTo(p.x, p.y);
       ctx.strokeStyle = signState.ink;
       ctx.lineWidth = 3.2;
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
+      ctx.lineTo(p.x + 0.5, p.y + 0.5);
+      ctx.stroke();
     });
     els.signCanvas.addEventListener("pointermove", (ev) => {
       if (!signState.drawing || !ctx) return;
       ev.preventDefault();
       const p = getPos(ev);
+      if (signState.activeStroke) signState.activeStroke.points.push(p);
       ctx.lineTo(p.x, p.y);
       ctx.stroke();
     });
-    const endDraw = () => { signState.drawing = false; };
+    const endDraw = () => {
+      if (!signState.drawing) return;
+      signState.drawing = false;
+      signState.activeStroke = null;
+      updateSignLivePreview();
+    };
     els.signCanvas.addEventListener("pointerup", endDraw);
     els.signCanvas.addEventListener("pointercancel", endDraw);
   }
@@ -5177,6 +5317,7 @@
       if (els.signPanelType) els.signPanelType.hidden = signState.tab !== "type";
       if (els.signPanelUpload) els.signPanelUpload.hidden = signState.tab !== "upload";
       if (els.signInkGroup) els.signInkGroup.hidden = signState.tab === "upload";
+      updateSignLivePreview();
     });
   });
 
@@ -5186,11 +5327,29 @@
       document.querySelectorAll(".ink-dot[data-ink]").forEach((d) => {
         d.classList.toggle("active", d === dot);
       });
+      updateSignLivePreview();
     });
   });
 
+  if (els.btnSignUndo) {
+    els.btnSignUndo.addEventListener("click", () => {
+      if (!signState.strokes.length) return;
+      signState.strokes.pop();
+      redrawSignCanvas();
+      updateSignLivePreview();
+    });
+  }
   if (els.btnSignClear) {
     els.btnSignClear.addEventListener("click", clearSignCanvas);
+  }
+  if (els.inputSignTyped) {
+    els.inputSignTyped.addEventListener("input", updateSignLivePreview);
+  }
+  if (els.selectSignPos) {
+    els.selectSignPos.addEventListener("change", updateSignLivePreview);
+  }
+  if (els.selectSignScale) {
+    els.selectSignScale.addEventListener("change", updateSignLivePreview);
   }
   if (els.selectSignPage && els.signCustomPageWrap) {
     els.selectSignPage.addEventListener("change", () => {
@@ -5212,10 +5371,12 @@
           els.signUploadPreview.appendChild(im);
           els.signUploadPreview.hidden = false;
         }
+        updateSignLivePreview();
       };
       reader.readAsDataURL(f);
     });
   }
+  updateSignLivePreview();
 
   restoreFloatingChatSession();
 

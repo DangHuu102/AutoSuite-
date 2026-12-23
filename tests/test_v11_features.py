@@ -256,6 +256,97 @@ class TestV11Features(unittest.TestCase):
         self.assertEqual(len(snap2["outputs"]), 1)
         self.assertTrue(snap2["outputs"][0]["final_name"].endswith("-da-ky.pdf"))
 
+    def test_v111_multi_xlsx_zip_preserves_xlsx_extension_and_chain_auth(self) -> None:
+        import time
+
+        src = self.tmp_dir / "batch-tbl.pdf"
+        _make_table_pdf(src)
+        pdf_bytes = src.read_bytes()
+
+        boundary = "----AutoSuiteMultiXlsx"
+        body = b"".join([
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"target_format\"\r\n\r\nxlsx\r\n".encode("utf-8"),
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"pdf_operation\"\r\n\r\npdf_to_xlsx\r\n".encode("utf-8"),
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"bang-1.pdf\"\r\nContent-Type: application/pdf\r\n\r\n".encode("utf-8") + pdf_bytes + b"\r\n",
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"bang-2.pdf\"\r\nContent-Type: application/pdf\r\n\r\n".encode("utf-8") + pdf_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8"),
+        ])
+        r = _asgi(
+            "POST",
+            "/api/jobs",
+            headers={"content-type": f"multipart/form-data; boundary={boundary}"},
+            body=body,
+        )
+        self.assertEqual(r.status_code, 202, r.text)
+        jid = r.json()["job_id"]
+        snap = {}
+        for _ in range(120):
+            snap = _asgi("GET", f"/api/jobs/{jid}").json()
+            if snap["status"] in {"review", "failed"}:
+                break
+            time.sleep(0.1)
+        self.assertEqual(snap["status"], "review", snap)
+        self.assertEqual(len(snap["outputs"]), 2)
+
+        zres = _asgi("GET", f"/api/jobs/{jid}/download-zip")
+        self.assertEqual(zres.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(zres.content), "r") as zf:
+            znames = sorted(zf.namelist())
+        self.assertEqual(len(znames), 2)
+        for zn in znames:
+            self.assertTrue(zn.endswith(".xlsx"), f"Expected .xlsx in ZIP, got {zn}")
+
+        # Test chaining PDF -> Excel + require_auth guard on /api/jobs/{id}/chain
+        b2 = "----AutoSuiteChainPdf"
+        body2 = b"".join([
+            f"--{b2}\r\nContent-Disposition: form-data; name=\"target_format\"\r\n\r\npdf\r\n".encode("utf-8"),
+            f"--{b2}\r\nContent-Disposition: form-data; name=\"pdf_operation\"\r\n\r\ncompress_pdf\r\n".encode("utf-8"),
+            f"--{b2}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"ch.pdf\"\r\nContent-Type: application/pdf\r\n\r\n".encode("utf-8") + pdf_bytes + f"\r\n--{b2}--\r\n".encode("utf-8"),
+        ])
+        r2 = _asgi("POST", "/api/jobs", headers={"content-type": f"multipart/form-data; boundary={b2}"}, body=body2)
+        self.assertEqual(r2.status_code, 202)
+        jid_pdf = r2.json()["job_id"]
+        snap_pdf = {}
+        for _ in range(120):
+            snap_pdf = _asgi("GET", f"/api/jobs/{jid_pdf}").json()
+            if snap_pdf["status"] in {"review", "failed"}:
+                break
+            time.sleep(0.1)
+        self.assertEqual(snap_pdf["status"], "review", snap_pdf)
+        out_id = snap_pdf["outputs"][0]["output_id"]
+
+        # Enable require_auth and confirm guest cannot call /chain
+        self.svc.update_security_settings(require_auth=True, allow_registration=True)
+        r_chain_guest = _asgi(
+            "POST",
+            f"/api/jobs/{jid_pdf}/chain",
+            json_body={"output_id": out_id, "target_format": "xlsx", "pdf_operation": "pdf_to_xlsx"},
+        )
+        self.assertEqual(r_chain_guest.status_code, 401)
+
+        # Authenticated user can chain PDF -> Excel
+        r_login = _asgi(
+            "POST",
+            "/api/auth/login",
+            json_body={"identifier": "admin", "password": "Admin@123", "remember": True},
+        )
+        cookie = r_login.headers.get("set-cookie", "").split(";", 1)[0]
+        r_chain_ok = _asgi(
+            "POST",
+            f"/api/jobs/{jid_pdf}/chain",
+            headers={"cookie": cookie},
+            json_body={"output_id": out_id, "target_format": "xlsx", "pdf_operation": "pdf_to_xlsx"},
+        )
+        self.assertEqual(r_chain_ok.status_code, 202, r_chain_ok.text)
+        jid_chained = r_chain_ok.json()["job_id"]
+        snap_ch = {}
+        for _ in range(120):
+            snap_ch = _asgi("GET", f"/api/jobs/{jid_chained}", headers={"cookie": cookie}).json()
+            if snap_ch["status"] in {"review", "failed"}:
+                break
+            time.sleep(0.1)
+        self.assertEqual(snap_ch["status"], "review", snap_ch)
+        self.assertTrue(snap_ch["outputs"][0]["final_name"].endswith(".xlsx"))
+
 
 if __name__ == "__main__":
     unittest.main()

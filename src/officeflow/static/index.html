@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>AutoSuite — Chuyển đổi PDF, Word &amp; OCR tốc độ cao</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%232563eb'/%3E%3Cpath d='M10 11h10l6 6v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z' fill='%23fff'/%3E%3Cpath d='M20 11v6h6' fill='%2393c5fd'/%3E%3Cpath d='M12 21h10M12 17h6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=26">
+  <link rel="stylesheet" href="/static/styles.css?v=27">
 </head>
 <body>
   <div id="drag-overlay" class="drag-overlay" hidden aria-hidden="true">
@@ -622,25 +622,43 @@
                 <button type="button" data-ink="#0f172a" class="ink-dot active" title="Mực đen" style="background:#0f172a"></button>
                 <button type="button" data-ink="#1d4ed8" class="ink-dot" title="Mực xanh" style="background:#1d4ed8"></button>
                 <button type="button" data-ink="#dc2626" class="ink-dot" title="Mực đỏ" style="background:#dc2626"></button>
+                <button type="button" id="btn-sign-undo" class="btn-mini" title="Hoàn tác nét vẽ vừa rồi" disabled>↩ Hoàn tác</button>
                 <button type="button" id="btn-sign-clear" class="btn-mini">Xóa nét</button>
               </div>
             </div>
 
-            <div id="sign-panel-draw" class="sign-pad-panel">
-              <canvas id="sign-canvas" class="sign-canvas" width="520" height="150"></canvas>
-              <div class="option-micro-note">Kéo chuột hoặc dùng ngón tay ký trực tiếp vào khung trắng phía trên.</div>
-            </div>
+            <div class="sign-studio-grid">
+              <div class="sign-studio-main">
+                <div id="sign-panel-draw" class="sign-pad-panel">
+                  <canvas id="sign-canvas" class="sign-canvas" width="520" height="150"></canvas>
+                  <div class="option-micro-note">Kéo chuột hoặc dùng ngón tay ký trực tiếp vào khung trắng phía trên.</div>
+                </div>
 
-            <div id="sign-panel-type" class="sign-pad-panel" hidden>
-              <div class="inline-field">
-                <label for="input-sign-typed">Họ tên / Chữ ký:</label>
-                <input type="text" id="input-sign-typed" placeholder="VD: Nguyễn Văn An" maxlength="60" autocomplete="off">
+                <div id="sign-panel-type" class="sign-pad-panel" hidden>
+                  <div class="inline-field">
+                    <label for="input-sign-typed">Họ tên / Chữ ký:</label>
+                    <input type="text" id="input-sign-typed" placeholder="VD: Nguyễn Văn An" maxlength="60" autocomplete="off">
+                  </div>
+                </div>
+
+                <div id="sign-panel-upload" class="sign-pad-panel" hidden>
+                  <input type="file" id="input-sign-file" accept=".png,.jpg,.jpeg,.webp">
+                  <div id="sign-upload-preview" class="sign-upload-preview" hidden></div>
+                </div>
               </div>
-            </div>
 
-            <div id="sign-panel-upload" class="sign-pad-panel" hidden>
-              <input type="file" id="input-sign-file" accept=".png,.jpg,.jpeg,.webp">
-              <div id="sign-upload-preview" class="sign-upload-preview" hidden></div>
+              <div class="sign-preview-card" aria-label="Xem trước vị trí chữ ký trên trang A4">
+                <div class="sign-preview-label">Xem trước vị trí A4</div>
+                <div id="sign-preview-page" class="sign-preview-page pos-bottom_right">
+                  <div class="sign-mock-lines" aria-hidden="true">
+                    <span></span><span></span><span></span><span></span><span></span>
+                  </div>
+                  <div id="sign-preview-slot" class="sign-preview-slot" style="width:24%">
+                    <img id="sign-preview-img" alt="Chữ ký xem trước" hidden>
+                    <span id="sign-preview-placeholder">Chữ ký</span>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div class="sign-placement-row">
@@ -776,6 +794,7 @@
           <span class="chain-label">Làm tiếp ngay với tệp này:</span>
           <button type="button" class="btn-mini chain-btn" data-chain="compress">🗜 Nén nhẹ PDF</button>
           <button type="button" class="btn-mini chain-btn" data-chain="docx">📝 Đổi sang Word</button>
+          <button type="button" class="btn-mini chain-btn" data-chain="xlsx">📊 Xuất Excel</button>
           <button type="button" class="btn-mini chain-btn" data-chain="protect">🔒 Đặt mật khẩu</button>
           <button type="button" class="btn-mini chain-btn" data-chain="watermark">✍ Đóng dấu / Số trang</button>
           <button type="button" class="btn-mini chain-btn" data-chain="img">🖼 Xuất ảnh PNG</button>
@@ -1154,6 +1173,14 @@
             <button type="button" id="btn-refresh-history" class="btn-mini">Làm mới</button>
           </div>
         </div>
+        <div id="account-stats-strip" class="account-stats-strip" hidden>
+          <div class="acc-stat-pill"><strong id="acc-stat-runs">0</strong><span>Lượt chuyển đổi</span></div>
+          <div class="acc-stat-pill"><strong id="acc-stat-files">0</strong><span>Tệp đã xử lý</span></div>
+          <div class="acc-stat-pill"><strong id="acc-stat-bytes">0 KB</strong><span>Tổng dung lượng</span></div>
+        </div>
+        <div id="account-history-search-wrap" class="admin-search-bar" hidden>
+          <input type="search" id="account-history-search" class="admin-search-input" placeholder="🔍 Tìm lịch sử theo tên tệp hoặc định dạng…" autocomplete="off">
+        </div>
         <p class="history-privacy-note">Vì lý do bảo mật, hệ thống chỉ lưu nhật ký tên tệp và tự động xóa tệp tạm sau khi tải xuống.</p>
         <div id="history-loading" class="muted-meta empty-pad" hidden>Đang tải lịch sử chuyển đổi…</div>
         <div id="history-empty" class="muted-meta empty-pad" hidden>Chưa có lượt chuyển đổi nào được lưu. Hãy chuyển đổi một tệp để bắt đầu!</div>
@@ -1397,6 +1424,6 @@
     </button>
   </div>
 
-  <script src="/static/app.js?v=26" defer></script>
+  <script src="/static/app.js?v=27" defer></script>
 </body>
 </html>

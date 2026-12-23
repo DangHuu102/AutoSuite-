@@ -4518,3 +4518,150 @@ html[data-theme="dark"] .sign-canvas {
   background: linear-gradient(135deg, #15803d, #22c55e);
   color: #ffffff;
 }
+
+/* v1.1.1 Signature Live A4 Placement Preview & Account Personal Stats */
+.sign-studio-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px;
+  gap: 0.9rem;
+  align-items: start;
+}
+
+.sign-preview-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.sign-preview-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--subtle);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.sign-preview-page {
+  width: 122px;
+  height: 170px;
+  background: #ffffff;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 8px;
+  position: relative;
+  padding: 12px 10px;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+  overflow: hidden;
+}
+
+.sign-mock-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.sign-mock-lines span {
+  display: block;
+  height: 4px;
+  border-radius: 99px;
+  background: #e2e8f0;
+}
+
+.sign-mock-lines span:nth-child(2) { width: 82%; }
+.sign-mock-lines span:nth-child(4) { width: 68%; }
+.sign-mock-lines span:nth-child(5) { width: 52%; }
+
+.sign-preview-slot {
+  position: absolute;
+  min-width: 24px;
+  min-height: 18px;
+  max-height: 42px;
+  border: 1px dashed #0f766e;
+  border-radius: 4px;
+  background: rgba(240, 253, 250, 0.85);
+  display: grid;
+  place-items: center;
+  padding: 2px;
+  transition: all 0.16s ease;
+}
+
+.sign-preview-slot img {
+  max-width: 100%;
+  max-height: 36px;
+  object-fit: contain;
+  display: block;
+}
+
+.sign-preview-slot span {
+  font-size: 0.56rem;
+  font-weight: 700;
+  color: #0f766e;
+  white-space: nowrap;
+}
+
+.sign-preview-page.pos-bottom_right .sign-preview-slot { right: 8px; bottom: 10px; }
+.sign-preview-page.pos-bottom_left .sign-preview-slot { left: 8px; bottom: 10px; }
+.sign-preview-page.pos-bottom_center .sign-preview-slot { left: 50%; bottom: 10px; transform: translateX(-50%); }
+.sign-preview-page.pos-center .sign-preview-slot { left: 50%; top: 50%; transform: translate(-50%, -50%); }
+
+.account-stats-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.6rem;
+  margin: 0.7rem 0 0.35rem;
+}
+
+.acc-stat-pill {
+  background: #f8fafc;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.55rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.acc-stat-pill strong {
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.acc-stat-pill span {
+  font-size: 0.75rem;
+  color: var(--subtle);
+}
+
+.history-fmt.xlsx {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.history-fmt.img {
+  background: #ffe4e6;
+  color: #be123c;
+}
+
+html[data-theme="dark"] .acc-stat-pill {
+  background: #0f172a;
+  border-color: #334155;
+}
+
+html[data-theme="dark"] .history-fmt.xlsx {
+  background: #064e3b;
+  color: #a7f3d0;
+}
+
+html[data-theme="dark"] .history-fmt.img {
+  background: #4c0519;
+  color: #fecdd3;
+}
+
+@media (max-width: 680px) {
+  .sign-studio-grid {
+    grid-template-columns: 1fr;
+  }
+  .account-stats-strip {
+    grid-template-columns: 1fr;
+  }
+}

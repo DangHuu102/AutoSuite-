@@ -796,10 +796,24 @@ def _normalize_for_job(job: Any, raw_name: str) -> str:
 
 
 def _resolve_unique_names(job: Any, names: list[str]) -> list[str]:
-    from .naming import normalize_pdf_name, resolve_unique_docx_names
+    from .naming import normalize_pdf_name, normalize_xlsx_name, resolve_unique_docx_names
 
     if job.target_format == "docx":
         return resolve_unique_docx_names(names, None)
+    if job.target_format == "xlsx":
+        reserved_xlsx: set[str] = set()
+        xlsx_results: list[str] = []
+        for raw in names:
+            normalized = normalize_xlsx_name(raw)
+            stem = normalized[:-5]
+            candidate = normalized
+            serial = 1
+            while candidate.casefold() in reserved_xlsx:
+                candidate = f"{stem} ({serial}).xlsx"
+                serial += 1
+            reserved_xlsx.add(candidate.casefold())
+            xlsx_results.append(candidate)
+        return xlsx_results
     if job.target_format == "img":
         default_ext = ".jpg" if getattr(job, "image_format", "png") == "jpg" else ".png"
         reserved_img: set[str] = set()
@@ -2309,12 +2323,18 @@ async def api_output_text(request: Request) -> Response:
 
 async def api_chain_job(request: Request) -> Response:
     """Start a follow-up conversion directly from an existing output (zero re-upload!)."""
+    sec = await run_in_threadpool(_get_auth_service().get_security_settings)
+    current_user = getattr(request.state, "user", None)
+    if sec.get("require_auth") and current_user is None:
+        return JSONResponse(
+            {"error": "Vui lòng đăng nhập để thực hiện thao tác nối tiếp."},
+            status_code=401,
+        )
     job_id = request.path_params.get("job_id", "")
     record, err = _get_authorized_job(request, job_id)
     if err is not None or record is None:
         return err or JSONResponse({"error": "Lô chuyển đổi không tồn tại."}, status_code=404)
 
-    current_user = getattr(request.state, "user", None)
     limiter_key = f"u:{current_user.id}" if current_user is not None else f"ip:{_get_client_ip(request)}"
     ok_up, retry_after = _get_upload_limiter().check_and_record(limiter_key)
     if not ok_up:

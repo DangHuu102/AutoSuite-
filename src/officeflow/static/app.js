@@ -790,11 +790,17 @@
     const cap = state.capabilities || {};
     const needOtp = Boolean(cap.email_otp_required);
     const smtpOk = Boolean(cap.smtp_configured);
-    if (els.btnSendSignupOtp) els.btnSendSignupOtp.hidden = !needOtp;
+    if (els.btnSendSignupOtp) {
+      els.btnSendSignupOtp.hidden = !needOtp;
+      els.btnSendSignupOtp.disabled = needOtp && !smtpOk;
+    }
     if (els.signupOtpField) els.signupOtpField.hidden = !needOtp;
     if (els.signupSmtpWarning) els.signupSmtpWarning.hidden = !(needOtp && !smtpOk);
     if (els.forgotSmtpWarning) {
       els.forgotSmtpWarning.hidden = smtpOk;
+    }
+    if (els.btnSendForgotOtp) {
+      els.btnSendForgotOtp.disabled = !smtpOk;
     }
   }
 
@@ -3658,8 +3664,9 @@
     if (els.authContextNotice) {
       els.authContextNotice.textContent = `🔒 ${message || "Vui lòng đăng nhập để tiếp tục sử dụng AutoSuite."}`;
       els.authContextNotice.hidden = false;
+    } else {
+      showToast(message || "Vui lòng đăng nhập để tiếp tục.");
     }
-    showToast(message || "Vui lòng đăng nhập để tiếp tục.");
     if (useReplace) {
       history.replaceState({ view: "login" }, "", "#login");
       navigateView("login", false);
@@ -4093,6 +4100,9 @@
     const isSignup = tabName === "signup";
     const isForgot = tabName === "forgot";
     const isLogin = !isSignup && !isForgot;
+    if (!isLogin && els.authContextNotice) {
+      els.authContextNotice.hidden = true;
+    }
     els.tabAuthLogin.classList.toggle("active", isLogin);
     els.tabAuthSignup.classList.toggle("active", isSignup);
     els.tabAuthLogin.setAttribute("aria-selected", isLogin ? "true" : "false");

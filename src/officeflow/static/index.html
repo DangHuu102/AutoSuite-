@@ -7,7 +7,7 @@
   <title>AutoSuite — Chuyển đổi PDF, Word &amp; OCR tốc độ cao</title>
   <script>try{if(localStorage.getItem("autosuite_theme")==="dark")document.documentElement.dataset.theme="dark";}catch(_){}</script>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%232563eb'/%3E%3Cpath d='M10 11h10l6 6v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z' fill='%23fff'/%3E%3Cpath d='M20 11v6h6' fill='%2393c5fd'/%3E%3Cpath d='M12 21h10M12 17h6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=30">
+  <link rel="stylesheet" href="/static/styles.css?v=31">
 </head>
 <body>
   <div id="drag-overlay" class="drag-overlay" hidden aria-hidden="true">
@@ -175,11 +175,9 @@
         </div>
 
         <div class="home-trust-row">
-          <span class="home-trust-item">🔒 Riêng tư tại máy chủ riêng · Tự xóa tệp tạm</span>
-          <span class="home-trust-dot" aria-hidden="true">•</span>
-          <span class="home-trust-item">⚡ Xử lý hàng loạt nhiều tệp cùng lúc</span>
-          <span class="home-trust-dot" aria-hidden="true">•</span>
-          <span class="home-trust-item">🇻🇳 OCR &amp; Trợ lý AI hiểu sâu tiếng Việt</span>
+          <span class="home-trust-item">🔒 Máy chủ riêng · Tự xóa tệp tạm</span>
+          <span class="home-trust-item">⚡ Xử lý hàng loạt nhiều tệp</span>
+          <span class="home-trust-item">🇻🇳 OCR &amp; AI hiểu tiếng Việt</span>
         </div>
       </div>
 
@@ -341,9 +339,10 @@
               <span class="home-tool-icon tone-emerald" aria-hidden="true">
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
               </span>
+              <span class="home-tool-tag tone-emerald">Nhẹ file</span>
             </div>
             <h3 class="home-tool-name">Nén PDF</h3>
-            <p class="home-tool-desc">Giảm nhanh dung lượng file PDF để nộp hồ sơ trực tuyến hoặc gửi email mà vẫn rõ nét.</p>
+            <p class="home-tool-desc">Giảm nhanh dung lượng PDF để nộp hồ sơ hoặc gửi email mà vẫn giữ độ nét.</p>
           </button>
 
           <button type="button" class="home-tool-card" data-home-mode="splitpdf" data-cat="organize" data-keywords="tach trang cat xoay split rotate pdf 90 180">
@@ -351,9 +350,10 @@
               <span class="home-tool-icon tone-purple" aria-hidden="true">
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
               </span>
+              <span class="home-tool-tag tone-purple">Trực quan</span>
             </div>
             <h3 class="home-tool-name">Tách &amp; Xoay PDF</h3>
-            <p class="home-tool-desc">Trích xuất chính xác khoảng trang cần lấy, tách lẻ từng trang hoặc xoay chiều 90°/180°.</p>
+            <p class="home-tool-desc">Trích xuất khoảng trang, tách lẻ từng trang hoặc xoay chiều 90°/180° trực quan.</p>
           </button>
 
           <button type="button" class="home-tool-card" data-home-mode="pdf2img" data-cat="convert" data-keywords="pdf sang anh png jpg hinh xuat zip">
@@ -361,9 +361,10 @@
               <span class="home-tool-icon tone-pink" aria-hidden="true">
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
               </span>
+              <span class="home-tool-tag tone-pink">200 DPI</span>
             </div>
             <h3 class="home-tool-name">PDF → Ảnh PNG / JPG</h3>
-            <p class="home-tool-desc">Xuất từng trang PDF thành ảnh 200 DPI sắc nét, xem trước trực tiếp hoặc tải trọn bộ ZIP.</p>
+            <p class="home-tool-desc">Xuất từng trang PDF thành ảnh 200 DPI sắc nét, xem trước hoặc tải trọn bộ ZIP.</p>
           </button>
 
           <button type="button" class="home-tool-card" data-home-mode="securitypdf" data-cat="security" data-keywords="khoa mo mat khau bao mat aes 256 protect unlock pdf">
@@ -374,7 +375,7 @@
               <span class="home-tool-tag tone-slate">AES-256</span>
             </div>
             <h3 class="home-tool-name">Khóa / Mở mật khẩu PDF</h3>
-            <p class="home-tool-desc">Đặt mật khẩu mã hóa hợp đồng, bảng lương chuẩn AES-256 hoặc gỡ mật khẩu tệp PDF hiện có.</p>
+            <p class="home-tool-desc">Mã hóa hợp đồng, bảng lương chuẩn AES-256 hoặc gỡ mật khẩu PDF hiện có.</p>
           </button>
 
           <button type="button" class="home-tool-card" data-home-mode="watermarkpdf" data-cat="security" data-keywords="dong dau chu chim watermark so trang chan trang pdf">
@@ -382,9 +383,10 @@
               <span class="home-tool-icon tone-cyan" aria-hidden="true">
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
               </span>
+              <span class="home-tool-tag tone-cyan">Bản quyền</span>
             </div>
             <h3 class="home-tool-name">Đóng dấu &amp; Số trang</h3>
-            <p class="home-tool-desc">Chèn chữ chìm bản quyền tiếng Việt có dấu và tự động đánh số trang (Trang 1 / N).</p>
+            <p class="home-tool-desc">Chèn chữ chìm bản quyền tiếng Việt có dấu và tự động đánh số trang (1 / N).</p>
           </button>
 
           <button type="button" class="home-tool-card" data-home-mode="signpdf" data-cat="security" data-keywords="ky ten dien tu chu ky sign pdf hop dong don tu con dau">
@@ -998,7 +1000,7 @@
       <div class="card auth-card">
         <div class="auth-tabs" role="tablist">
           <button type="button" role="tab" aria-selected="true" id="tab-auth-login" class="auth-tab active">Đăng nhập</button>
-          <button type="button" role="tab" aria-selected="false" id="tab-auth-signup" class="auth-tab">Đăng ký tài khoản</button>
+          <button type="button" role="tab" aria-selected="false" id="tab-auth-signup" class="auth-tab">Đăng ký</button>
         </div>
 
         <div id="auth-context-notice" class="alert alert-info" hidden></div>
@@ -1014,7 +1016,7 @@
 
           <div class="form-field">
             <label for="login-identifier">Email hoặc Tên người dùng</label>
-            <input type="text" id="login-identifier" autocomplete="username" required placeholder="vd: name@example.com hoặc nguyenvana">
+            <input type="text" id="login-identifier" autocomplete="username" required placeholder="Email hoặc tên đăng nhập">
             <span id="err-login-identifier" class="field-error"></span>
           </div>
 
@@ -1052,7 +1054,7 @@
           </div>
 
           <div id="signup-smtp-warning" class="alert alert-warn" hidden>
-            Hệ thống bắt buộc xác minh mã OTP Gmail khi đăng ký, nhưng Quản trị viên chưa cấu hình Gmail SMTP (vào <strong>Quản trị → Cấu hình Gmail gửi mã OTP</strong> để điền Gmail &amp; App Password 16 ký tự).
+            Dịch vụ gửi mã xác minh Gmail (OTP) hiện đang tạm bảo trì. Vui lòng liên hệ Quản trị viên để được cấp tài khoản hoặc thử lại sau.
           </div>
 
           <div class="form-field">
@@ -1072,7 +1074,7 @@
 
           <div id="signup-otp-field" class="form-field" hidden>
             <label for="signup-otp-code">Mã xác minh Gmail (6 chữ số)</label>
-            <input type="text" id="signup-otp-code" class="otp-code-input" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="Nhập 6 số gửi về Gmail">
+            <input type="text" id="signup-otp-code" class="otp-code-input" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="Nhập mã 6 số">
             <span id="err-signup-otp" class="field-error"></span>
           </div>
 
@@ -1111,7 +1113,7 @@
           </div>
 
           <div id="forgot-smtp-warning" class="alert alert-warn" hidden>
-            Máy chủ chưa cấu hình Gmail SMTP. Hãy nhờ Quản trị viên vào mục <strong>Quản trị → Cấu hình Gmail gửi OTP</strong> để bật tính năng này.
+            Tính năng khôi phục mật khẩu qua Gmail hiện chưa được kích hoạt. Vui lòng liên hệ Quản trị viên để được hỗ trợ đặt lại mật khẩu.
           </div>
 
           <div class="form-field">
@@ -1125,7 +1127,7 @@
 
           <div class="form-field">
             <label for="forgot-otp-code">Mã xác minh OTP (6 chữ số)</label>
-            <input type="text" id="forgot-otp-code" class="otp-code-input" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="Nhập 6 số gửi về Gmail">
+            <input type="text" id="forgot-otp-code" class="otp-code-input" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="Nhập mã 6 số">
             <span id="err-forgot-otp" class="field-error"></span>
           </div>
 
@@ -1480,6 +1482,6 @@
     </button>
   </div>
 
-  <script src="/static/app.js?v=30" defer></script>
+  <script src="/static/app.js?v=31" defer></script>
 </body>
 </html>

@@ -5174,3 +5174,171 @@ html[data-theme="dark"] .chat-cite-badge {
     min-height: 120px;
   }
 }
+
+/* =========================================================================
+   v1.3.1 Live Production Audit Polish (Dark Tone Badges, Grid Symmetry,
+   OTP Placeholder, Mobile Tap Targets & Focus/Active States)
+   ========================================================================= */
+
+/* Balanced 12-card grid + full-width featured AI card on Desktop & Tablet */
+.home-tool-card {
+  height: 100%;
+}
+
+@media (min-width: 561px) {
+  .home-tool-card-ai {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    align-items: center;
+    gap: 1rem;
+    padding: 1.05rem 1.3rem;
+  }
+  .home-tool-card-ai .home-card-top {
+    flex-shrink: 0;
+    gap: 0.65rem;
+  }
+  .home-tool-card-ai .home-tool-name {
+    margin: 0;
+    white-space: nowrap;
+  }
+  .home-tool-card-ai .home-tool-desc {
+    flex: 1;
+  }
+}
+
+/* Trust pills without dangling wrapping dots */
+.home-trust-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.24rem 0.68rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid #e2e8f0;
+  color: var(--muted);
+}
+
+html[data-theme="dark"] .home-trust-item {
+  background: rgba(15, 23, 42, 0.72);
+  border-color: #334155;
+  color: #cbd5e1;
+}
+
+/* Dark Mode jewel-tone icon & badge palettes (no blinding white patches) */
+html[data-theme="dark"] .tone-indigo  { background: rgba(99, 102, 241, 0.2);  color: #a5b4fc; }
+html[data-theme="dark"] .tone-rose    { background: rgba(244, 63, 94, 0.2);   color: #fda4af; }
+html[data-theme="dark"] .tone-cobalt  { background: rgba(59, 130, 246, 0.2);  color: #93c5fd; }
+html[data-theme="dark"] .tone-teal    { background: rgba(20, 184, 166, 0.2);  color: #5eead4; }
+html[data-theme="dark"] .tone-amber   { background: rgba(245, 158, 11, 0.2);  color: #fcd34d; }
+html[data-theme="dark"] .tone-emerald { background: rgba(16, 185, 129, 0.2);  color: #6ee7b7; }
+html[data-theme="dark"] .tone-purple  { background: rgba(168, 85, 247, 0.2);  color: #d8b4fe; }
+html[data-theme="dark"] .tone-pink    { background: rgba(236, 72, 153, 0.2);  color: #f9a8d4; }
+html[data-theme="dark"] .tone-slate   { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
+html[data-theme="dark"] .tone-cyan    { background: rgba(6, 182, 212, 0.2);   color: #67e8f9; }
+
+/* OTP input: keep digits wide-spaced, but keep placeholder compact and crisp */
+.otp-code-input::placeholder {
+  letter-spacing: 0.02em;
+  font-weight: 500;
+  font-size: 0.88rem;
+}
+
+/* Auth tabs: single-line balanced pill tabs */
+.auth-tab {
+  white-space: nowrap;
+  min-height: 40px;
+}
+
+/* Accessible >= 40px tap targets */
+.btn-theme-toggle {
+  width: 40px;
+  height: 40px;
+}
+
+.btn-pw-toggle {
+  right: 0.2rem;
+  min-width: 40px;
+  min-height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.checkbox-row {
+  min-height: 38px;
+}
+
+.checkbox-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--cobalt);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.btn-auth-ghost,
+.btn-auth-primary,
+.btn-auth-admin {
+  min-height: 38px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.home-cat-pill {
+  min-height: 38px;
+}
+
+.auth-options-row .btn-link,
+.auth-footer-switch .btn-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 38px;
+  padding: 0 0.2rem;
+}
+
+/* Dark Mode active/focus/visited stability for .back-pill & #btn-theme-toggle */
+html[data-theme="dark"] .back-pill,
+html[data-theme="dark"] .back-pill:visited,
+html[data-theme="dark"] .back-pill:focus,
+html[data-theme="dark"] .back-pill:active,
+html[data-theme="dark"] .btn-theme-toggle,
+html[data-theme="dark"] .btn-theme-toggle:focus,
+html[data-theme="dark"] .btn-theme-toggle:active {
+  background: #1e293b;
+  border-color: #475569;
+  color: #f1f5f9;
+}
+
+html[data-theme="dark"] .back-pill:hover,
+html[data-theme="dark"] .btn-theme-toggle:hover {
+  background: #334155;
+  border-color: #64748b;
+  color: #ffffff;
+}
+
+/* Tablet CTA row fits cleanly on 1 line */
+@media (min-width: 681px) and (max-width: 900px) {
+  .home-hero-actions {
+    gap: 0.5rem;
+  }
+  .btn-home-cta,
+  .btn-home-ai,
+  .btn-home-outline {
+    padding: 0 0.95rem;
+    font-size: 0.88rem;
+  }
+}
+
+@media (max-width: 480px) {
+  .home-hero-badge {
+    border-radius: 14px;
+    line-height: 1.38;
+    padding: 0.36rem 0.78rem;
+  }
+  .home-tool-card-ai {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

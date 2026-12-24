@@ -1,28 +1,26 @@
-# HANDOFF — AutoSuite / OfficeFlow (`v1.2.0`)
+# HANDOFF — AutoSuite / OfficeFlow (`v1.3.0`)
 
 Cập nhật lần cuối: `2026-12-24`
 Production URL: `https://autosuite.expsolution.io`
 GitHub Remote: `https://github.com/DangHuu102/AutoSuite-.git` (branch `master`)
 
-## 1. Tổng quan kiến trúc & tính năng hiện tại (`v1.2.0`)
+## 1. Tổng quan kiến trúc & nâng cấp mới nhất (`v1.3.0`)
 
-1. **Đáp ứng đầy đủ đặc tả gốc (`specs/001-office-to-pdf-batch/spec.md` & `contracts/batch-conversion.md`)**:
-   - **Preflight minh bạch (US2 / FR-004 / FR-005)**: Hiển thị tên đầu ra dự kiến (`→ Dự kiến: ...`) và gắn nhãn cảnh báo trùng tên ngay trên danh sách tệp trước khi chạy; kiểm tra tệp tồn tại thật trong thư mục đích (`showDirectoryPicker`) để **không bao giờ ghi đè âm thầm** tệp có sẵn trên ổ đĩa.
-   - **Tổng kết lô rõ ràng (US3 / FR-011)**: Dải thống kê `Tổng tệp nguồn · Thành công · Lỗi · Bỏ qua` kèm xuất báo cáo `CSV` (BOM UTF-8, chống formula injection) và `JSON` không lưu nội dung tài liệu.
-   - **Kiểm soát bản tạm & OCR an toàn (US2-4 / FR-008 / FR-014 / FR-015)**: Nút **🗑 Hủy lô & xóa bản tạm** xóa tức thì staging trên máy chủ; cảnh báo rõ khi OCR không tìm thấy chữ (`searchable_text === false`); chặn sớm PDF có **chữ ký số** (`_has_digital_signature`) trước khi OCR để không làm hỏng chữ ký số.
-   - **Gợi ý AI có xác nhận của người dùng (US5 / FR-018)**: Hộp kiểm `#chk-ai-reviewed` bắt buộc người dùng xác nhận đã xem gợi ý giữ/bỏ qua và tên đề xuất trước khi áp dụng.
+1. **Độ tin cậy Backend, Khử Deadlock & Chuẩn hóa Đặc tả gốc (`spec.md` & `contracts/batch-conversion.md`)**:
+   - **Khắc phục lỗi self-deadlock & rò rỉ tệp tạm (`webapp.py`)**: Giải phóng `record.lock` trước khi gọi `_store.pop()` khi hủy lô đang chờ; bổ sung cơ chế atomic reader lease (`acquire_lease`/`release_lease`) đồng bộ trên mọi endpoint tải tệp, xem trước, trích chữ, nối tác vụ, ghép PDF và AI để không bao giờ xóa tệp tạm đang phục vụ và tự dọn ngay khi lease cuối kết thúc.
+   - **Bảo vệ RAM & tiến trình Linux (`converter.py`, `ocr.py`, `pdf_tools.py`, `pdf_to_word.py`, `webapp.py`)**:
+     - Tự dò `tessdata` hệ thống Linux (`/usr/share/tesseract-ocr/{5,4.00,}/tessdata`, `/usr/share/tessdata`) giúp `doctor --strict` và tự xoay trang `--rotate-pages` (OSD) hoạt động đúng trên Ubuntu VPS.
+     - Diệt cả nhóm tiến trình POSIX (`start_new_session` + `os.killpg(..., SIGKILL)`) khi timeout; giữ nguyên tùy chọn loại slide ẩn/ghi chú (`FR-010`) khi thử lại `.pptx`/`.ppt`/`.odp`; giới hạn công việc nặng đồng thời qua `_HEAVY_SEM` (`OFFICEFLOW_HEAVY_CONCURRENCY`, mặc định `1` trên Linux).
+     - Không đột biến `Image.MAX_IMAGE_PIXELS` toàn cục, chặn ảnh bom pixel (60 MP OCR / 25 MP ký tên & chat / 8 MP ảnh Word), giới hạn 50 khung TIFF và 100 trang tách/xuất ảnh; nén mạnh PDF ghi JPEG ra thư mục tạm thay vì giữ trong RAM; chặn `merge_pdfs` lộ tên hex tạm nội bộ; xóa mật khẩu & ảnh chữ ký khỏi bộ nhớ sau xử lý.
+   - **Báo cáo & Đặt tên chuẩn đặc tả (`reporting.py`, `naming.py`, `models.py`, `ai_filter.py`, `doc_chat.py`)**:
+     - Mặc định ngôn ngữ OCR là Tiếng Việt (`vie` theo `FR-015`), bắt tên thiết bị Windows có dấu chấm (`CON.1.pdf`), xuất báo cáo `report.json`/`report.csv` chính xác với `succeeded_count`, nhiều đầu ra/nguồn và tên đã chỉnh sửa; tải ZIP nhiều `.xlsx` dùng tên `AutoSuite-Excel.zip`.
+     - Đồng bộ khóa AI mã hóa từ Admin DB sang cả `doc_chat` và `ai_filter`; ép buộc `cloud_consent=True` (hoặc `OFFICEFLOW_CLOUD_AI_AUTO=1`) trước khi gửi nội dung tệp đính kèm lên AI trực tuyến; bổ sung `"store": False` cho OpenAI API; khắc phục phân tích `X-Forwarded-For` từ phải sang trái và quyền `0o600` cho `.session_secret`.
 
-2. **Bộ 13 công cụ chuyển đổi & xử lý tài liệu (`converter.py`, `ocr.py`, `pdf_to_word.py`, `pdf_tools.py`)**:
-   - Word/Excel/PowerPoint/RTF/ODF → PDF chuẩn (LibreOffice headless, bỏ slide ẩn/ghi chú).
-   - PDF → Word (`.docx`) giữ bố cục hoặc OCR sửa chữ; PDF → Excel (`.xlsx`, zero-dep OOXML).
-   - Scan / Ảnh (PNG/JPG/WEBP/HEIC/TIFF nhiều trang) → PDF chuẩn A4 có lớp chữ OCR tiếng Việt/Anh.
-   - Ghép PDF/Ảnh, Nén PDF, Tách/Xoay/Sắp xếp trang trực quan bằng ảnh thu nhỏ (`POST /api/pdf/thumbnails`), PDF → Ảnh 200 DPI, Khóa/Mở mật khẩu AES-256 (đã sửa lỗi preflight `unlock_pdf` trong `batch.py`), Đóng dấu & Đánh số trang, Ký điện tử PDF (vẽ tay + Hoàn tác, gõ tên, tải ảnh con dấu, xem trước vị trí A4).
-
-3. **Trợ lý AI chống lặp & Quản trị bảo mật (`doc_chat.py`, `auth.py`, `webapp.py`)**:
-   - Chống lặp từ/cụm từ theo thời gian thực (`_guard_repetition_stream`, `repeat_penalty`, khử lặp dòng tài liệu, chống lặp hội thoại).
-   - Xác thực SQLite + RBAC (`Admin` / `User`), chặn email rác/sai chính tả, OTP 6 số qua Gmail SMTP (mã hóa `enc1$`), và **Cấu hình Trợ lý AI trực tuyến (Gemini / Groq / OpenAI)** mã hóa trong DB kèm chống SSRF ngay trong `#view-admin`.
-   - Gia cố VPS `k24-vm1` (`autosuite.service`): `OFFICEFLOW_REQUIRE_AUTH=1`, `OFFICEFLOW_REQUIRE_EMAIL_OTP=1`, `OFFICEFLOW_MAX_JOBS=16`, `MemoryMax=900M` (~26 MB RAM chạy thực tế).
+2. **Nâng cấp toàn diện Giao diện, Dark Mode, Mobile & Khả năng truy cập (`index.html`, `styles.css`, `app.js` — `?v=30`)**:
+   - **Chống chớp sáng & Dark Mode toàn diện**: Thêm `<meta name="color-scheme" content="light dark">` + script chống FOUC; sửa toàn bộ lỗi tương phản trên Dark Mode (bao gồm `#select-preview-output`, `.diag-card`, `.preview-table`, `.stem-input-group`, `.meta-chip`, `.step-pill`, `.btn-outline-cobalt`, `.toast.error`, `.alert-warn`/`.alert-warning`).
+   - **Lô hỗn hợp, Retry tệp lỗi & Trùng tên trực tiếp**: Mặc định tách ảnh riêng (`FR-003`) & OCR `vie` (`FR-015`); gắn nhãn loại tệp `.file-type-pill` và chỉ cho sắp xếp/đánh số `Trang N` lên đúng tệp ảnh tham gia ghép; giữ tệp vượt giới hạn `>20` kèm biểu ngữ hướng dẫn chia lô (`SC-007`); gửi kèm tệp không hỗ trợ trong chế độ Tự động để ghi nhận `Bỏ qua` vào Outcome Strip & báo cáo; nút **↻ Thử lại tệp lỗi (N)** giữ nguyên kết quả đã xong; phát hiện trùng tên trực tiếp trên màn hình tải xuống + đồng bộ bộ chọn Xem trước/Hỏi đáp/`.TXT`.
+   - **AI gợi ý tên, Chống lỗi Sticky Preview & Bảo vệ dữ liệu**: Sửa lỗi dính ẩn `#drawer-preview` sau khi xuất `.xlsx`; mở `#drawer-ai` (thu gọn mặc định) cho mọi người dùng trên lô PDF kèm nút **Áp dụng tệp này** cho từng tệp; thêm hộp xác nhận gửi tệp đính kèm lên AI trực tuyến trong khung chat nổi; bỏ chuỗi mật khẩu mặc định khỏi giao diện quản trị; tự xóa ô mật khẩu/watermark/page-plan khi Xóa hết hoặc Đăng xuất; sửa bố cục Mobile `≤680px` không tràn ngang và bổ sung `:focus-visible` / ARIA / điều khiển bàn phím.
 
 ## 2. Trạng thái kiểm thử
-- **Unit & Integration Tests**: Toàn bộ 8 bộ test chính (`test_v11_features`, `test_v10_pain_points`, `test_v09_pain_points`, `test_v08_pain_points`, `test_email_otp`, `test_auth`, `test_v07_pain_points`, `test_doc_chat`) + các bộ cốt lõi (`test_naming_and_validation`, `test_staging_batch_and_reporting`, `test_ai_filter_and_cli`, `test_pdf_tools_and_security`) đều xanh.
-- **Live Browser & HTTPS Production QA**: 0 lỗi console ở cả Chế độ Sáng & Tối, đã kiểm chứng trên `https://autosuite.expsolution.io`.
+- **Unit & Integration Tests**: **84/84 tests PASS** trên toàn bộ 15 bộ kiểm thử (`python -m unittest discover -s tests -v`), bao gồm LibreOffice thật, OCRmyPDF thật, cô lập DB cho `test_webapp.py`, kiểm tra toàn bộ DOM ID (`test_frontend_dom_ids_exist_in_index_html`) và bộ hồi quy v1.3.0 (`test_v130_leases_report_metrics_ai_sync_and_consent_gate`).
+- **Live Browser & Production QA**: Đã kiểm chứng trên Desktop (`1280×800`), Dark Mode, Mobile (`390×844` không tràn ngang), lô hỗn hợp 3 tệp, cảnh báo trùng tên, `0` lỗi console; đã triển khai và kiểm chứng trực tiếp trên `https://autosuite.expsolution.io`.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -155,6 +156,12 @@ def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
             return
         except Exception:
             pass
+    else:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            return
+        except Exception:
+            pass
     try:
         proc.kill()
     except Exception:
@@ -212,6 +219,7 @@ class LibreOfficeConverter:
                     errors="replace",
                     shell=False,
                     env=env,
+                    start_new_session=(os.name != "nt"),
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
             except OSError as exc:
@@ -271,13 +279,20 @@ class LibreOfficeConverter:
             source_path, output_dir, filter_argument, cancel_event=cancel_event
         )
 
-        # Fallback: retry with auto-detected "pdf" filter (handles HTML-as-.doc, cold-start quirks,
-        # renamed OOXML/ODF files, or Calc/Web export edge cases).
+        # Check for password/encryption errors BEFORE retrying fallback (saves CPU & time)
         if returncode != 0 or found_pdf is None:
-            fallback_arg = "pdf" if filter_argument != "pdf" else filter_argument
-            returncode, stdout, stderr, found_pdf = self._run_soffice(
-                source_path, output_dir, fallback_arg, cancel_event=cancel_event
-            )
+            first_details = f"{stderr}\n{stdout}".casefold()
+            if "password" in first_details or "encrypted" in first_details or "protected" in first_details:
+                raise ConversionError(
+                    "LibreOffice không mở được tệp; tệp có thể được bảo vệ bằng mật khẩu.",
+                    IssueCode.PASSWORD_PROTECTED,
+                )
+            # Fallback: retry with auto-detected "pdf" filter for Word/Excel/HTML-as-.doc edge cases,
+            # while NEVER dropping Impress hidden-slide/notes exclusion options (FR-010).
+            if extension not in {".pptx", ".ppt", ".odp"} and filter_argument != "pdf":
+                returncode, stdout, stderr, found_pdf = self._run_soffice(
+                    source_path, output_dir, "pdf", cancel_event=cancel_event
+                )
 
         if returncode != 0 or found_pdf is None:
             details = f"{stderr}\n{stdout}".casefold()

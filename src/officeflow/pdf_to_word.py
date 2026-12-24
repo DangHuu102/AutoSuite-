@@ -1150,19 +1150,31 @@ def _build_visual_image_docx(
 
         for idx in range(total):
             page = pdf_doc[idx]
+            bitmap = None
+            raw_pil = None
+            pil_img = None
             try:
                 w_pt, h_pt = page.get_size()
                 max_edge = max(w_pt, h_pt, 1.0)
                 scale = min(2.2, max(1.15, 1680.0 / max_edge))
+                area = max(w_pt * h_pt, 1.0)
+                if area * scale * scale > 8_000_000.0:
+                    scale = max(0.35, (8_000_000.0 / area) ** 0.5)
                 bitmap = page.render(scale=scale)
-                pil_img = bitmap.to_pil().convert("RGB")
+                raw_pil = bitmap.to_pil()
+                pil_img = raw_pil if raw_pil.mode == "RGB" else raw_pil.convert("RGB")
                 img_w, img_h = pil_img.size
+                img_buf = io.BytesIO()
+                pil_img.save(img_buf, format="JPEG", quality=90, optimize=True)
+                img_buf.seek(0)
             finally:
+                if pil_img is not None and pil_img is not raw_pil:
+                    pil_img.close()
+                if raw_pil is not None:
+                    raw_pil.close()
+                if bitmap is not None:
+                    bitmap.close()
                 page.close()
-
-            img_buf = io.BytesIO()
-            pil_img.save(img_buf, format="JPEG", quality=90, optimize=True)
-            img_buf.seek(0)
 
             ratio_w = (printable_w - 0.04) / max(img_w, 1)
             ratio_h = (printable_h - 0.18) / max(img_h, 1)
@@ -1311,8 +1323,9 @@ def convert_pdf_to_docx(
     output_docx_path: Path,
     *,
     ocr_processor: OCRProcessor | None = None,
-    ocr_language: str = "vie+eng",
+    ocr_language: str = "vie",
     word_mode: str = "layout",
+    cancel_event: Any = None,
 ) -> WordConversionResult:
     """Convert a PDF file to Word (.docx) using a 3-path hybrid fidelity engine.
 
@@ -1365,10 +1378,17 @@ def convert_pdf_to_docx(
     temp_dir_obj: tempfile.TemporaryDirectory | None = None
     pdfium_doc = None
     try:
-        if not has_text and ocr_processor is not None:
+        if not has_text:
+            if ocr_processor is None:
+                raise ConversionError(
+                    "Tệp PDF scan/ảnh này chưa có lớp chữ và hệ thống chưa sẵn sàng OCRmyPDF/Tesseract để trích xuất chữ.",
+                    IssueCode.OCR_FAILED,
+                )
             temp_dir_obj = tempfile.TemporaryDirectory(prefix="pdf2docx-ocr-")
             ocr_out = Path(temp_dir_obj.name) / "ocr.pdf"
-            ocr_res = ocr_processor.process(pdf_path, ocr_out, language=ocr_language)
+            ocr_res = ocr_processor.process(
+                pdf_path, ocr_out, language=ocr_language, cancel_event=cancel_event
+            )
             working_pdf = ocr_res.pdf_path
             used_ocr = True
             reader = PdfReader(str(working_pdf), strict=False)
@@ -1386,6 +1406,8 @@ def convert_pdf_to_docx(
         def _iter_page_blocks() -> Iterable[list[_PageBlock]]:
             nonlocal table_count, paragraph_count
             for page_idx in range(page_count):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise ConversionError("Tác vụ chuyển đổi Word đã bị hủy theo yêu cầu.")
                 if pdfium_doc is not None and page_idx < len(pdfium_doc):
                     spans, rules = _extract_pdfium_page_layout(pdfium_doc, page_idx)
                 else:

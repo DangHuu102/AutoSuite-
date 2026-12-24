@@ -424,6 +424,8 @@ class SessionTokenManager:
             generated = secrets.token_hex(32)
             try:
                 self._secret_path.write_text(generated, encoding="utf-8")
+                if os.name != "nt":
+                    os.chmod(self._secret_path, 0o600)
             except OSError:
                 pass
             self._secret = generated.encode("utf-8")
@@ -1067,8 +1069,16 @@ class AuthService:
 
     def _record_failure(self, key: str) -> None:
         now = time.monotonic()
+        cutoff = now - 300.0
         with self._rate_lock:
             self._failed_attempts.setdefault(key, []).append(now)
+            if len(self._failed_attempts) > 1024:
+                stale = [k for k, ts in self._failed_attempts.items() if not any(t > cutoff for t in ts)]
+                for k in stale:
+                    self._failed_attempts.pop(k, None)
+                while len(self._failed_attempts) > 1024:
+                    oldest_key = next(iter(self._failed_attempts))
+                    self._failed_attempts.pop(oldest_key, None)
 
     def _clear_failures(self, key: str) -> None:
         with self._rate_lock:

@@ -367,26 +367,56 @@ class BoundedJobStore:
     def get(self, job_id: str) -> JobRecord | None:
         return self.touch(job_id)
 
+    def acquire_lease(self, record: JobRecord) -> bool:
+        """Atomically pin a job against eviction/deletion while serving downloads, previews, or AI."""
+        with self._lock:
+            jid = record.job.batch_id
+            if self._jobs.get(jid) is not record:
+                return False
+            with record.lock:
+                if record.cancelled or record.job.staging_dir is None:
+                    return False
+                record.in_use += 1
+                record.last_accessed = time.monotonic()
+            self._jobs.move_to_end(jid)
+            return True
+
+    def release_lease(self, record: JobRecord) -> None:
+        """Release an active reader lease and finalize deferred cancellation if waiting."""
+        to_evict: JobRecord | None = None
+        with self._lock:
+            with record.lock:
+                record.in_use = max(0, record.in_use - 1)
+                should_evict = (
+                    record.in_use == 0
+                    and not record.worker_active
+                    and record.cancelled
+                )
+            if should_evict:
+                to_evict = self._jobs.pop(record.job.batch_id, None)
+        if to_evict is not None:
+            self._finalize_eviction([to_evict])
+
     def put(self, record: JobRecord) -> bool:
         evicted: list[JobRecord] = []
         now = time.monotonic()
         with self._lock:
             for jid, rec in list(self._jobs.items()):
-                if (
-                    not self._is_protected(rec)
-                    and (now - rec.last_accessed) > self.ttl_seconds
-                ):
+                with rec.lock:
+                    can_evict = (
+                        not self._is_protected(rec)
+                        and (now - rec.last_accessed) > self.ttl_seconds
+                    )
+                if can_evict:
                     evicted.append(self._jobs.pop(jid))
 
             while len(self._jobs) >= self.max_jobs:
-                victim_id = next(
-                    (
-                        jid
-                        for jid, rec in self._jobs.items()
-                        if not self._is_protected(rec)
-                    ),
-                    None,
-                )
+                victim_id = None
+                for jid, rec in self._jobs.items():
+                    with rec.lock:
+                        if not self._is_protected(rec):
+                            victim_id = jid
+                            break
                 if victim_id is None:
                     break
                 evicted.append(self._jobs.pop(victim_id))
@@ -406,11 +436,13 @@ class BoundedJobStore:
             return None
         with self._lock:
             record = self._jobs.get(job_id)
-            if record is None or record.worker_active or record.in_use > 0:
+            if record is None:
                 return None
+            with record.lock:
+                if record.worker_active or record.in_use > 0:
+                    return None
             self._jobs.pop(job_id, None)
-        if record is not None:
-            self._finalize_eviction([record])
+        self._finalize_eviction([record])
         return record
 
     def cancel_or_pop(self, job_id: str) -> bool:
@@ -442,10 +474,12 @@ class BoundedJobStore:
         active_ids: set[str] = set()
         with self._lock:
             for jid, rec in list(self._jobs.items()):
-                if (
-                    not self._is_protected(rec)
-                    and (now - rec.last_accessed) > self.ttl_seconds
-                ):
+                with rec.lock:
+                    can_evict = (
+                        not self._is_protected(rec)
+                        and (now - rec.last_accessed) > self.ttl_seconds
+                    )
+                if can_evict:
                     evicted.append(self._jobs.pop(jid))
                 else:
                     active_ids.add(jid)
@@ -479,6 +513,8 @@ class BoundedJobStore:
                 with rec.lock:
                     staging_dir = rec.job.staging_dir
                     rec.job.staging_dir = None
+                    rec.job.pdf_password = ""
+                    rec.job.signature_data = ""
                     rec.job.outputs.clear()
                     rec.job.sources.clear()
                     rec.ai_suggestions.clear()
@@ -497,6 +533,12 @@ def _default_max_jobs() -> int:
 
 
 _store = BoundedJobStore(max_jobs=_default_max_jobs(), ttl_seconds=1800.0)
+_heavy_sem_default = 1 if os.name != "nt" else 2
+try:
+    _heavy_concurrency = max(1, min(4, int(os.environ.get("OFFICEFLOW_HEAVY_CONCURRENCY", str(_heavy_sem_default)))))
+except ValueError:
+    _heavy_concurrency = _heavy_sem_default
+_HEAVY_SEM = threading.Semaphore(_heavy_concurrency)
 _convert_executor: ThreadPoolExecutor | None = None
 _ai_executor: ThreadPoolExecutor | None = None
 _chat_executor: ThreadPoolExecutor | None = None
@@ -590,9 +632,13 @@ def _get_client_ip(request: Request) -> str:
             return cf_ip
         xff = request.headers.get("x-forwarded-for", "").strip()
         if xff:
-            first = xff.split(",", 1)[0].strip()
-            if first and len(first) <= 64:
-                return first
+            # Parse right-to-left to defeat client-spoofed leftmost X-Forwarded-For values
+            hops = [part.strip() for part in xff.split(",") if part.strip()]
+            for hop in reversed(hops):
+                if len(hop) <= 64 and not _is_trusted_proxy_peer(hop):
+                    return hop
+            if hops and len(hops[0]) <= 64:
+                return hops[0]
     return peer or "local"
 
 
@@ -715,8 +761,9 @@ def _get_chat_executor() -> ThreadPoolExecutor:
 
 
 def _sync_cloud_ai_runtime() -> None:
-    """Sync encrypted Admin DB Cloud AI settings into doc_chat runtime."""
+    """Sync encrypted Admin DB Cloud AI settings into doc_chat and ai_filter runtimes."""
     try:
+        from .ai_filter import set_cloud_ai_override as set_filter_ai_override
         from .doc_chat import set_cloud_ai_override
 
         creds = _get_auth_service().get_ai_runtime_credentials()
@@ -726,8 +773,13 @@ def _sync_cloud_ai_runtime() -> None:
                 base_url=creds.get("base_url", ""),
                 model=creds.get("model", ""),
             )
+            set_filter_ai_override(
+                api_key=creds.get("api_key", ""),
+                base_url=creds.get("base_url", ""),
+            )
         else:
             set_cloud_ai_override(api_key="", base_url="", model="")
+            set_filter_ai_override(api_key="", base_url="")
     except Exception:
         pass
 
@@ -769,13 +821,16 @@ async def _lifespan(_app: Starlette) -> AsyncIterator[None]:
             await sweeper_task
         except asyncio.CancelledError:
             pass
-        global _convert_executor, _ai_executor
+        global _convert_executor, _ai_executor, _chat_executor
         if _convert_executor is not None:
             _convert_executor.shutdown(wait=False, cancel_futures=True)
             _convert_executor = None
         if _ai_executor is not None:
             _ai_executor.shutdown(wait=False, cancel_futures=True)
             _ai_executor = None
+        if _chat_executor is not None:
+            _chat_executor.shutdown(wait=False, cancel_futures=True)
+            _chat_executor = None
         await run_in_threadpool(_store.clear_all)
 
 
@@ -787,14 +842,9 @@ def _normalize_image_name(raw_name: str, default_ext: str = ".png") -> str:
         raise ValueError("Nhập tên tệp, không nhập đường dẫn thư mục.")
     ext = default_ext if default_ext in {".png", ".jpg"} else ".png"
     low = value.casefold()
-    if low.endswith(".png"):
-        ext = ".png"
-        stem = value[:-4]
-    elif low.endswith(".jpg"):
-        ext = ".jpg"
+    if low.endswith(".png") or low.endswith(".jpg"):
         stem = value[:-4]
     elif low.endswith(".jpeg"):
-        ext = ".jpg"
         stem = value[:-5]
     else:
         stem = value
@@ -1032,10 +1082,15 @@ def _run_conversion_worker(record: JobRecord) -> None:
 
     job = record.job
     with record.lock:
-        if record.cancelled:
-            _store.pop(job.batch_id)
-            return
-        record.worker_active = True
+        if record.cancelled or record.cancel_event.is_set():
+            record.cancelled = True
+            cancelled_before_start = True
+        else:
+            cancelled_before_start = False
+            record.worker_active = True
+    if cancelled_before_start:
+        _store.pop(job.batch_id)
+        return
     try:
         valid_sources = [s for s in job.sources if s.status is SourceStatus.VALID]
         with record.lock:
@@ -1089,7 +1144,11 @@ def _run_conversion_worker(record: JobRecord) -> None:
                 record.last_accessed = now
                 record.version += 1
 
-        convert_batch(job, converter, ocr_proc, _on_progress, cancel_event=record.cancel_event)
+        if need_office or need_ocr or is_docx:
+            with _HEAVY_SEM:
+                convert_batch(job, converter, ocr_proc, _on_progress, cancel_event=record.cancel_event)
+        else:
+            convert_batch(job, converter, ocr_proc, _on_progress, cancel_event=record.cancel_event)
 
         with record.lock:
             if not record.cancelled:
@@ -1230,7 +1289,7 @@ async def api_create_job(request: Request) -> Response:
                 return JSONResponse({"error": "Hãy chọn ít nhất một tệp."}, status_code=400)
 
             target_format = str(form.get("target_format") or "pdf").strip().lower()
-            ocr_language = str(form.get("ocr_language") or "vie+eng").strip()
+            ocr_language = str(form.get("ocr_language") or "vie").strip()
             word_mode = str(form.get("word_mode") or "layout").strip().lower()
             merge_raw = str(form.get("merge_images") or "false").strip().lower()
             merge_images = merge_raw in {"1", "true", "yes", "on"}
@@ -1356,11 +1415,14 @@ async def api_job_events(request: Request) -> Response:
         while True:
             if await request.is_disconnected():
                 break
-            snapshot = _serialize_job(record)
-            cur_ver = snapshot["version"]
-            status = snapshot["status"]
+            if _store.peek(job_id) is None:
+                break
+            with record.lock:
+                cur_ver = record.version
             if cur_ver != last_ver:
-                last_ver = cur_ver
+                snapshot = _serialize_job(record)
+                last_ver = snapshot["version"]
+                status = snapshot["status"]
                 if status in {"review", "failed", "cancelled"}:
                     payload = json.dumps(snapshot, ensure_ascii=False)
                     yield f"event: done\ndata: {payload}\n\n".encode("utf-8")
@@ -1422,8 +1484,11 @@ async def api_update_outputs(request: Request) -> Response:
             unique = _resolve_unique_names(
                 job, [temp_names.get(oid, "tai-lieu") for oid in ordered_ids]
             )
+            by_oid = {o.output_id: o for o in job.outputs}
             for oid, u_name in zip(ordered_ids, unique, strict=True):
                 record.edited_names[oid] = u_name
+                if oid in by_oid:
+                    by_oid[oid].final_name = u_name
         record.version += 1
 
     return JSONResponse(_serialize_job(record), headers={"Cache-Control": "no-store"})
@@ -1462,6 +1527,15 @@ async def api_pdf_thumbnails(request: Request) -> Response:
     from .converter import ConversionError
     from .pdf_tools import render_pdf_thumbnails
 
+    max_thumb_bytes = 40 * 1024 * 1024
+    cl = request.headers.get("content-length")
+    if cl:
+        try:
+            if int(cl) > max_thumb_bytes + 256 * 1024:
+                return JSONResponse({"error": "Tệp PDF xem trước cần nhỏ hơn 40 MB."}, status_code=413)
+        except ValueError:
+            pass
+
     tmp_path: Path | None = None
     try:
         async with request.form(max_files=2, max_fields=8, max_part_size=65_536) as form:
@@ -1471,12 +1545,20 @@ async def api_pdf_thumbnails(request: Request) -> Response:
             fname = str(getattr(up, "filename", "") or "doc.pdf")
             if not fname.lower().endswith(".pdf"):
                 return JSONResponse({"error": "Chỉ hỗ trợ xem trước trang đối với tệp .pdf."}, status_code=400)
-            data = await up.read()
-            if not data or len(data) > 40 * 1024 * 1024:
-                return JSONResponse({"error": "Tệp PDF xem trước cần nhỏ hơn 40 MB."}, status_code=413)
-            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
-                tf.write(data)
-                tmp_path = Path(tf.name)
+            tmp_fd, tmp_name = tempfile.mkstemp(prefix="as-thumb-", suffix=".pdf")
+            tmp_path = Path(tmp_name)
+            written = 0
+            with os.fdopen(tmp_fd, "wb") as tf:
+                while True:
+                    chunk = await up.read(65_536)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > max_thumb_bytes:
+                        return JSONResponse({"error": "Tệp PDF xem trước cần nhỏ hơn 40 MB."}, status_code=413)
+                    tf.write(chunk)
+            if written == 0:
+                return JSONResponse({"error": "Tệp PDF rỗng (0 B)."}, status_code=400)
             result = await run_in_threadpool(render_pdf_thumbnails, tmp_path)
             return JSONResponse(result, headers={"Cache-Control": "no-store"})
     except ConversionError as exc:
@@ -1493,55 +1575,65 @@ async def api_download_single(request: Request) -> Response:
     record, err = _get_authorized_job(request, job_id)
     if err is not None or record is None:
         return err or JSONResponse({"error": "Tệp tải xuống đã hết hạn hoặc không tồn tại."}, status_code=404)
-
-    output_id = (
-        request.path_params.get("output_id")
-        or request.query_params.get("output_id")
-        or ""
-    ).strip()
-    if not output_id and len(record.job.outputs) == 1:
-        output_id = record.job.outputs[0].output_id
-    if not _HEX_ID_RE.match(output_id):
-        return JSONResponse({"error": "Mã tệp đầu ra không hợp lệ."}, status_code=400)
-
-    output = next((o for o in record.job.outputs if o.output_id == output_id), None)
-    if output is None:
-        return JSONResponse({"error": "Không tìm thấy tệp đầu ra."}, status_code=404)
-
-    staged_file = _safe_staged_output_path(record.job, output)
-    if staged_file is None:
+    if not _store.acquire_lease(record):
         return JSONResponse({"error": "Tệp tạm không còn khả dụng."}, status_code=404)
 
-    requested_name = (
-        request.query_params.get("name")
-        or request.query_params.get("filename")
-        or record.edited_names.get(output_id)
-        or output.final_name
-    )
+    leased = True
     try:
-        safe_name = _normalize_for_job(record.job, requested_name)
-    except ValueError:
-        safe_name = output.final_name
+        with record.lock:
+            output_id = (
+                request.path_params.get("output_id")
+                or request.query_params.get("output_id")
+                or ""
+            ).strip()
+            if not output_id and len(record.job.outputs) == 1:
+                output_id = record.job.outputs[0].output_id
+            if not _HEX_ID_RE.match(output_id):
+                return JSONResponse({"error": "Mã tệp đầu ra không hợp lệ."}, status_code=400)
 
-    with record.lock:
-        record.last_accessed = time.monotonic()
+            output = next((o for o in record.job.outputs if o.output_id == output_id), None)
+            if output is None:
+                return JSONResponse({"error": "Không tìm thấy tệp đầu ra."}, status_code=404)
 
-    mime = _media_type_for_output(record.job, staged_file)
-    stat_res = staged_file.stat()
+            staged_file = _safe_staged_output_path(record.job, output)
+            if staged_file is None:
+                return JSONResponse({"error": "Tệp tạm không còn khả dụng."}, status_code=404)
 
-    return FileResponse(
-        path=staged_file,
-        status_code=200,
-        media_type=mime,
-        stat_result=stat_res,
-        filename=None,
-        headers={
-            "Content-Disposition": build_content_disposition("attachment", safe_name),
-            "Accept-Ranges": "bytes",
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
+            requested_name = (
+                request.query_params.get("name")
+                or request.query_params.get("filename")
+                or record.edited_names.get(output_id)
+                or output.final_name
+            )
+            try:
+                safe_name = _normalize_for_job(record.job, requested_name)
+            except ValueError:
+                safe_name = output.final_name
+            mime = _media_type_for_output(record.job, staged_file)
+
+        try:
+            stat_res = staged_file.stat()
+        except OSError:
+            return JSONResponse({"error": "Tệp tạm không còn khả dụng."}, status_code=404)
+
+        leased = False
+        return FileResponse(
+            path=staged_file,
+            status_code=200,
+            media_type=mime,
+            stat_result=stat_res,
+            filename=None,
+            background=BackgroundTask(_store.release_lease, record),
+            headers={
+                "Content-Disposition": build_content_disposition("attachment", safe_name),
+                "Accept-Ranges": "bytes",
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+    finally:
+        if leased:
+            _store.release_lease(record)
 
 
 def _build_temp_zip(job: Any, items: list[tuple[Path, str]]) -> Path:
@@ -1567,76 +1659,92 @@ async def api_download_zip(request: Request) -> Response:
     record, err = _get_authorized_job(request, job_id)
     if err is not None or record is None:
         return err or JSONResponse({"error": "Lô tải xuống không tồn tại hoặc đã hết hạn."}, status_code=404)
-
-    has_ids_param = "ids" in request.query_params
-    ids_param = request.query_params.get("ids", "").strip()
-    names_param = request.query_params.get("names", "").strip()
-    custom_names: dict[str, str] = {}
-    if names_param:
-        try:
-            parsed_names = json.loads(names_param)
-            if isinstance(parsed_names, dict):
-                custom_names = {str(k): str(v) for k, v in parsed_names.items()}
-        except Exception:
-            pass
-
-    with record.lock:
-        job = record.job
-        if has_ids_param:
-            wanted = {part.strip() for part in ids_param.split(",") if _HEX_ID_RE.match(part.strip())}
-        else:
-            wanted = set(record.selected_ids)
-
-        chosen_outputs = [o for o in job.outputs if o.output_id in wanted]
-        raw_names: list[str] = []
-        staged_paths: list[Path] = []
-        for out in chosen_outputs:
-            sp = _safe_staged_output_path(job, out)
-            if sp is None:
-                continue
-            candidate_raw = (
-                custom_names.get(out.output_id)
-                or record.edited_names.get(out.output_id)
-                or out.final_name
-            )
-            try:
-                norm = _normalize_for_job(job, candidate_raw)
-            except ValueError:
-                norm = out.final_name
-            staged_paths.append(sp)
-            raw_names.append(norm)
-
-        if not staged_paths:
-            return JSONResponse({"error": "Không có tệp hợp lệ để nén ZIP."}, status_code=400)
-        unique_names = _resolve_unique_names(job, raw_names)
-        items = list(zip(staged_paths, unique_names, strict=True))
-
-    try:
-        zip_path = await run_in_threadpool(_build_temp_zip, record.job, items)
-        stat_res = zip_path.stat()
-    except OSError:
+    if not _store.acquire_lease(record):
         return JSONResponse({"error": "Tệp tạm không còn khả dụng."}, status_code=404)
-    if record.job.target_format == "docx":
-        zip_label = "AutoSuite-Word.zip"
-    elif record.job.target_format == "img":
-        zip_label = "AutoSuite-Images.zip"
-    else:
-        zip_label = "AutoSuite-PDF.zip"
 
-    return FileResponse(
-        path=zip_path,
-        status_code=200,
-        media_type="application/zip",
-        stat_result=stat_res,
-        filename=None,
-        background=BackgroundTask(_safe_unlink, zip_path),
-        headers={
-            "Content-Disposition": build_content_disposition("attachment", zip_label),
-            "Accept-Ranges": "bytes",
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
+    leased = True
+    try:
+        has_ids_param = "ids" in request.query_params
+        ids_param = request.query_params.get("ids", "").strip()
+        names_param = request.query_params.get("names", "").strip()
+        custom_names: dict[str, str] = {}
+        if names_param:
+            try:
+                parsed_names = json.loads(names_param)
+                if isinstance(parsed_names, dict):
+                    custom_names = {str(k): str(v) for k, v in parsed_names.items()}
+            except Exception:
+                pass
+
+        with record.lock:
+            job = record.job
+            if has_ids_param:
+                wanted = {part.strip() for part in ids_param.split(",") if _HEX_ID_RE.match(part.strip())}
+            else:
+                wanted = set(record.selected_ids)
+
+            chosen_outputs = [o for o in job.outputs if o.output_id in wanted]
+            raw_names: list[str] = []
+            staged_paths: list[Path] = []
+            for out in chosen_outputs:
+                sp = _safe_staged_output_path(job, out)
+                if sp is None:
+                    continue
+                candidate_raw = (
+                    custom_names.get(out.output_id)
+                    or record.edited_names.get(out.output_id)
+                    or out.final_name
+                )
+                try:
+                    norm = _normalize_for_job(job, candidate_raw)
+                except ValueError:
+                    norm = out.final_name
+                staged_paths.append(sp)
+                raw_names.append(norm)
+
+            if not staged_paths:
+                return JSONResponse({"error": "Không có tệp hợp lệ để nén ZIP."}, status_code=400)
+            unique_names = _resolve_unique_names(job, raw_names)
+            items = list(zip(staged_paths, unique_names, strict=True))
+            target_fmt = job.target_format
+
+        try:
+            zip_path = await run_in_threadpool(_build_temp_zip, record.job, items)
+            stat_res = zip_path.stat()
+        except OSError:
+            return JSONResponse({"error": "Tệp tạm không còn khả dụng."}, status_code=404)
+
+        if target_fmt == "docx":
+            zip_label = "AutoSuite-Word.zip"
+        elif target_fmt == "xlsx":
+            zip_label = "AutoSuite-Excel.zip"
+        elif target_fmt == "img":
+            zip_label = "AutoSuite-Images.zip"
+        else:
+            zip_label = "AutoSuite-PDF.zip"
+
+        def _cleanup_zip_and_release() -> None:
+            _safe_unlink(zip_path)
+            _store.release_lease(record)
+
+        leased = False
+        return FileResponse(
+            path=zip_path,
+            status_code=200,
+            media_type="application/zip",
+            stat_result=stat_res,
+            filename=None,
+            background=BackgroundTask(_cleanup_zip_and_release),
+            headers={
+                "Content-Disposition": build_content_disposition("attachment", zip_label),
+                "Accept-Ranges": "bytes",
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+    finally:
+        if leased:
+            _store.release_lease(record)
 
 
 async def api_view_output_inline(request: Request) -> Response:
@@ -1645,45 +1753,59 @@ async def api_view_output_inline(request: Request) -> Response:
     record, err = _get_authorized_job(request, job_id)
     if err is not None or record is None or not _HEX_ID_RE.match(output_id):
         return err or JSONResponse({"error": "Không tìm thấy tệp xem trước."}, status_code=404)
-
-    output = next((o for o in record.job.outputs if o.output_id == output_id), None)
-    if output is None:
-        return JSONResponse({"error": "Không tìm thấy tệp xem trước."}, status_code=404)
-
-    staged_file = _safe_staged_output_path(record.job, output)
-    if staged_file is None:
+    if not _store.acquire_lease(record):
         return JSONResponse({"error": "Tệp xem trước không còn khả dụng."}, status_code=404)
 
-    safe_name = record.edited_names.get(output_id, output.final_name)
-    is_docx = record.job.target_format == "docx" or staged_file.suffix.casefold() == ".docx"
-    if is_docx:
-        return JSONResponse(
-            {
-                "output_id": output.output_id,
-                "final_name": safe_name,
-                "page_count": output.page_count or 1,
-                "table_count": output.table_count or 0,
-                "blocks": output.preview_blocks or [],
-            },
-            headers={"Cache-Control": "no-store"},
-        )
+    leased = True
+    try:
+        with record.lock:
+            output = next((o for o in record.job.outputs if o.output_id == output_id), None)
+            if output is None:
+                return JSONResponse({"error": "Không tìm thấy tệp xem trước."}, status_code=404)
 
-    mime = _media_type_for_output(record.job, staged_file)
-    stat_res = staged_file.stat()
-    return FileResponse(
-        path=staged_file,
-        status_code=200,
-        media_type=mime,
-        stat_result=stat_res,
-        filename=None,
-        headers={
-            "Content-Disposition": build_content_disposition("inline", safe_name),
-            "Accept-Ranges": "bytes",
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-            "X-Frame-Options": "SAMEORIGIN",
-        },
-    )
+            staged_file = _safe_staged_output_path(record.job, output)
+            if staged_file is None:
+                return JSONResponse({"error": "Tệp xem trước không còn khả dụng."}, status_code=404)
+
+            safe_name = record.edited_names.get(output_id, output.final_name)
+            is_docx = record.job.target_format == "docx" or staged_file.suffix.casefold() == ".docx"
+            if is_docx:
+                return JSONResponse(
+                    {
+                        "output_id": output.output_id,
+                        "final_name": safe_name,
+                        "page_count": output.page_count or 1,
+                        "table_count": output.table_count or 0,
+                        "blocks": output.preview_blocks or [],
+                    },
+                    headers={"Cache-Control": "no-store"},
+                )
+            mime = _media_type_for_output(record.job, staged_file)
+
+        try:
+            stat_res = staged_file.stat()
+        except OSError:
+            return JSONResponse({"error": "Tệp xem trước không còn khả dụng."}, status_code=404)
+
+        leased = False
+        return FileResponse(
+            path=staged_file,
+            status_code=200,
+            media_type=mime,
+            stat_result=stat_res,
+            filename=None,
+            background=BackgroundTask(_store.release_lease, record),
+            headers={
+                "Content-Disposition": build_content_disposition("inline", safe_name),
+                "Accept-Ranges": "bytes",
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "SAMEORIGIN",
+            },
+        )
+    finally:
+        if leased:
+            _store.release_lease(record)
 
 
 async def api_preview_blocks(request: Request) -> Response:
@@ -1729,21 +1851,27 @@ async def api_docx_media(request: Request) -> Response:
     ):
         return Response(status_code=404)
 
-    output = next((o for o in record.job.outputs if o.output_id == output_id), None)
-    if output is None:
+    if not _store.acquire_lease(record):
         return Response(status_code=404)
-    staged_file = _safe_staged_output_path(record.job, output)
-    if staged_file is None:
-        return Response(status_code=404)
+    try:
+        with record.lock:
+            output = next((o for o in record.job.outputs if o.output_id == output_id), None)
+            if output is None:
+                return Response(status_code=404)
+            staged_file = _safe_staged_output_path(record.job, output)
+            if staged_file is None:
+                return Response(status_code=404)
 
-    def _read_media() -> bytes | None:
-        try:
-            with zipfile.ZipFile(staged_file, "r") as zf:
-                return zf.read(f"word/media/{media_name}")
-        except (OSError, KeyError, zipfile.BadZipFile):
-            return None
+        def _read_media() -> bytes | None:
+            try:
+                with zipfile.ZipFile(staged_file, "r") as zf:
+                    return zf.read(f"word/media/{media_name}")
+            except (OSError, KeyError, zipfile.BadZipFile):
+                return None
 
-    data = await run_in_threadpool(_read_media)
+        data = await run_in_threadpool(_read_media)
+    finally:
+        _store.release_lease(record)
     if data is None:
         return Response(status_code=404)
     low = media_name.lower()
@@ -1773,6 +1901,9 @@ async def api_job_report(request: Request) -> Response:
             record.ai_suggestions,
             ai_provider=record.ai_provider or None,
             ai_model=record.ai_model or None,
+            edited_names=record.edited_names,
+            selected_ids=record.selected_ids,
+            include_staged_as_succeeded=True,
         )
         report["destination"] = "browser-download"
 
@@ -1820,12 +1951,13 @@ async def api_ai_models(request: Request) -> Response:
             return False, []
 
     ollama_ok, models = await loop.run_in_executor(_get_ai_executor(), _fetch_models)
+    ai_creds = await run_in_threadpool(_get_auth_service().get_ai_runtime_credentials)
     return JSONResponse(
         {
             "ollama_running": ollama_ok,
             "models": models,
-            "openai_key_configured": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
-            "default_openai_model": os.environ.get("OFFICEFLOW_OPENAI_MODEL", "gpt-4o-mini"),
+            "openai_key_configured": bool(ai_creds.get("api_key")),
+            "default_openai_model": ai_creds.get("model") or "gpt-4o-mini",
         },
         headers={"Cache-Control": "no-store"},
     )
@@ -1836,6 +1968,15 @@ async def api_ai_classify(request: Request) -> Response:
     record, err = _get_authorized_job(request, job_id)
     if err is not None or record is None:
         return err or JSONResponse({"error": "Không tìm thấy lô chuyển đổi."}, status_code=404)
+    current_user = getattr(request.state, "user", None)
+    limiter_key = f"u:{current_user.id}" if current_user is not None else f"ip:{_get_client_ip(request)}"
+    ok_ai, retry_after = _get_chat_limiter().check_and_record(limiter_key)
+    if not ok_ai:
+        return JSONResponse(
+            {"error": f"Bạn gọi AI phân loại quá nhanh. Vui lòng thử lại sau {retry_after} giây."},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
     if record.job.target_format != "pdf":
         return JSONResponse(
             {"error": "Tính năng phân loại PDF chỉ áp dụng cho đầu ra PDF."}, status_code=400
@@ -1862,46 +2003,52 @@ async def api_ai_classify(request: Request) -> Response:
 
     from .ai_filter import LocalAIError, classify_pdf_batch
 
-    items: list[tuple[str, Path, str]] = []
-    with record.lock:
-        for out in record.job.outputs:
-            sp = _safe_staged_output_path(record.job, out)
-            if sp is not None:
-                items.append((out.output_id, sp, _source_label_for_output(record.job, out)))
-
-    if not items:
-        return JSONResponse({"error": "Không có tệp PDF hợp lệ để phân loại."}, status_code=400)
-
-    loop = asyncio.get_running_loop()
-
-    def _classify_sync():
-        return classify_pdf_batch(
-            items,
-            provider=provider,
-            model=model,
-            filter_request=filter_request,
-            allow_cloud=cloud_consent,
-        )
-
+    if not _store.acquire_lease(record):
+        return JSONResponse({"error": "Tệp tạm không còn khả dụng."}, status_code=404)
     try:
-        results = await loop.run_in_executor(_get_ai_executor(), _classify_sync)
-    except (LocalAIError, ValueError, OSError) as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
+        await run_in_threadpool(_sync_cloud_ai_runtime)
+        items: list[tuple[str, Path, str]] = []
+        with record.lock:
+            for out in record.job.outputs:
+                sp = _safe_staged_output_path(record.job, out)
+                if sp is not None:
+                    items.append((out.output_id, sp, _source_label_for_output(record.job, out)))
 
-    with record.lock:
-        record.ai_provider = provider
-        record.ai_model = model
-        record.ai_filter_request = filter_request
-        record.ai_suggestions.clear()
-        record.ai_errors.clear()
-        for res in results:
-            if res.suggestion is not None:
-                record.ai_suggestions[res.item_id] = res.suggestion
-            elif res.error:
-                record.ai_errors[res.item_id] = res.error
-        record.version += 1
+        if not items:
+            return JSONResponse({"error": "Không có tệp PDF hợp lệ để phân loại."}, status_code=400)
 
-    return JSONResponse(_serialize_job(record), headers={"Cache-Control": "no-store"})
+        loop = asyncio.get_running_loop()
+
+        def _classify_sync():
+            return classify_pdf_batch(
+                items,
+                provider=provider,
+                model=model,
+                filter_request=filter_request,
+                allow_cloud=cloud_consent,
+            )
+
+        try:
+            results = await loop.run_in_executor(_get_ai_executor(), _classify_sync)
+        except (LocalAIError, ValueError, OSError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+        with record.lock:
+            record.ai_provider = provider
+            record.ai_model = model
+            record.ai_filter_request = filter_request
+            record.ai_suggestions.clear()
+            record.ai_errors.clear()
+            for res in results:
+                if res.suggestion is not None:
+                    record.ai_suggestions[res.item_id] = res.suggestion
+                elif res.error:
+                    record.ai_errors[res.item_id] = res.error
+            record.version += 1
+
+        return JSONResponse(_serialize_job(record), headers={"Cache-Control": "no-store"})
+    finally:
+        _store.release_lease(record)
 
 
 async def api_chat_status(request: Request) -> Response:
@@ -1962,34 +2109,35 @@ async def api_job_chat(request: Request) -> Response:
                 if role in {"user", "assistant"} and content:
                     history.append({"role": role, "content": content[:800]})
 
-    with record.lock:
-        if record.status != "review" or not record.job.outputs:
-            return JSONResponse(
-                {"error": "Tài liệu chưa xử lý xong hoặc không có tệp kết quả."}, status_code=409
-            )
-        if output_id:
-            if not _HEX_ID_RE.match(output_id):
-                return JSONResponse({"error": "Mã tệp đầu ra không hợp lệ."}, status_code=400)
-            output = next((o for o in record.job.outputs if o.output_id == output_id), None)
-        else:
-            output = record.job.outputs[0]
-        if output is None:
-            return JSONResponse({"error": "Không tìm thấy tệp kết quả."}, status_code=404)
-        staged_file = _safe_staged_output_path(record.job, output)
-        if staged_file is None:
-            return JSONResponse({"error": "Tệp tạm không còn khả dụng."}, status_code=404)
-        ext = staged_file.suffix.casefold()
-        if ext not in {".pdf", ".docx"}:
-            return JSONResponse(
-                {"error": "Trợ lý hỏi đáp hỗ trợ tài liệu PDF và Word (.docx)."},
-                status_code=400,
-            )
-        doc_name = record.edited_names.get(output.output_id) or output.final_name
-        cached_pages = record.doc_pages_cache.get(output.output_id)
-        record.last_accessed = time.monotonic()
-        record.in_use += 1
+    if not _store.acquire_lease(record):
+        return JSONResponse({"error": "Phiên tài liệu không còn khả dụng."}, status_code=404)
 
     try:
+        with record.lock:
+            if record.status != "review" or not record.job.outputs:
+                return JSONResponse(
+                    {"error": "Tài liệu chưa xử lý xong hoặc không có tệp kết quả."}, status_code=409
+                )
+            if output_id:
+                if not _HEX_ID_RE.match(output_id):
+                    return JSONResponse({"error": "Mã tệp đầu ra không hợp lệ."}, status_code=400)
+                output = next((o for o in record.job.outputs if o.output_id == output_id), None)
+            else:
+                output = record.job.outputs[0]
+            if output is None:
+                return JSONResponse({"error": "Không tìm thấy tệp kết quả."}, status_code=404)
+            staged_file = _safe_staged_output_path(record.job, output)
+            if staged_file is None:
+                return JSONResponse({"error": "Tệp tạm không còn khả dụng."}, status_code=404)
+            ext = staged_file.suffix.casefold()
+            if ext not in {".pdf", ".docx"}:
+                return JSONResponse(
+                    {"error": "Trợ lý hỏi đáp hỗ trợ tài liệu PDF và Word (.docx)."},
+                    status_code=400,
+                )
+            doc_name = record.edited_names.get(output.output_id) or output.final_name
+            cached_pages = record.doc_pages_cache.get(output.output_id)
+
         user = getattr(request.state, "user", None)
         limiter_key = f"u:{user.id}" if user is not None else f"ip:{_get_client_ip(request)}"
         allowed_chat, retry_after = _get_chat_limiter().check_and_record(limiter_key)
@@ -2009,8 +2157,7 @@ async def api_job_chat(request: Request) -> Response:
         else:
             pages = cached_pages
     finally:
-        with record.lock:
-            record.in_use = max(0, record.in_use - 1)
+        _store.release_lease(record)
 
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue()
@@ -2105,6 +2252,14 @@ async def api_chat_upload(request: Request) -> Response:
         ".pdf", ".docx", ".pptx", ".xlsx", ".txt", ".md", ".csv",
         ".png", ".jpg", ".jpeg", ".webp", ".bmp",
     }
+    max_chat_bytes = 20 * 1024 * 1024
+    cl = request.headers.get("content-length")
+    if cl:
+        try:
+            if int(cl) > max_chat_bytes + 256 * 1024:
+                return JSONResponse({"error": "Tệp đính kèm chat tối đa 20 MB."}, status_code=413)
+        except ValueError:
+            pass
     try:
         async with request.form(max_files=1, max_fields=8, max_part_size=65_536) as form:
             up = form.get("file")
@@ -2203,6 +2358,7 @@ async def api_chat_assistant(request: Request) -> Response:
     history = body.get("history") if isinstance(body.get("history"), list) else []
     provider = str(body.get("provider") or "auto").strip().lower()
     doc_id = str(body.get("doc_id") or "").strip()
+    cloud_consent = bool(body.get("cloud_consent", False))
 
     pages = None
     doc_name = ""
@@ -2241,6 +2397,7 @@ async def api_chat_assistant(request: Request) -> Response:
                 provider=provider,
                 pages=pages,
                 doc_name=doc_name,
+                cloud_consent=cloud_consent,
             )
             _enqueue(("meta", meta))
             for delta in token_iter:
@@ -2297,20 +2454,22 @@ async def api_output_text(request: Request) -> Response:
     if not _HEX_ID_RE.match(output_id):
         return JSONResponse({"error": "Mã tệp đầu ra không hợp lệ."}, status_code=400)
 
-    with record.lock:
-        output = next((o for o in record.job.outputs if o.output_id == output_id), None)
-        if output is None:
-            return JSONResponse({"error": "Không tìm thấy tệp kết quả."}, status_code=404)
-        staged_file = _safe_staged_output_path(record.job, output)
-        if staged_file is None:
-            return JSONResponse({"error": "Tệp tạm không còn khả dụng."}, status_code=404)
-        if staged_file.suffix.casefold() not in {".pdf", ".docx"}:
-            return JSONResponse({"error": "Chỉ trích xuất chữ cho tệp PDF và Word (.docx)."}, status_code=400)
-        doc_name = record.edited_names.get(output.output_id) or output.final_name
-        cached_pages = record.doc_pages_cache.get(output.output_id)
-        record.in_use += 1
+    if not _store.acquire_lease(record):
+        return JSONResponse({"error": "Phiên tài liệu không còn khả dụng."}, status_code=404)
 
     try:
+        with record.lock:
+            output = next((o for o in record.job.outputs if o.output_id == output_id), None)
+            if output is None:
+                return JSONResponse({"error": "Không tìm thấy tệp kết quả."}, status_code=404)
+            staged_file = _safe_staged_output_path(record.job, output)
+            if staged_file is None:
+                return JSONResponse({"error": "Tệp tạm không còn khả dụng."}, status_code=404)
+            if staged_file.suffix.casefold() not in {".pdf", ".docx"}:
+                return JSONResponse({"error": "Chỉ trích xuất chữ cho tệp PDF và Word (.docx)."}, status_code=400)
+            doc_name = record.edited_names.get(output.output_id) or output.final_name
+            cached_pages = record.doc_pages_cache.get(output.output_id)
+
         if cached_pages is None:
             pages = await run_in_threadpool(extract_document_pages, staged_file)
             with record.lock:
@@ -2318,8 +2477,7 @@ async def api_output_text(request: Request) -> Response:
         else:
             pages = cached_pages
     finally:
-        with record.lock:
-            record.in_use = max(0, record.in_use - 1)
+        _store.release_lease(record)
 
     full_text = "\n\n".join(
         f"--- Trang {p.page_num} ---\n{p.text}" if len(pages) > 1 else p.text for p in pages
@@ -2388,22 +2546,8 @@ async def api_chain_job(request: Request) -> Response:
     watermark_text = str(body.get("watermark_text") or "").strip()[:80]
     add_page_numbers = bool(body.get("add_page_numbers", False))
 
-    with record.lock:
-        if record.status != "review" or not record.job.outputs:
-            return JSONResponse({"error": "Lô nguồn chưa sẵn sàng."}, status_code=409)
-        if output_id:
-            if not _HEX_ID_RE.match(output_id):
-                return JSONResponse({"error": "Mã tệp đầu ra không hợp lệ."}, status_code=400)
-            output = next((o for o in record.job.outputs if o.output_id == output_id), None)
-        else:
-            output = record.job.outputs[0]
-        if output is None:
-            return JSONResponse({"error": "Không tìm thấy tệp kết quả."}, status_code=404)
-        staged_file = _safe_staged_output_path(record.job, output)
-        if staged_file is None:
-            return JSONResponse({"error": "Tệp tạm không còn khả dụng."}, status_code=404)
-        source_name = record.edited_names.get(output.output_id) or output.final_name
-        record.in_use += 1
+    if not _store.acquire_lease(record):
+        return JSONResponse({"error": "Lô nguồn không còn khả dụng."}, status_code=404)
 
     from .batch import create_batch_job
     from .staging import cleanup_batch_staging
@@ -2421,6 +2565,22 @@ async def api_chain_job(request: Request) -> Response:
             self._fh.close()
 
     try:
+        with record.lock:
+            if record.status != "review" or not record.job.outputs:
+                return JSONResponse({"error": "Lô nguồn chưa sẵn sàng."}, status_code=409)
+            if output_id:
+                if not _HEX_ID_RE.match(output_id):
+                    return JSONResponse({"error": "Mã tệp đầu ra không hợp lệ."}, status_code=400)
+                output = next((o for o in record.job.outputs if o.output_id == output_id), None)
+            else:
+                output = record.job.outputs[0]
+            if output is None:
+                return JSONResponse({"error": "Không tìm thấy tệp kết quả."}, status_code=404)
+            staged_file = _safe_staged_output_path(record.job, output)
+            if staged_file is None:
+                return JSONResponse({"error": "Tệp tạm không còn khả dụng."}, status_code=404)
+            source_name = record.edited_names.get(output.output_id) or output.final_name
+
         adapter = _LocalFileAdapter(staged_file, source_name)
         try:
             new_job = await run_in_threadpool(
@@ -2442,11 +2602,10 @@ async def api_chain_job(request: Request) -> Response:
             )
         finally:
             adapter.close()
-    except ValueError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
+    except (ValueError, OSError) as exc:
+        return JSONResponse({"error": str(exc) or "Không thể đọc tệp nguồn."}, status_code=400)
     finally:
-        with record.lock:
-            record.in_use = max(0, record.in_use - 1)
+        _store.release_lease(record)
 
     now = time.monotonic()
     new_record = JobRecord(
@@ -2488,6 +2647,15 @@ async def api_merge_job_outputs(request: Request) -> Response:
     if err is not None or record is None:
         return err or JSONResponse({"error": "Phiên tài liệu không tồn tại."}, status_code=404)
 
+    limiter_key = f"u:{current_user.id}" if current_user is not None else f"ip:{_get_client_ip(request)}"
+    ok_up, retry_after = _get_upload_limiter().check_and_record(limiter_key)
+    if not ok_up:
+        return JSONResponse(
+            {"error": f"Bạn gửi quá nhiều lượt xử lý liên tiếp. Vui lòng thử lại sau {retry_after} giây."},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+
     try:
         body = await request.json()
         if not isinstance(body, dict):
@@ -2498,26 +2666,8 @@ async def api_merge_job_outputs(request: Request) -> Response:
     requested_ids = body.get("output_ids") if isinstance(body.get("output_ids"), list) else []
     merged_name = str(body.get("merged_name") or "Tai-lieu-gop.pdf").strip() or "Tai-lieu-gop.pdf"
 
-    staged_inputs: list[tuple[Path, str]] = []
-    with record.lock:
-        if record.status != "review" or not record.job.outputs:
-            return JSONResponse({"error": "Lô nguồn chưa sẵn sàng."}, status_code=409)
-        by_id = {o.output_id: o for o in record.job.outputs}
-        target_outputs = (
-            [by_id[oid] for oid in requested_ids if oid in by_id]
-            if requested_ids
-            else list(record.job.outputs)
-        )
-        for out in target_outputs:
-            sp = _safe_staged_output_path(record.job, out)
-            if sp is not None and sp.suffix.casefold() == ".pdf":
-                staged_inputs.append((sp, record.edited_names.get(out.output_id) or out.final_name))
-        if len(staged_inputs) < 2:
-            return JSONResponse(
-                {"error": "Cần chọn ít nhất 2 tệp PDF kết quả để ghép thành 1 tệp."},
-                status_code=400,
-            )
-        record.in_use += 1
+    if not _store.acquire_lease(record):
+        return JSONResponse({"error": "Phiên tài liệu không còn khả dụng."}, status_code=404)
 
     from .batch import create_batch_job
     from .staging import cleanup_batch_staging
@@ -2534,9 +2684,30 @@ async def api_merge_job_outputs(request: Request) -> Response:
         def close(self) -> None:
             self._fh.close()
 
+    staged_inputs: list[tuple[Path, str]] = []
     adapters: list[_LocalFileAdapter] = []
     try:
-        adapters = [_LocalFileAdapter(p, nm) for p, nm in staged_inputs]
+        with record.lock:
+            if record.status != "review" or not record.job.outputs:
+                return JSONResponse({"error": "Lô nguồn chưa sẵn sàng."}, status_code=409)
+            by_id = {o.output_id: o for o in record.job.outputs}
+            target_outputs = (
+                [by_id[oid] for oid in requested_ids if oid in by_id]
+                if requested_ids
+                else list(record.job.outputs)
+            )
+            for out in target_outputs:
+                sp = _safe_staged_output_path(record.job, out)
+                if sp is not None and sp.suffix.casefold() == ".pdf":
+                    staged_inputs.append((sp, record.edited_names.get(out.output_id) or out.final_name))
+            if len(staged_inputs) < 2:
+                return JSONResponse(
+                    {"error": "Cần chọn ít nhất 2 tệp PDF kết quả để ghép thành 1 tệp."},
+                    status_code=400,
+                )
+
+        for p, nm in staged_inputs:
+            adapters.append(_LocalFileAdapter(p, nm))
         new_job = await run_in_threadpool(
             lambda: create_batch_job(
                 adapters,
@@ -2546,16 +2717,15 @@ async def api_merge_job_outputs(request: Request) -> Response:
                 merged_pdf_name=merged_name,
             )
         )
-    except ValueError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
+    except (ValueError, OSError) as exc:
+        return JSONResponse({"error": str(exc) or "Không thể đọc tệp tạm để ghép PDF."}, status_code=400)
     finally:
         for ad in adapters:
             try:
                 ad.close()
             except Exception:
                 pass
-        with record.lock:
-            record.in_use = max(0, record.in_use - 1)
+        _store.release_lease(record)
 
     now = time.monotonic()
     new_record = JobRecord(

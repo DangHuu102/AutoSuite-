@@ -308,7 +308,7 @@ def create_batch_job(
             )
             for source, proposed_name in zip(valid_sources, names, strict=True):
                 source.proposed_output_name = proposed_name
-        elif merge_images:
+        elif job.merge_images:
             non_images = [item for item in valid_sources if item.extension not in IMAGE_EXTENSIONS]
             images = [item for item in valid_sources if item.extension in IMAGE_EXTENSIONS]
             raw_candidates = [
@@ -493,7 +493,9 @@ def convert_batch(
                     if source.source_location is None:
                         raise ConversionError("Không tìm thấy tệp nguồn trong vùng tạm.")
                     out_dir = source_output_dir(job.staging_dir, source.source_id)
-                    stem = Path(source.original_name).stem or "tai-lieu"
+                    from .naming import _clean_stem
+
+                    stem = _clean_stem(Path(source.original_name).stem or "tai-lieu")
                     if job.pdf_operation == "compress_pdf":
                         res = compress_pdf(
                             source.source_location,
@@ -613,6 +615,8 @@ def convert_batch(
                 if progress_callback:
                     progress_callback(completed, total, source)
         job.current_source_id = None
+        job.pdf_password = ""
+        job.signature_data = ""
         job.state = BatchState.CANCELLED if _is_cancelled() else BatchState.REVIEW
         return job
 
@@ -633,6 +637,7 @@ def convert_batch(
                     ocr_processor=ocr_processor,
                     ocr_language=job.ocr_language,
                     word_mode=job.word_mode,
+                    cancel_event=cancel_event,
                 )
                 output = OutputPdf(
                     output_id=uuid4().hex,

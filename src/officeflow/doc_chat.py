@@ -232,23 +232,35 @@ def _escape_for_prompt(text: str) -> str:
     )
 
 
-def _ocr_image_bytes(img_bytes: bytes, lang: str = "vie+eng") -> str:
+def _ocr_image_bytes(img_bytes: bytes, lang: str = "vie") -> str:
     """Fast local Tesseract OCR on PNG/JPEG bytes for scanned PDFs and image attachments."""
     import subprocess
-    from .ocr import find_tesseract
+    from .ocr import _build_ocr_env, find_tesseract
 
     tess = find_tesseract()
     if not tess:
         return ""
     try:
+        env = _build_ocr_env(lang)
         proc = subprocess.run(
-            [tess, "stdin", "stdout", "-l", lang, "--psm", "6"],
+            [str(tess), "stdin", "stdout", "-l", lang, "--psm", "6"],
             input=img_bytes,
             capture_output=True,
             timeout=20,
             check=False,
+            env=env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
+        if proc.returncode != 0 and "+" in lang:
+            proc = subprocess.run(
+                [str(tess), "stdin", "stdout", "-l", "vie", "--psm", "6"],
+                input=img_bytes,
+                capture_output=True,
+                timeout=20,
+                check=False,
+                env=_build_ocr_env("vie"),
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
         if proc.returncode != 0:
             return ""
         raw = proc.stdout.decode("utf-8", errors="replace").strip()
@@ -423,12 +435,17 @@ def extract_document_pages(file_path: Path) -> list[PageChunk]:
             from PIL import Image
             import io
 
-            with Image.open(str(file_path)) as im:
-                im = im.convert("RGB")
-                if max(im.size) > 2200:
-                    im.thumbnail((2200, 2200))
-                buf = io.BytesIO()
-                im.save(buf, format="PNG")
+            with Image.open(str(file_path)) as raw_im:
+                if raw_im.width * raw_im.height > 25_000_000:
+                    return []
+                im = raw_im.convert("RGB")
+                try:
+                    if max(im.size) > 2200:
+                        im.thumbnail((2200, 2200))
+                    buf = io.BytesIO()
+                    im.save(buf, format="PNG")
+                finally:
+                    im.close()
             ocr_txt = _ocr_image_bytes(buf.getvalue())
             if ocr_txt:
                 return [PageChunk(page_num=1, text=ocr_txt[:MAX_CHARS_PER_PAGE])]
@@ -818,8 +835,11 @@ def _stream_openai(
         "temperature": 0.3,
         "max_tokens": 512,
     }
-    # Add anti-repetition penalties on endpoints that support OpenAI penalties cleanly
-    if "generativelanguage.googleapis.com" not in chat_url.lower():
+    # Add anti-repetition penalties & store=false on OpenAI-compatible endpoints
+    low_url = chat_url.lower()
+    if "api.openai.com" in low_url:
+        req_body["store"] = False
+    if "generativelanguage.googleapis.com" not in low_url:
         req_body["frequency_penalty"] = 0.35
         req_body["presence_penalty"] = 0.2
     payload = json.dumps(req_body, ensure_ascii=False).encode("utf-8")
@@ -1294,6 +1314,7 @@ def stream_assistant_reply(
     ollama_model: str = "",
     pages: Sequence[PageChunk] | None = None,
     doc_name: str = "",
+    cloud_consent: bool = False,
 ) -> tuple[dict[str, Any], Iterator[str]]:
     """Standalone floating AI assistant (with optional attached document Q&A)."""
     clean_q = (question or "").strip()[:MAX_USER_MESSAGE_CHARS]
@@ -1314,11 +1335,11 @@ def stream_assistant_reply(
 
     if pages:
         api_key_eff, _, _ = _get_effective_cloud_ai()
-        auto_consent = bool(
+        allow_cloud_doc = bool(
             api_key_eff
             and (
-                os.environ.get("OFFICEFLOW_CLOUD_AI_AUTO", "").strip().lower() in {"1", "true", "yes"}
-                or bool(_CLOUD_AI_OVERRIDE["api_key"])
+                cloud_consent
+                or os.environ.get("OFFICEFLOW_CLOUD_AI_AUTO", "").strip().lower() in {"1", "true", "yes"}
             )
         )
         return stream_document_answer(
@@ -1327,7 +1348,7 @@ def stream_assistant_reply(
             question=clean_q,
             history=history,
             provider=provider,
-            cloud_consent=auto_consent,
+            cloud_consent=allow_cloud_doc,
         )
 
     backend = detect_chat_backend()

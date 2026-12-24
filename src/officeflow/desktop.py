@@ -100,22 +100,27 @@ def main() -> int:
             "-m",
             "uvicorn",
             "officeflow.webapp:app",
-            "--app-dir",
-            str(project_root / "src"),
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-            "--workers",
-            "1",
-            "--timeout-keep-alive",
-            "5",
-            "--timeout-graceful-shutdown",
-            "10",
-            "--limit-concurrency",
-            "32",
-            "--no-access-log",
         ]
+        src_dir = project_root / "src"
+        if (src_dir / "officeflow").is_dir():
+            server_command.extend(["--app-dir", str(src_dir)])
+        server_command.extend(
+            [
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+                "--workers",
+                "1",
+                "--timeout-keep-alive",
+                "5",
+                "--timeout-graceful-shutdown",
+                "10",
+                "--limit-concurrency",
+                "32",
+                "--no-access-log",
+            ]
+        )
 
     log_file = log_path.open("a", encoding="utf-8")
     process: subprocess.Popen | None = None
@@ -161,6 +166,12 @@ def main() -> int:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=5)
+        try:
+            from .staging import cleanup_orphaned_staging
+
+            cleanup_orphaned_staging(max_age_hours=0.0)
+        except Exception:
+            pass
         log_file.close()
 
 

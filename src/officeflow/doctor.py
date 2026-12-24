@@ -126,7 +126,7 @@ def collect_doctor_report() -> dict[str, Any]:
         ollama_hint = "Mở Ollama và chạy: ollama pull qwen3.5:4b"
 
     openai_key_configured = bool(os.environ.get("OPENAI_API_KEY", "").strip())
-    openai_model = os.environ.get("OFFICEFLOW_OPENAI_MODEL", "gpt-6-luna")
+    openai_model = os.environ.get("OFFICEFLOW_OPENAI_MODEL", "gpt-4o-mini")
 
     office_ready = bool(lo_path) and staging_ok
     ocr_ready = bool(ocrmypdf_path and tesseract_path and has_vie) and staging_ok

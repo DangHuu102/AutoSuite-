@@ -98,7 +98,7 @@ class BatchJob:
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     destination: Path = Path()
     state: BatchState = BatchState.SELECTED
-    ocr_language: str = "vie+eng"
+    ocr_language: str = "vie"
     sources: list[SourceFile] = field(default_factory=list)
     outputs: list[OutputPdf] = field(default_factory=list)
     staging_dir: Path | None = None

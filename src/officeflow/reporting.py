@@ -12,7 +12,7 @@ from typing import Any, Mapping
 
 from .ai_filter import AIFilterSuggestion
 from .messages_vi import BATCH_STATE_LABELS, OUTPUT_STATUS_LABELS, SOURCE_STATUS_LABELS
-from .models import BatchJob
+from .models import BatchJob, OutputStatus, SourceStatus
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
@@ -32,16 +32,19 @@ def build_batch_report(
     *,
     ai_provider: str | None = None,
     ai_model: str | None = None,
+    edited_names: Mapping[str, str] | None = None,
+    selected_ids: set[str] | None = None,
+    include_staged_as_succeeded: bool = False,
 ) -> dict[str, Any]:
     """Build a privacy-safe metadata report for a batch without any extracted document text."""
-    outputs_by_source = {
-        sid: output for output in job.outputs for sid in output.related_source_ids
-    }
+    outputs_by_source: dict[str, list[Any]] = {}
+    for output in job.outputs:
+        for sid in output.related_source_ids:
+            outputs_by_source.setdefault(sid, []).append(output)
     suggestions = dict(ai_suggestions or {})
+    names_override = dict(edited_names or {})
 
-    items: list[dict[str, Any]] = []
-    for source in job.sources:
-        output = outputs_by_source.get(source.source_id)
+    def _serialize_item(source: Any, output: Any | None) -> dict[str, Any]:
         suggestion = suggestions.get(output.output_id) if output is not None else None
         issues = [
             {
@@ -72,30 +75,74 @@ def build_batch_report(
                 "reason": suggestion.reason,
             }
 
-        items.append(
-            {
-                "source_id": source.source_id,
-                "original_name": source.original_name,
-                "extension": source.extension,
-                "byte_size": source.byte_size,
-                "source_status": source.status.value,
-                "source_status_label_vi": SOURCE_STATUS_LABELS.get(source.status, source.status.value),
-                "proposed_name": output.proposed_name if output else source.proposed_output_name,
-                "output_id": output.output_id if output else None,
-                "final_name": output.final_name if output else None,
-                "output_status": output.status.value if output else None,
-                "output_status_label_vi": (
-                    OUTPUT_STATUS_LABELS.get(output.status, output.status.value) if output else None
-                ),
-                "destination_path": (
-                    str(output.destination_path) if output and output.destination_path else None
-                ),
-                "page_count": output.page_count if output else None,
-                "searchable_text": output.searchable_text if output else None,
-                "issues": issues,
-                "ai": ai_payload,
-            }
+        eff_final_name = (
+            names_override.get(output.output_id, output.final_name) if output is not None else None
         )
+        eff_out_status: OutputStatus | None = output.status if output is not None else None
+        if (
+            output is not None
+            and selected_ids is not None
+            and output.output_id not in selected_ids
+            and eff_out_status in {OutputStatus.STAGED, OutputStatus.PREVIEWED}
+        ):
+            eff_out_status = OutputStatus.DISCARDED
+
+        return {
+            "source_id": source.source_id,
+            "original_name": source.original_name,
+            "extension": source.extension,
+            "byte_size": source.byte_size,
+            "source_status": source.status.value,
+            "source_status_label_vi": SOURCE_STATUS_LABELS.get(source.status, source.status.value),
+            "proposed_name": output.proposed_name if output else source.proposed_output_name,
+            "output_id": output.output_id if output else None,
+            "final_name": eff_final_name,
+            "output_status": eff_out_status.value if eff_out_status else None,
+            "output_status_label_vi": (
+                OUTPUT_STATUS_LABELS.get(eff_out_status, eff_out_status.value)
+                if eff_out_status
+                else None
+            ),
+            "destination_path": (
+                str(output.destination_path) if output and output.destination_path else None
+            ),
+            "page_count": output.page_count if output else None,
+            "searchable_text": output.searchable_text if output else None,
+            "issues": issues,
+            "ai": ai_payload,
+        }
+
+    items: list[dict[str, Any]] = []
+    for source in job.sources:
+        matched_outputs = outputs_by_source.get(source.source_id) or []
+        if not matched_outputs:
+            items.append(_serialize_item(source, None))
+        else:
+            for output in matched_outputs:
+                items.append(_serialize_item(source, output))
+
+    if include_staged_as_succeeded:
+        succeeded_count = sum(
+            1
+            for out in job.outputs
+            if out.status in {OutputStatus.COMMITTED, OutputStatus.STAGED, OutputStatus.PREVIEWED}
+            and (selected_ids is None or out.output_id in selected_ids)
+        )
+        deselected_sources = {
+            sid
+            for out in job.outputs
+            if selected_ids is not None
+            and out.output_id not in selected_ids
+            and out.status in {OutputStatus.STAGED, OutputStatus.PREVIEWED}
+            for sid in out.related_source_ids
+        }
+        skipped_sources = {
+            s.source_id for s in job.sources if s.status is SourceStatus.SKIPPED
+        } | deselected_sources
+        skipped_count = len(skipped_sources)
+    else:
+        succeeded_count = job.succeeded_count
+        skipped_count = job.skipped_count
 
     return {
         "batch_id": job.batch_id,
@@ -106,9 +153,9 @@ def build_batch_report(
         "ocr_language": job.ocr_language,
         "counts": {
             "source_count": job.source_count,
-            "succeeded_count": job.succeeded_count,
+            "succeeded_count": succeeded_count,
             "failed_count": job.failed_count,
-            "skipped_count": job.skipped_count,
+            "skipped_count": skipped_count,
         },
         "items": items,
     }

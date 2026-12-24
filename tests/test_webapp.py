@@ -186,8 +186,20 @@ class _FastStubConverter:
 
 
 class TestAutoSuiteWebApp(unittest.TestCase):
+    def setUp(self) -> None:
+        from officeflow.auth import AuthRepository, AuthService
+
+        self._tmp_db = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        repo = AuthRepository(Path(self._tmp_db.name) / "test_webapp.db")
+        svc = AuthService(repo)
+        svc.ensure_default_admin()
+        self._prev_auth = webapp._auth_service
+        webapp._auth_service = svc
+
     def tearDown(self) -> None:
         webapp._store.clear_all()
+        webapp._auth_service = self._prev_auth
+        self._tmp_db.cleanup()
 
     def test_spa_index_static_assets_and_health_endpoints(self) -> None:
         r_health = _asgi_request("GET", "/api/health")

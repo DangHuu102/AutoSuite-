@@ -115,7 +115,7 @@ def merge_pdfs(
             reader = PdfReader(str(path), strict=False)
             if reader.is_encrypted:
                 raise ConversionError(
-                    f"Tệp '{path.name}' đang bị khóa mật khẩu.",
+                    "Một tệp PDF trong danh sách đang bị khóa mật khẩu. Hãy mở khóa trước khi ghép.",
                     IssueCode.PASSWORD_PROTECTED,
                 )
             for page in reader.pages:
@@ -250,7 +250,7 @@ def compress_pdf(
 
                 c3 = work_dir / "strong-compact.pdf"
                 pdf_doc = pdfium.PdfDocument(str(source_path))
-                jpg_pages: list[bytes] = []
+                jpg_paths: list[str] = []
                 try:
                     for idx in range(len(pdf_doc)):
                         page = pdf_doc[idx]
@@ -264,15 +264,15 @@ def compress_pdf(
                             pil_img = raw_img if raw_img.mode == "RGB" else raw_img.convert("RGB")
                             if pil_img is not raw_img:
                                 raw_img.close()
-                            buf = io.BytesIO()
+                            jpg_file = work_dir / f"p-{idx + 1:04d}.jpg"
                             pil_img.save(
-                                buf,
+                                jpg_file,
                                 format="JPEG",
                                 quality=68,
                                 optimize=True,
                                 dpi=(eff_dpi, eff_dpi),
                             )
-                            jpg_pages.append(buf.getvalue())
+                            jpg_paths.append(str(jpg_file))
                         finally:
                             if pil_img is not None:
                                 pil_img.close()
@@ -281,9 +281,9 @@ def compress_pdf(
                             page.close()
                 finally:
                     pdf_doc.close()
-                if jpg_pages:
+                if jpg_paths:
                     with c3.open("wb") as out_stream:
-                        img2pdf.convert(jpg_pages, outputstream=out_stream)
+                        img2pdf.convert(jpg_paths, outputstream=out_stream)
                     if c3.is_file() and c3.stat().st_size > 0:
                         candidates.append(c3)
             except Exception:
@@ -368,6 +368,10 @@ def split_or_rotate_pdf(
 
     try:
         if split_each_page and len(indices) > 1:
+            if len(indices) > 100:
+                raise ConversionError(
+                    "Tách lẻ từng trang hỗ trợ tối đa 100 trang mỗi lần. Hãy nhập khoảng trang nhỏ hơn (VD: 1-50)."
+                )
             for order, page_idx in enumerate(indices, start=1):
                 writer = PdfWriter()
                 page = reader.pages[page_idx]
@@ -459,6 +463,10 @@ def pdf_to_images(
         total = len(pdf_doc)
         if total < 1:
             raise ConversionError("PDF không có trang để xuất ảnh.")
+        if total > 100:
+            raise ConversionError(
+                f"Xuất PDF sang ảnh hỗ trợ tối đa 100 trang mỗi lần (tệp có {total} trang). Hãy dùng 'Tách PDF' để tách khoảng trang trước."
+            )
         for idx in range(total):
             page = pdf_doc[idx]
             bitmap = None
@@ -721,7 +729,10 @@ def render_pdf_thumbnails(
         for idx in range(limit):
             page = doc[idx]
             rect = page.rect
-            scale = min(1.5, max(0.15, target_w / max(rect.width, 1.0)))
+            max_dim = max(rect.width, rect.height, 1.0)
+            scale = min(1.5, max(0.12, target_w / max(rect.width, 1.0), 1.0 * (target_w * 1.6) / max_dim if max_dim > rect.width * 2 else 0.0))
+            if rect.height * scale > 480:
+                scale = max(0.08, 480.0 / max(rect.height, 1.0))
             pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
             img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
             buf = io.BytesIO()
@@ -841,7 +852,10 @@ def sign_pdf(
         raise ConversionError("Ảnh chữ ký vượt quá giới hạn 4 MB.")
 
     try:
-        img = Image.open(io.BytesIO(signature_png_bytes)).convert("RGBA")
+        with Image.open(io.BytesIO(signature_png_bytes)) as raw_sig_img:
+            if raw_sig_img.width * raw_sig_img.height > 25_000_000:
+                raise ConversionError("Ảnh chữ ký có độ phân giải quá lớn (> 25 MP).")
+            img = raw_sig_img.convert("RGBA")
         alpha_ch = img.getchannel("A")
         bbox = alpha_ch.getbbox()
         if bbox is None:

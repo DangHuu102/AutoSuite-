@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -15,6 +16,21 @@ from pypdf import PdfReader
 
 OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 _OPENAI_BASE_URL = "https://api.openai.com/v1"
+_CLOUD_OVERRIDE_LOCK = threading.Lock()
+_CLOUD_OVERRIDE: dict[str, str] = {"api_key": "", "base_url": ""}
+
+
+def set_cloud_ai_override(*, api_key: str = "", base_url: str = "") -> None:
+    """Sync encrypted Admin DB Cloud AI credentials into ai_filter runtime."""
+    with _CLOUD_OVERRIDE_LOCK:
+        _CLOUD_OVERRIDE["api_key"] = (api_key or "").strip()
+        _CLOUD_OVERRIDE["base_url"] = (base_url or "").strip().rstrip("/")
+
+
+def _get_effective_openai_key() -> str:
+    with _CLOUD_OVERRIDE_LOCK:
+        ov = _CLOUD_OVERRIDE["api_key"]
+    return ov or os.environ.get("OPENAI_API_KEY", "").strip()
 _MAX_PAGES = 6
 _MAX_TEXT_CHARS = 6_000
 _DEFAULT_OLLAMA_NUM_CTX = 4096
@@ -291,7 +307,7 @@ def suggest_filter_openai(
     current_name: str,
 ) -> AIFilterSuggestion:
     """Ask OpenAI Responses API from the text excerpt of a PDF; never upload the PDF itself."""
-    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    api_key = _get_effective_openai_key()
     if not api_key:
         raise LocalAIError(
             "Không tìm thấy OPENAI_API_KEY. Hãy đặt khóa trong môi trường rồi khởi động lại OfficeFlow."
@@ -395,7 +411,7 @@ def classify_pdf_batch(
             raise ValueError(
                 "Lệnh cloud cần cờ --allow-cloud hoặc sự đồng ý của người dùng để gửi trích đoạn PDF ra ngoài máy."
             )
-        if not os.environ.get("OPENAI_API_KEY", "").strip():
+        if not _get_effective_openai_key():
             raise LocalAIError(
                 "Không tìm thấy OPENAI_API_KEY. Hãy đặt khóa trong môi trường rồi khởi động lại OfficeFlow."
             )

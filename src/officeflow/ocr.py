@@ -30,7 +30,8 @@ _A4_MARGIN_PT = 18.0
 _MAX_SCAN_EDGE_PX = 2800
 _MIN_SCAN_EDGE_PX = 1200
 _MAX_UPSCALE_FACTOR = 2.5
-_SAFE_MAX_IMAGE_PIXELS = 120_000_000
+_SAFE_MAX_IMAGE_PIXELS = 60_000_000
+_MAX_TIFF_FRAMES = 50
 
 
 def find_ocrmypdf() -> str | None:
@@ -168,14 +169,31 @@ def _resolve_tessdata_dir(
     return chosen
 
 
+def _find_system_tessdata(tesseract_exe: Path | None) -> Path | None:
+    """Locate system tessdata across Windows (next to tesseract.exe) and Linux/Debian/Alpine paths."""
+    candidates: list[Path] = []
+    if tesseract_exe is not None:
+        candidates.append(tesseract_exe.parent / "tessdata")
+    if os.name != "nt":
+        candidates.extend(
+            [
+                Path("/usr/share/tesseract-ocr/5/tessdata"),
+                Path("/usr/share/tesseract-ocr/4.00/tessdata"),
+                Path("/usr/share/tesseract-ocr/tessdata"),
+                Path("/usr/share/tessdata"),
+                Path("/usr/local/share/tessdata"),
+            ]
+        )
+    for cand in candidates:
+        if _has_traineddata(cand):
+            return cand
+    return None
+
+
 def inspect_tessdata(language: str = "vie") -> dict[str, Any]:
     """Read-only inspection of available Tesseract traineddata and support config files."""
     tesseract_exe = find_tesseract()
-    system_tessdata: Path | None = None
-    if tesseract_exe is not None:
-        candidate = tesseract_exe.parent / "tessdata"
-        if candidate.is_dir():
-            system_tessdata = candidate
+    system_tessdata = _find_system_tessdata(tesseract_exe)
     resolved = _resolve_tessdata_dir(system_tessdata, language, ensure_support=False)
     available_languages: list[str] = []
     support_ready = False
@@ -205,16 +223,12 @@ def inspect_tessdata(language: str = "vie") -> dict[str, Any]:
 def _build_ocr_env(language: str = "vie") -> dict[str, str]:
     env = os.environ.copy()
     tesseract_exe = find_tesseract()
-    system_tessdata: Path | None = None
     if tesseract_exe is not None:
         tesseract_dir = str(tesseract_exe.parent)
         path_entries = env.get("PATH", "").split(os.pathsep)
         if not any(os.path.normcase(entry) == os.path.normcase(tesseract_dir) for entry in path_entries):
             env["PATH"] = f"{tesseract_dir}{os.pathsep}{env.get('PATH', '')}"
-        candidate_tessdata = tesseract_exe.parent / "tessdata"
-        if candidate_tessdata.is_dir():
-            system_tessdata = candidate_tessdata
-
+    system_tessdata = _find_system_tessdata(tesseract_exe)
     tessdata_dir = _resolve_tessdata_dir(system_tessdata, language, ensure_support=True)
     if tessdata_dir is not None:
         env["TESSDATA_PREFIX"] = str(tessdata_dir)
@@ -284,12 +298,16 @@ def _normalize_pil_frame(
 
     sample_gray = normalized_image.convert("L").resize((64, 64))
     pixels_sorted = sorted(sample_gray.tobytes())
+    sample_gray.close()
     p85 = pixels_sorted[int(len(pixels_sorted) * 0.85)]
     p50 = pixels_sorted[len(pixels_sorted) // 2]
     needs_adaptive = p50 < 235 or (p85 - p50) > 25
 
     is_landscape = normalized_image.width > normalized_image.height * 1.12
     normalized_image.save(dest_png, format="PNG", dpi=(300, 300))
+    if normalized_image is not source_image:
+        normalized_image.close()
+    source_image.close()
     return dest_png, is_landscape, needs_adaptive
 
 
@@ -299,20 +317,35 @@ def _normalize_image_pages_to_pngs(
     """Normalize single or multi-frame scan images (including HEIC & multi-page TIFF) into PNG pages."""
     if source_path.suffix.casefold() in {".heic", ".heif"}:
         ensure_heif_support()
-    prev_max_pixels = Image.MAX_IMAGE_PIXELS
-    Image.MAX_IMAGE_PIXELS = 250_000_000
     results: list[tuple[Path, bool, bool]] = []
     try:
         with Image.open(source_path) as raw_image:
             raw_dpi = raw_image.info.get("dpi")
             frames = ImageSequence.Iterator(raw_image)
             for idx, frame in enumerate(frames, start=1):
+                if idx > _MAX_TIFF_FRAMES:
+                    raise ConversionError(
+                        f"Ảnh nhiều trang vượt quá giới hạn {_MAX_TIFF_FRAMES} trang mỗi tệp.",
+                        IssueCode.UNREADABLE,
+                    )
+                if frame.width * frame.height > _SAFE_MAX_IMAGE_PIXELS:
+                    raise ConversionError(
+                        "Ảnh có độ phân giải quá lớn (> 60 megapixel). Hãy giảm kích thước ảnh trước khi OCR.",
+                        IssueCode.UNREADABLE,
+                    )
                 dest_png = work_dir / f"{prefix}-f{idx:04d}.png"
-                results.append(_normalize_pil_frame(frame.copy(), raw_dpi, dest_png))
+                copied = frame.copy()
+                try:
+                    results.append(_normalize_pil_frame(copied, raw_dpi, dest_png))
+                finally:
+                    try:
+                        copied.close()
+                    except Exception:
+                        pass
+    except ConversionError:
+        raise
     except (OSError, Image.DecompressionBombError, ValueError, SyntaxError, EOFError, AttributeError) as exc:
         raise ConversionError("Không đọc được ảnh scan.", IssueCode.UNREADABLE) from exc
-    finally:
-        Image.MAX_IMAGE_PIXELS = prev_max_pixels
     if not results:
         raise ConversionError("Không đọc được ảnh scan.", IssueCode.UNREADABLE)
     return results
@@ -415,6 +448,7 @@ class OCRProcessor:
                 errors="replace",
                 shell=False,
                 env=env,
+                start_new_session=(os.name != "nt"),
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except OSError as exc:
@@ -563,11 +597,37 @@ class OCRProcessor:
 
     @staticmethod
     def _has_digital_signature(pdf_path: Path) -> bool:
-        """Detect PDF digital signatures (/Sig / /ByteRange / SigFlags) before OCR mutates the PDF."""
+        """Detect PDF digital signatures (/Sig / /ByteRange / SigFlags) across all pages & nested fields."""
         try:
             reader = PdfReader(str(pdf_path), strict=False)
             if reader.is_encrypted:
                 return False
+
+            def _field_has_sig(obj: Any, depth: int = 0) -> bool:
+                if depth > 6:
+                    return False
+                if hasattr(obj, "get_object"):
+                    obj = obj.get_object()
+                if not isinstance(obj, dict):
+                    return False
+                if str(obj.get("/FT") or "") == "/Sig":
+                    return True
+                val = obj.get("/V")
+                if hasattr(val, "get_object"):
+                    val = val.get_object()
+                if isinstance(val, dict) and (
+                    str(val.get("/Type") or "") == "/Sig" or "/ByteRange" in val
+                ):
+                    return True
+                kids = obj.get("/Kids") or []
+                if hasattr(kids, "get_object"):
+                    kids = kids.get_object()
+                if isinstance(kids, list):
+                    for kid in kids:
+                        if _field_has_sig(kid, depth + 1):
+                            return True
+                return False
+
             root = reader.trailer.get("/Root")
             if hasattr(root, "get_object"):
                 root = root.get_object()
@@ -583,18 +643,9 @@ class OCRProcessor:
                     if hasattr(fields, "get_object"):
                         fields = fields.get_object()
                     for field_ref in fields if isinstance(fields, list) else []:
-                        field = field_ref.get_object() if hasattr(field_ref, "get_object") else field_ref
-                        if isinstance(field, dict):
-                            if str(field.get("/FT") or "") == "/Sig":
-                                return True
-                            val = field.get("/V")
-                            if hasattr(val, "get_object"):
-                                val = val.get_object()
-                            if isinstance(val, dict) and (
-                                str(val.get("/Type") or "") == "/Sig" or "/ByteRange" in val
-                            ):
-                                return True
-            for page in reader.pages[:20]:
+                        if _field_has_sig(field_ref):
+                            return True
+            for page in reader.pages:
                 annots = page.get("/Annots") or []
                 if hasattr(annots, "get_object"):
                     annots = annots.get_object()
@@ -605,6 +656,21 @@ class OCRProcessor:
         except Exception:
             return False
         return False
+
+    @staticmethod
+    def _ensure_requested_languages_installed(language: str) -> None:
+        """Fail fast before image normalization when resolved tessdata lacks a requested language pack."""
+        info = inspect_tessdata(language)
+        resolved = info.get("resolved_dir")
+        if not resolved:
+            return
+        avail = {lang.casefold() for lang in (info.get("available_languages") or [])}
+        missing = [part.strip() for part in language.split("+") if part.strip() and part.strip().casefold() not in avail]
+        if missing:
+            raise ConversionError(
+                f"Thiếu gói ngôn ngữ OCR '{'+'.join(missing)}'. Cài gói Tesseract tương ứng rồi thử lại.",
+                IssueCode.OCR_FAILED,
+            )
 
     def process(
         self,
@@ -624,6 +690,7 @@ class OCRProcessor:
                 "PDF có chữ ký số. Thêm lớp chữ OCR sẽ làm mất hiệu lực chữ ký số nên hệ thống từ chối sửa tệp này.",
                 IssueCode.OCR_FAILED,
             )
+        self._ensure_requested_languages_installed(language)
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         if extension in IMAGE_EXTENSIONS:

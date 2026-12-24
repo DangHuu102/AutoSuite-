@@ -27,10 +27,10 @@
     compressLevel: "balanced", // balanced | strong
     imageFormat: "png", // png | jpg
     securityAction: "protect_pdf", // protect_pdf | unlock_pdf
-    imgMergeChoice: true,
-    ocrLanguage: "vie+eng",
+    imgMergeChoice: false,
+    ocrLanguage: "vie",
     mergedPdfName: "Anh-gop.pdf",
-    capabilities: { libreoffice_ready: true, ocr_ready: true, heic_ready: true },
+    capabilities: { libreoffice_ready: true, ocr_ready: true, heic_ready: true, require_auth: true },
     files: [],
     lastSubmittedFiles: [],
     objectUrls: [],
@@ -40,11 +40,15 @@
     pollTimer: null,
     finishTimer: null,
     elapsedTimer: null,
+    autostartTimer: null,
+    isSubmitting: false,
     convertStartedAt: 0,
     currentJob: null,
     previewLoadedFor: "",
     aiModelsLoaded: false,
+    aiCloudConfigured: false,
     patchDebounce: null,
+    pendingPatchArgs: null,
     user: null,
     authChecked: false,
     chatStatus: null,
@@ -222,6 +226,8 @@
     fchatDocPill: $("fchat-doc-pill"),
     fchatDocName: $("fchat-doc-name"),
     btnFchatDetach: $("btn-fchat-detach"),
+    fchatCloudWrap: $("fchat-cloud-wrap"),
+    chkFchatCloudConsent: $("chk-fchat-cloud-consent"),
     fchatChips: $("fchat-chips"),
     fchatMessages: $("fchat-messages"),
     formFchat: $("form-fchat"),
@@ -238,6 +244,7 @@
     dropzoneHint: $("dropzone-hint"),
     fileInput: $("file-input"),
     btnPickFiles: $("btn-pick-files"),
+    privacyChipText: $("privacy-chip-text"),
     stagedPanel: $("staged-panel"),
     stagedTotalSize: $("staged-total-size"),
     autoRouteChip: $("auto-route-chip"),
@@ -429,6 +436,32 @@
     return "";
   }
 
+  function fileKindLabel(kind, ext) {
+    if (kind === "pdf") return "PDF";
+    if (kind === "image") return `Ảnh ${(ext || "").replace(".", "").toUpperCase() || "IMG"}`;
+    if ([".doc", ".docx", ".odt", ".rtf"].includes(ext)) return "Word";
+    if ([".xls", ".xlsx", ".ods"].includes(ext)) return "Excel";
+    if ([".ppt", ".pptx", ".odp"].includes(ext)) return "PowerPoint";
+    return (ext || "Tệp").replace(".", "").toUpperCase();
+  }
+
+  function ocrLangLabel(code) {
+    const c = String(code || "vie").toLowerCase();
+    if (c === "vie") return "Tiếng Việt";
+    if (c === "eng") return "Tiếng Anh";
+    if (c === "vie+eng") return "Tiếng Việt + Anh";
+    return c;
+  }
+
+  function updatePrivacyChipCopy() {
+    if (!els.privacyChipText) return;
+    const h = (location.hostname || "").toLowerCase();
+    const isLocal = h === "localhost" || h === "127.0.0.1" || h === "::1" || h.endsWith(".localhost");
+    els.privacyChipText.textContent = isLocal
+      ? "Xử lý cục bộ tại máy · Không gửi tệp lên mạng"
+      : "Xử lý bảo mật tại máy chủ riêng HTTPS · Tự xóa tệp tạm";
+  }
+
   function revokeAllThumbnails() {
     while (state.objectUrls.length) {
       const url = state.objectUrls.pop();
@@ -617,16 +650,28 @@
     return map[modeName] || map.auto;
   }
 
-  function updateCapabilityBanner() {
+  function updateCapabilityBanner(route = null) {
     if (!els.capabilityBanner) return;
     const cap = state.capabilities || {};
-    if (state.mode === "office2pdf" && cap.libreoffice_ready === false) {
+    const stagedExts = state.files.map((f) => getExt(f.name));
+    const hasOffice = stagedExts.some((e) => OFFICE_EXTS.has(e));
+    const hasHeic = stagedExts.some((e) => e === ".heic" || e === ".heif");
+    const needsOcr =
+      state.mode === "ocr2pdf" ||
+      (route && route.showOcrLang && (route.targetFormat !== "docx" || state.wordMode === "ocr_text"));
+    const needsOffice = state.mode === "office2pdf" || (state.mode === "auto" && hasOffice);
+
+    if (needsOffice && cap.libreoffice_ready === false) {
       els.capabilityBanner.textContent =
         "⚠ Máy chủ chưa cài LibreOffice — chức năng chuyển Word/Excel/PowerPoint sang PDF tạm thời chưa sẵn sàng.";
       els.capabilityBanner.hidden = false;
-    } else if (state.mode === "ocr2pdf" && cap.ocr_ready === false) {
+    } else if (needsOcr && cap.ocr_ready === false) {
       els.capabilityBanner.textContent =
         "⚠ Máy chủ chưa cài đủ OCRmyPDF/Tesseract — chức năng nhận diện chữ OCR tạm thời chưa sẵn sàng.";
+      els.capabilityBanner.hidden = false;
+    } else if (hasHeic && cap.heic_ready === false) {
+      els.capabilityBanner.textContent =
+        "⚠ Máy chủ chưa cài bộ giải mã HEIC/HEIF — hãy chuyển ảnh iPhone sang JPG/PNG hoặc kiểm tra cài đặt.";
       els.capabilityBanner.hidden = false;
     } else {
       els.capabilityBanner.hidden = true;
@@ -643,9 +688,13 @@
     pdf2xlsx: "PDF → Excel (.xlsx)",
   };
 
-  function closeMoreToolsMenu() {
+  function closeMoreToolsMenu(restoreFocus = false) {
+    const wasOpen = els.moreToolsMenu && !els.moreToolsMenu.hidden;
     if (els.moreToolsMenu) els.moreToolsMenu.hidden = true;
-    if (els.btnMoreTools) els.btnMoreTools.setAttribute("aria-expanded", "false");
+    if (els.btnMoreTools) {
+      els.btnMoreTools.setAttribute("aria-expanded", "false");
+      if (restoreFocus && wasOpen) els.btnMoreTools.focus();
+    }
   }
 
   function setMode(newMode) {
@@ -701,26 +750,27 @@
       els.authRequiredBanner.hidden = true;
     }
     const loggedIn = Boolean(state.user);
+    const canUseTools = loggedIn || !isAuthRequired();
     if (els.topbarNav) {
-      els.topbarNav.hidden = !loggedIn;
+      els.topbarNav.hidden = !canUseTools;
     }
     if (els.floatingChatRoot) {
-      els.floatingChatRoot.hidden = !loggedIn;
-      if (!loggedIn && els.fchatPanel) {
+      els.floatingChatRoot.hidden = !canUseTools;
+      if (!canUseTools && els.fchatPanel) {
         els.fchatPanel.hidden = true;
         if (els.fabAiChat) els.fabAiChat.setAttribute("aria-expanded", "false");
       }
     }
-    if (els.btnHomePickFile) els.btnHomePickFile.hidden = !loggedIn;
+    if (els.btnHomePickFile) els.btnHomePickFile.hidden = !canUseTools;
     if (els.btnHomeSignup) els.btnHomeSignup.hidden = loggedIn;
     if (els.homeGuestCtaBand) els.homeGuestCtaBand.hidden = loggedIn;
     if (els.btnHomeOpenAiLabel) {
-      els.btnHomeOpenAiLabel.textContent = loggedIn
+      els.btnHomeOpenAiLabel.textContent = canUseTools
         ? "✨ Mở Trợ lý AI"
         : "✨ Trải nghiệm Trợ lý AI";
     }
     if (els.btnHomeAiCtaLabel) {
-      els.btnHomeAiCtaLabel.textContent = loggedIn
+      els.btnHomeAiCtaLabel.textContent = canUseTools
         ? "Mở Trợ lý AI ngay →"
         : "Đăng nhập để dùng Trợ lý AI →";
     }
@@ -1114,6 +1164,7 @@
     els.stagedTotalSize.textContent = `Tổng dung lượng: ${formatBytes(totalBytes)}`;
 
     const route = computeEffectiveRoute();
+    updateCapabilityBanner(route);
     els.autoRouteChip.textContent = route.routeLabel;
     els.autoRouteChip.hidden = !route.routeLabel;
 
@@ -1123,14 +1174,18 @@
       els.btnRemoveInvalid.textContent = `Loại bỏ ${invalidCount} tệp không hợp lệ`;
     }
 
+    const tooManyFiles = state.files.length > MAX_FILES;
+    const tooLargeBatch = totalBytes > MAX_BATCH_BYTES;
     const batchErrors = [...route.errors];
-    if (state.files.length > MAX_FILES) {
+    if (tooManyFiles) {
       batchErrors.unshift(
-        `Mỗi lô nhận tối đa ${MAX_FILES} tệp (đang chọn ${state.files.length} tệp). Hãy bớt tệp trước khi chạy.`
+        `Mỗi lô chỉ nhận tối đa ${MAX_FILES} tệp (đang chọn ${state.files.length} tệp). Hãy xóa bớt ${state.files.length - MAX_FILES} tệp hoặc chia thành nhiều lô nhỏ để tiếp tục.`
       );
     }
-    if (totalBytes > MAX_BATCH_BYTES) {
-      batchErrors.unshift("Tổng dung lượng vượt quá 500 MB. Hãy chia nhỏ thành nhiều lô.");
+    if (tooLargeBatch) {
+      batchErrors.unshift(
+        `Tổng dung lượng (${formatBytes(totalBytes)}) vượt quá giới hạn ${Math.round(MAX_BATCH_BYTES / (1024 * 1024))} MB/lô. Hãy chia nhỏ thành nhiều lô.`
+      );
     }
 
     if (batchErrors.length > 0) {
@@ -1235,22 +1290,38 @@
 
     // FR-004 / FR-005: Preview collision-safe proposed output filenames before converting
     const reservedOutNames = new Set();
+    let mergedImgReserved = false;
+    let mergedPdfReserved = false;
     const computeProposedOut = (fileName, kind) => {
       const ext0 = getExt(fileName);
       const rawStem = cleanStemClient(stripExt(fileName, ext0) || "tai-lieu");
       if (route.mergeImages && kind === "image") {
         const merged = cleanStemClient(stripExt(els.inputMergedName.value || "Anh-gop.pdf", ".pdf"));
-        return { name: `${merged}.pdf`, isDup: false };
+        const cand = `${merged}.pdf`;
+        if (!mergedImgReserved) {
+          reservedOutNames.add(cand.toLowerCase());
+          mergedImgReserved = true;
+        }
+        return { name: cand, isDup: false };
       }
       if (route.pdfOperation === "merge_pdf") {
         const merged = cleanStemClient(stripExt(els.inputMergedName.value || "PDF-gop.pdf", ".pdf"));
-        return { name: `${merged}.pdf`, isDup: false };
+        const cand = `${merged}.pdf`;
+        if (!mergedPdfReserved) {
+          reservedOutNames.add(cand.toLowerCase());
+          mergedPdfReserved = true;
+        }
+        return { name: cand, isDup: false };
       }
       let baseOut = `${rawStem}.pdf`;
       if (route.targetFormat === "docx") baseOut = `${rawStem}.docx`;
       else if (route.targetFormat === "xlsx" || route.pdfOperation === "pdf_to_xlsx") baseOut = `${rawStem}.xlsx`;
       else if (route.targetFormat === "img" || route.pdfOperation === "pdf_to_img") {
         baseOut = `${rawStem}-trang-1.${state.imageFormat === "jpg" ? "jpg" : "png"}`;
+      } else if (route.pdfOperation === "split_pdf") {
+        baseOut = els.chkSplitEach && els.chkSplitEach.checked
+          ? `${rawStem}-trang-1.pdf`
+          : `${rawStem}-tach.pdf`;
       } else if (route.pdfOperation === "compress_pdf") baseOut = `${rawStem}-nen.pdf`;
       else if (route.pdfOperation === "protect_pdf") baseOut = `${rawStem}-khoa.pdf`;
       else if (route.pdfOperation === "unlock_pdf") baseOut = `${rawStem}-mo-khoa.pdf`;
@@ -1274,11 +1345,15 @@
     route.inspectedItems.forEach((item, index) => {
       const { file, kind, eligible, reason } = item;
       const ext = getExt(file.name);
+      const rowReorderable =
+        canReorder &&
+        eligible &&
+        (route.pdfOperation === "merge_pdf" ? kind === "pdf" : kind === "image");
 
       const li = document.createElement("li");
       li.className = eligible ? "file-row" : "file-row invalid";
 
-      if (canReorder) {
+      if (rowReorderable) {
         li.classList.add("draggable");
         li.draggable = true;
         li.addEventListener("dragstart", (ev) => {
@@ -1317,7 +1392,7 @@
       const left = document.createElement("div");
       left.className = "file-row-left";
 
-      if (canReorder && eligible) {
+      if (rowReorderable) {
         pageSerial++;
         const pgPill = document.createElement("span");
         pgPill.className = "file-page-pill";
@@ -1357,9 +1432,12 @@
         const prop = computeProposedOut(file.name, kind);
         const propDiv = document.createElement("div");
         propDiv.className = "file-proposed-line";
+        const typePill = document.createElement("span");
+        typePill.className = "file-type-pill";
+        typePill.textContent = fileKindLabel(kind, ext);
         const arrowSpan = document.createElement("span");
         arrowSpan.textContent = `→ Dự kiến: ${prop.name}`;
-        propDiv.appendChild(arrowSpan);
+        propDiv.append(typePill, arrowSpan);
         if (prop.isDup) {
           const dupBadge = document.createElement("span");
           dupBadge.className = "file-dup-badge";
@@ -1373,7 +1451,7 @@
       const right = document.createElement("div");
       right.className = "file-row-right";
 
-      if (canReorder) {
+      if (rowReorderable) {
         const reorderWrap = document.createElement("div");
         reorderWrap.className = "reorder-btns";
         const upBtn = document.createElement("button");
@@ -1381,6 +1459,7 @@
         upBtn.className = "btn-reorder";
         upBtn.textContent = "↑";
         upBtn.title = "Đưa lên trước";
+        upBtn.setAttribute("aria-label", `Đưa ${file.name} lên trước`);
         upBtn.disabled = index === 0;
         upBtn.addEventListener("click", () => moveStagedFile(index, index - 1));
 
@@ -1389,6 +1468,7 @@
         dnBtn.className = "btn-reorder";
         dnBtn.textContent = "↓";
         dnBtn.title = "Đưa xuống sau";
+        dnBtn.setAttribute("aria-label", `Đưa ${file.name} xuống sau`);
         dnBtn.disabled = index === state.files.length - 1;
         dnBtn.addEventListener("click", () => moveStagedFile(index, index + 1));
 
@@ -1414,11 +1494,8 @@
       els.stagedFileList.appendChild(li);
     });
 
-    const eligibleBytes = route.eligibleFiles.reduce((acc, f) => acc + (f.size || 0), 0);
     const fatalInvalid =
-      route.eligibleFiles.length === 0 ||
-      route.eligibleFiles.length > MAX_FILES ||
-      eligibleBytes > MAX_BATCH_BYTES;
+      route.eligibleFiles.length === 0 || tooManyFiles || tooLargeBatch;
 
     els.btnStartConvert.disabled = fatalInvalid;
     const countLabel =
@@ -1455,17 +1532,19 @@
   function addFiles(fileList) {
     const incoming = Array.from(fileList || []);
     if (!incoming.length) return;
-    let skippedOverflow = 0;
+    if (state.autostartTimer) {
+      clearTimeout(state.autostartTimer);
+      state.autostartTimer = null;
+    }
+    // SC-007: Keep over-limit files visible so the blocking guidance banner tells the user to trim/split
+    const uiCap = MAX_FILES + 50;
     for (const f of incoming) {
-      if (state.files.length >= MAX_FILES) {
-        skippedOverflow++;
-        continue;
-      }
+      if (state.files.length >= uiCap) break;
       state.files.push(f);
     }
-    if (skippedOverflow > 0) {
+    if (state.files.length > MAX_FILES) {
       showToast(
-        `Đã đạt giới hạn ${MAX_FILES} tệp/lô — bỏ qua ${skippedOverflow} tệp dư.`,
+        `Đã chọn ${state.files.length}/${MAX_FILES} tệp tối đa mỗi lô — hãy xóa bớt hoặc chia nhỏ thành nhiều lô.`,
         true
       );
     }
@@ -1475,18 +1554,24 @@
       navigateView("upload", true);
     }
     const inspected = inspectAndRenderStaging();
+    const invalidCount = inspected
+      ? inspected.route.inspectedItems.filter((it) => !it.eligible).length
+      : 0;
     const shouldAutostart =
       els.chkAutostart.checked &&
       inspected &&
       !inspected.fatalInvalid &&
+      invalidCount === 0 &&
+      !inspected.route.showPdfToggle &&
       !inspected.route.switchSuggestion &&
       !inspected.route.allowReorder &&
       !["split_pdf", "protect_pdf", "unlock_pdf", "watermark_pdf", "sign_pdf"].includes(
         inspected.route.pdfOperation
       );
     if (shouldAutostart) {
-      setTimeout(() => {
-        if (!els.viewUpload.hidden && state.files.length > 0) {
+      state.autostartTimer = setTimeout(() => {
+        state.autostartTimer = null;
+        if (!els.viewUpload.hidden && state.files.length > 0 && !state.isSubmitting) {
           startConversion();
         }
       }, 220);
@@ -1552,6 +1637,11 @@
   }
 
   function cleanupActiveTransport() {
+    state.isSubmitting = false;
+    if (state.autostartTimer) {
+      clearTimeout(state.autostartTimer);
+      state.autostartTimer = null;
+    }
     if (state.activeXhr) {
       try { state.activeXhr.abort(); } catch (_) {}
       state.activeXhr = null;
@@ -1561,6 +1651,7 @@
       state.activeSse = null;
     }
     if (state.pollTimer) {
+      clearTimeout(state.pollTimer);
       clearInterval(state.pollTimer);
       state.pollTimer = null;
     }
@@ -1591,11 +1682,17 @@
   }
 
   function startConversion() {
-    if (!state.user) {
-      requireLoginForAction(
+    if (state.isSubmitting) return;
+    if (state.autostartTimer) {
+      clearTimeout(state.autostartTimer);
+      state.autostartTimer = null;
+    }
+    if (
+      !requireLoginForAction(
         { type: "upload", mode: state.mode || "auto" },
         "Vui lòng đăng nhập trước khi tải tệp lên xử lý."
-      );
+      )
+    ) {
       return;
     }
     const inspected = inspectAndRenderStaging();
@@ -1603,6 +1700,18 @@
     const { route } = inspected;
     const eligibleFiles = [...route.eligibleFiles];
     if (!eligibleFiles.length) return;
+
+    // FR-002 / FR-011: In mixed auto batches, include small unsupported files so server logs SKIPPED in Outcome Strip & reports
+    const filesToUpload = [...eligibleFiles];
+    if (state.mode === "auto") {
+      for (const it of route.inspectedItems) {
+        if (!it.ok && it.file && it.file.size > 0 && it.file.size <= MAX_SINGLE_BYTES) {
+          if (filesToUpload.length < MAX_FILES) {
+            filesToUpload.push(it.file);
+          }
+        }
+      }
+    }
 
     // 0ms pre-upload client validation so users don't upload huge PDFs only to fail with 400
     if (route.pdfOperation === "protect_pdf" || route.pdfOperation === "unlock_pdf") {
@@ -1649,14 +1758,15 @@
     }
 
     cleanupActiveTransport();
+    state.isSubmitting = true;
     state.lastSubmittedFiles = [...eligibleFiles];
     navigateView("converting", true);
     startElapsedClock();
     els.progressFill.classList.add("active-shimmer");
 
-    const totalBytes = eligibleFiles.reduce((acc, f) => acc + (f.size || 0), 0);
+    const totalBytes = filesToUpload.reduce((acc, f) => acc + (f.size || 0), 0);
     renderProgressChecklist(
-      eligibleFiles.map((f) => ({ original_name: f.name, status: "valid" }))
+      filesToUpload.map((f) => ({ original_name: f.name, status: "valid" }))
     );
 
     updateProgressUI(
@@ -1671,7 +1781,7 @@
     );
 
     const formData = new FormData();
-    for (const f of eligibleFiles) {
+    for (const f of filesToUpload) {
       formData.append("files", f, f.name);
     }
     formData.append("target_format", route.targetFormat);
@@ -1685,7 +1795,7 @@
       els.chkSplitEach && els.chkSplitEach.checked ? "true" : "false"
     );
     formData.append("image_format", state.imageFormat || "png");
-    formData.append("ocr_language", els.selectOcrLang.value || "vie+eng");
+    formData.append("ocr_language", els.selectOcrLang.value || "vie");
     formData.append("merge_images", route.mergeImages ? "true" : "false");
     formData.append("merged_pdf_name", els.inputMergedName.value || "Anh-gop.pdf");
     formData.append("pdf_password", (els.inputPdfPassword && els.inputPdfPassword.value) || "");
@@ -1730,6 +1840,7 @@
 
     xhr.onload = () => {
       state.activeXhr = null;
+      state.isSubmitting = false;
       let payload = null;
       try { payload = JSON.parse(xhr.responseText); } catch (_) {}
       if (xhr.status >= 200 && xhr.status < 300 && payload && payload.job_id) {
@@ -1852,71 +1963,99 @@
         startFallbackPolling(jobId, onJobFinished, applySnapshotUpdate);
       };
 
-      // Safety heartbeat poll while SSE is open (protects against proxy/antivirus SSE buffering)
+      // Sequential heartbeat poll while SSE is open (avoids overlap & tolerates ~30s proxy hiccups)
       let heartbeatErrors = 0;
-      state.pollTimer = setInterval(async () => {
-        if (finished) return;
+      const runHeartbeat = async () => {
+        if (finished || !state.activeSse) return;
         const res = await fetchJobSnapshotDetailed(jobId);
+        if (finished) return;
         if (res.ok) {
           heartbeatErrors = 0;
           applySnapshotUpdate(res.data);
+          if (!finished && state.activeSse) {
+            state.pollTimer = setTimeout(runHeartbeat, 2200);
+          }
+        } else if (res.status === 401) {
+          cleanupActiveTransport();
+          handleSessionExpired("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
         } else if (res.fatal) {
           cleanupActiveTransport();
           navigateView("upload", true);
           showToast("Lô chuyển đổi không còn tồn tại hoặc đã bị hủy.", true);
         } else {
           heartbeatErrors++;
-          if (heartbeatErrors >= 8) {
+          if (heartbeatErrors >= 15) {
             cleanupActiveTransport();
             navigateView("upload", true);
             showToast("Mất kết nối tới máy chủ AutoSuite. Vui lòng thử lại.", true);
+          } else if (!finished && state.activeSse) {
+            state.pollTimer = setTimeout(runHeartbeat, 2200);
           }
         }
-      }, 2200);
+      };
+      state.pollTimer = setTimeout(runHeartbeat, 2200);
     } else {
       startFallbackPolling(jobId, onJobFinished, applySnapshotUpdate);
     }
   }
 
   function startFallbackPolling(jobId, onDone, onUpdate) {
-    if (state.pollTimer) clearInterval(state.pollTimer);
+    if (state.pollTimer) {
+      clearTimeout(state.pollTimer);
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
     let transientErrors = 0;
-    state.pollTimer = setInterval(async () => {
+    let active = true;
+    const pollOnce = async () => {
+      if (!active) return;
       const res = await fetchJobSnapshotDetailed(jobId);
+      if (!active) return;
       if (res.ok) {
         transientErrors = 0;
         const snap = res.data;
         if (snap.status === "review" || snap.status === "failed" || snap.status === "cancelled") {
+          active = false;
           onDone(snap);
-        } else if (onUpdate) {
-          onUpdate(snap);
+          return;
         }
+        if (onUpdate) onUpdate(snap);
+        state.pollTimer = setTimeout(pollOnce, 850);
+      } else if (res.status === 401) {
+        active = false;
+        cleanupActiveTransport();
+        handleSessionExpired("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
       } else if (res.fatal) {
+        active = false;
         cleanupActiveTransport();
         navigateView("upload", true);
         showToast("Lô chuyển đổi không còn tồn tại hoặc đã bị hủy.", true);
       } else {
         transientErrors++;
-        if (transientErrors >= 8) {
+        if (transientErrors >= 15) {
+          active = false;
           cleanupActiveTransport();
           navigateView("upload", true);
           showToast("Mất kết nối tới máy chủ AutoSuite. Vui lòng thử lại.", true);
+        } else {
+          state.pollTimer = setTimeout(pollOnce, 2000);
         }
       }
-    }, 650);
+    };
+    state.pollTimer = setTimeout(pollOnce, 750);
   }
 
   async function fetchJobSnapshotDetailed(jobId) {
     try {
       const res = await fetch(`/api/jobs/${jobId}`, { cache: "no-store" });
       if (res.status === 404 || res.status === 401 || res.status === 403) {
-        return { ok: false, fatal: true, data: null };
+        return { ok: false, fatal: true, status: res.status, data: null };
       }
-      if (!res.ok) return { ok: false, fatal: false, data: null };
+      if (!res.ok) return { ok: false, fatal: false, status: res.status, data: null };
       const data = await res.json();
-      return { ok: true, fatal: false, data };
+      return { ok: true, fatal: false, status: res.status, data };
     } catch (_) {
-      return { ok: false, fatal: false, data: null };
+      return { ok: false, fatal: false, status: 0, data: null };
     }
   }
 
@@ -1932,20 +2071,34 @@
     return `/api/jobs/${jobId}/download?${params.toString()}`;
   }
 
-  function schedulePatchOutputs(jobId, namesMap, selectedIds) {
+  async function flushPendingPatchOutputs() {
     clearTimeout(state.patchDebounce);
-    state.patchDebounce = setTimeout(async () => {
-      try {
-        await fetch(`/api/jobs/${jobId}/outputs`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            names: namesMap,
-            selected_ids: selectedIds,
-          }),
-        });
-      } catch (_) {}
-    }, 280);
+    state.patchDebounce = null;
+    const args = state.pendingPatchArgs;
+    if (!args) return;
+    state.pendingPatchArgs = null;
+    try {
+      await fetch(`/api/jobs/${args.jobId}/outputs`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          names: args.namesMap,
+          selected_ids: args.selectedIds,
+        }),
+      });
+    } catch (_) {}
+  }
+
+  function schedulePatchOutputs(jobId, namesMap, selectedIds) {
+    state.pendingPatchArgs = {
+      jobId,
+      namesMap: { ...namesMap },
+      selectedIds: [...selectedIds],
+    };
+    clearTimeout(state.patchDebounce);
+    state.patchDebounce = setTimeout(() => {
+      flushPendingPatchOutputs();
+    }, 260);
   }
 
   /**
@@ -2094,6 +2247,8 @@
     const isXlsx = job.target_format === "xlsx";
     const isImg = job.target_format === "img";
     const defaultExt = isDocx ? ".docx" : isXlsx ? ".xlsx" : isImg ? ".png" : ".pdf";
+    // Always reset sticky preview drawer visibility (prevents single .xlsx hiding preview for next batch)
+    if (els.drawerPreview) els.drawerPreview.hidden = isXlsx;
 
     // Render structured Diagnostics Card for any issues
     const allIssues = [];
@@ -2110,6 +2265,15 @@
         allIssues.push({ severity: iss.severity, file: o.final_name, message_vi: iss.message_vi });
       }
     }
+
+    // FR-011 Batch Outcome Summary Strip (Total Source / Succeeded / Failed / Skipped)
+    const sourcesList = job.sources || [];
+    const totalSrc = sourcesList.length;
+    const okSrc = sourcesList.filter((s) => s.status === "converted").length;
+    const failSources = sourcesList.filter((s) => s.status === "failed");
+    const failSrc = failSources.length;
+    const skipSrc = sourcesList.filter((s) => s.status === "skipped").length;
+    const outputs = job.outputs || [];
 
     els.downloadIssues.innerHTML = "";
     if (allIssues.length > 0) {
@@ -2134,18 +2298,39 @@
         ul.appendChild(li);
       }
       card.append(title, ul);
+
+      // US3 Scenario 3: Retry ONLY failed files without discarding succeeded outputs on server
+      if (failSrc > 0 && outputs.length > 0 && state.lastSubmittedFiles.length > 0) {
+        const failedNames = new Set(failSources.map((s) => (s.original_name || "").toLowerCase()));
+        const retryFiles = state.lastSubmittedFiles.filter((f) =>
+          failedNames.has((f.name || "").toLowerCase())
+        );
+        if (retryFiles.length > 0) {
+          const actRow = document.createElement("div");
+          actRow.className = "diag-actions-row";
+          const retryBtn = document.createElement("button");
+          retryBtn.type = "button";
+          retryBtn.className = "btn-mini";
+          retryBtn.textContent = `↻ Thử lại tệp lỗi (${retryFiles.length})`;
+          retryBtn.addEventListener("click", () => {
+            cleanupActiveTransport();
+            stopActiveDocChat();
+            state.files = [...retryFiles];
+            inspectAndRenderStaging();
+            navigateView("upload", true);
+            showToast(`Đã nạp lại ${retryFiles.length} tệp lỗi — các tệp đã xong vẫn được giữ nguyên trong phiên cũ.`);
+          });
+          actRow.appendChild(retryBtn);
+          card.appendChild(actRow);
+        }
+      }
+
       els.downloadIssues.appendChild(card);
       els.downloadIssues.hidden = false;
     } else {
       els.downloadIssues.hidden = true;
     }
 
-    // FR-011 Batch Outcome Summary Strip (Total Source / Succeeded / Failed / Skipped)
-    const sourcesList = job.sources || [];
-    const totalSrc = sourcesList.length;
-    const okSrc = sourcesList.filter((s) => s.status === "converted").length;
-    const failSrc = sourcesList.filter((s) => s.status === "failed").length;
-    const skipSrc = sourcesList.filter((s) => s.status === "skipped").length;
     if (els.batchOutcomeStrip) {
       const showOutcomeStrip = totalSrc > 1 || failSrc > 0 || skipSrc > 0;
       els.batchOutcomeStrip.hidden = !showOutcomeStrip;
@@ -2159,7 +2344,6 @@
       }
     }
 
-    const outputs = job.outputs || [];
     if (outputs.length === 0) {
       els.emptyCard.hidden = false;
       els.btnRetryKeepFiles.hidden = state.lastSubmittedFiles.length === 0;
@@ -2172,10 +2356,14 @@
     }
 
     const showAdvanced = isAdvancedToolsEnabled();
+    const canUseAiDrawer = Boolean(
+      state.user || (state.capabilities && state.capabilities.require_auth === false)
+    );
     els.emptyCard.hidden = true;
     els.optionalDrawers.hidden = false;
     els.footerBar.hidden = false;
-    if (els.drawerAi) els.drawerAi.hidden = !showAdvanced || isDocx || isImg || isXlsx;
+    // US5: Expose collapsed AI suggestion drawer for PDF batches to all authenticated users
+    if (els.drawerAi) els.drawerAi.hidden = !canUseAiDrawer || isDocx || isImg || isXlsx;
     if (els.downloadReportLinks) {
       els.downloadReportLinks.hidden = !(showAdvanced || totalSrc > 1 || failSrc > 0 || skipSrc > 0);
     }
@@ -2183,6 +2371,15 @@
 
     els.linkReportCsv.href = `/api/jobs/${job.job_id}/report.csv`;
     els.linkReportJson.href = `/api/jobs/${job.job_id}/report.json`;
+
+    const ocrAppliedText = ocrLangLabel(job.ocr_language || "vie");
+    const syncOutputOptionLabels = (outputId, newName) => {
+      [els.selectPreviewOutput, els.selectChatOutput].forEach((sel) => {
+        if (!sel) return;
+        const opt = Array.from(sel.options).find((o) => o.value === outputId);
+        if (opt) opt.textContent = newName;
+      });
+    };
 
     const elapsedStr = job.elapsed_seconds ? `Hoàn thành trong ${job.elapsed_seconds} giây` : "";
     const supportsSavePicker = typeof window.showSaveFilePicker === "function";
@@ -2233,19 +2430,24 @@
           addChip("✓ Văn bản Word chỉnh sửa được", "good");
         }
       } else if (out.searchable_text === true) {
-        addChip("✓ Chuẩn A4 · Có lớp chữ OCR tìm kiếm", "good");
+        addChip(`✓ Chuẩn A4 · OCR ${ocrAppliedText} · Tìm kiếm được`, "good");
       } else if (out.searchable_text === false) {
-        addChip("⚠ Chưa nhận diện được chữ OCR — hãy mở Xem trước kiểm tra", "warn");
+        addChip(`⚠ OCR (${ocrAppliedText}): chưa nhận diện được chữ — hãy mở Xem trước kiểm tra`, "warn");
       } else if (out.searchable_text === null) {
         addChip("✓ Xuất chuẩn từ Word / Office", "good");
       }
 
       const syncSingleLinks = () => {
-        const safeFull = `${cleanStemClient(els.singleNameStem.value)}${outExt}`;
+        const safeStem = cleanStemClient(els.singleNameStem.value);
+        const safeFull = `${safeStem}${outExt}`;
         const dlUrl = buildSingleDownloadUrl(job.job_id, out.output_id, safeFull);
         els.btnSingleDownload.href = dlUrl;
         els.btnSingleDownload.setAttribute("download", safeFull);
+        if (els.btnSingleDownloadTxt) {
+          els.btnSingleDownloadTxt.setAttribute("download", `${safeStem}.txt`);
+        }
         out.final_name = safeFull;
+        syncOutputOptionLabels(out.output_id, safeFull);
       };
       syncSingleLinks();
 
@@ -2323,10 +2525,25 @@
       const namesMap = {};
       const selectedSet = new Set();
       const rowCheckboxes = [];
+      const rowEntries = [];
       outputs.forEach((o) => {
         namesMap[o.output_id] = o.final_name;
         if (o.selected !== false) selectedSet.add(o.output_id);
       });
+
+      const refreshDuplicateBadges = () => {
+        const freq = new Map();
+        for (const entry of rowEntries) {
+          const k = (namesMap[entry.out.output_id] || "").toLowerCase();
+          freq.set(k, (freq.get(k) || 0) + 1);
+        }
+        for (const entry of rowEntries) {
+          const k = (namesMap[entry.out.output_id] || "").toLowerCase();
+          const isDup = (freq.get(k) || 0) > 1;
+          entry.group.classList.toggle("input-invalid", isDup);
+          entry.dupWarnEl.hidden = !isDup;
+        }
+      };
 
       const refreshBatchTopBar = () => {
         const chosen = outputs.filter((o) => selectedSet.has(o.output_id));
@@ -2340,7 +2557,11 @@
 
         const idsCsv = chosen.map((o) => o.output_id).join(",");
         const namesJson = JSON.stringify(namesMap);
-        const zipParams = new URLSearchParams({ ids: idsCsv, names: namesJson });
+        const zipParams = new URLSearchParams({ ids: idsCsv });
+        // Avoid URI-too-long on large batches — server already tracks edited_names via PATCH
+        if (namesJson.length <= 1200) {
+          zipParams.set("names", namesJson);
+        }
         if (chosen.length > 0) {
           els.btnBatchZip.href = `/api/jobs/${job.job_id}/download-zip?${zipParams.toString()}`;
           els.btnBatchZip.setAttribute(
@@ -2376,6 +2597,13 @@
         }
       };
 
+      els.btnBatchZip.onclick = async (ev) => {
+        if (!state.pendingPatchArgs) return;
+        ev.preventDefault();
+        await flushPendingPatchOutputs();
+        window.location.href = els.btnBatchZip.href;
+      };
+
       els.batchList.innerHTML = "";
       outputs.forEach((out) => {
         const outExt = getExt(out.final_name) || defaultExt;
@@ -2385,6 +2613,7 @@
         const chk = document.createElement("input");
         chk.type = "checkbox";
         chk.checked = selectedSet.has(out.output_id);
+        chk.setAttribute("aria-label", `Chọn tải tệp ${out.final_name}`);
         chk.style.width = "18px";
         chk.style.height = "18px";
         rowCheckboxes.push({ chk, outputId: out.output_id });
@@ -2397,6 +2626,7 @@
         const stemInput = document.createElement("input");
         stemInput.type = "text";
         stemInput.className = "name-stem-input";
+        stemInput.setAttribute("aria-label", `Đổi tên tệp ${out.source_label || out.final_name}`);
         stemInput.style.fontSize = "0.9rem";
         stemInput.style.padding = "0.38rem 0.6rem";
         stemInput.value = stripExt(out.final_name, outExt);
@@ -2404,6 +2634,11 @@
         extSpan.className = "ext-locked-pill";
         extSpan.textContent = outExt;
         group.append(stemInput, extSpan);
+
+        const dupWarnEl = document.createElement("div");
+        dupWarnEl.className = "batch-dup-warn";
+        dupWarnEl.textContent = "⚠ Trùng tên với tệp khác trong lô — hệ thống sẽ tự thêm hậu tố khi tải";
+        dupWarnEl.hidden = true;
 
         const metaDiv = document.createElement("div");
         metaDiv.className = "batch-item-meta";
@@ -2417,13 +2652,14 @@
                 ? "Giữ nguyên bố cục"
                 : `Giữ ${out.table_count || 0} bảng`
               : out.searchable_text === true
-                ? "Có OCR A4"
+                ? `OCR ${ocrAppliedText} · A4`
                 : out.searchable_text === false
-                  ? "⚠ Chưa nhận diện được chữ OCR (cần xem lại)"
+                  ? `⚠ OCR (${ocrAppliedText}): chưa nhận diện được chữ — cần xem lại`
                   : "PDF chuẩn";
         metaDiv.textContent = `Nguồn: ${out.source_label} · ${isImg || outIsXlsx ? "" : `${out.page_count || 1} trang · `}${detail} · ${formatBytes(out.byte_size || 0)}`;
-        mainDiv.append(group, metaDiv);
+        mainDiv.append(group, dupWarnEl, metaDiv);
 
+        let txtLink = null;
         // Batch per-file quick text export & zero re-upload chaining tools
         if (!isImg && !outIsXlsx) {
           const extraRow = document.createElement("div");
@@ -2451,7 +2687,7 @@
             }
           });
 
-          const txtLink = document.createElement("a");
+          txtLink = document.createElement("a");
           txtLink.className = "btn-mini";
           txtLink.href = `/api/jobs/${job.job_id}/outputs/${out.output_id}/text?download=1`;
           txtLink.setAttribute("download", `${cleanStemClient(stripExt(out.final_name, outExt))}.txt`);
@@ -2490,16 +2726,21 @@
         dlA.className = "btn btn-emerald btn-mini-dl";
         dlA.textContent = "⬇ Tải";
         const updateRowLink = () => {
-          const full = `${cleanStemClient(stemInput.value)}${outExt}`;
+          const safeStem = cleanStemClient(stemInput.value);
+          const full = `${safeStem}${outExt}`;
           namesMap[out.output_id] = full;
           out.final_name = full;
           dlA.href = buildSingleDownloadUrl(job.job_id, out.output_id, full);
           dlA.setAttribute("download", full);
+          if (txtLink) txtLink.setAttribute("download", `${safeStem}.txt`);
+          syncOutputOptionLabels(out.output_id, full);
         };
         updateRowLink();
+        rowEntries.push({ out, group, stemInput, dupWarnEl, outExt, txtLink });
 
         stemInput.addEventListener("input", () => {
           updateRowLink();
+          refreshDuplicateBadges();
           refreshBatchTopBar();
           schedulePatchOutputs(job.job_id, namesMap, Array.from(selectedSet));
         });
@@ -2514,6 +2755,7 @@
         li.append(chk, mainDiv, actWrap);
         els.batchList.appendChild(li);
       });
+      refreshDuplicateBadges();
 
       els.chkBatchSelectAll.onchange = () => {
         const wantAll = els.chkBatchSelectAll.checked;
@@ -2605,6 +2847,8 @@
     if (job.target_format !== "docx") {
       const viewUrl = `/api/jobs/${job.job_id}/outputs/${outId}/view`;
       els.linkPreviewNewtab.href = viewUrl;
+      els.linkPreviewNewtab.textContent =
+        job.target_format === "img" ? "Mở ảnh trong tab mới ↗" : "Mở PDF trong tab mới ↗";
       els.linkPreviewNewtab.hidden = false;
     } else {
       els.linkPreviewNewtab.hidden = true;
@@ -2690,15 +2934,38 @@
     }
   }
 
+  function syncAiRunButtonState() {
+    if (!els.btnRunAi || !els.aiProvider) return;
+    const isCloud = els.aiProvider.value === "openai";
+    const promptOk = Boolean(els.aiPrompt && els.aiPrompt.value.trim());
+    if (isCloud) {
+      const consentOk = Boolean(els.aiConsent && els.aiConsent.checked);
+      els.btnRunAi.disabled = !state.aiCloudConfigured || !consentOk || !promptOk;
+    } else {
+      const hasLocal = Boolean(els.aiOllamaModel && els.aiOllamaModel.value);
+      els.btnRunAi.disabled = !hasLocal || !promptOk;
+    }
+  }
+
   async function refreshAiModels() {
     if (!els.aiOllamaModel) return;
-    els.aiOllamaModel.innerHTML = "<option value=''>Đang kiểm tra Ollama…</option>";
+    els.aiOllamaModel.innerHTML = "<option value=''>Đang kiểm tra bộ xử lý AI cục bộ…</option>";
     try {
       const res = await fetch("/api/ai/models", { cache: "no-store" });
       const data = await res.json();
       state.aiModelsLoaded = true;
+      state.aiCloudConfigured = Boolean(data.openai_key_configured);
       if (data.default_openai_model && els.aiOpenaiModel) {
         els.aiOpenaiModel.value = data.default_openai_model;
+      }
+      if (els.aiProvider) {
+        const openaiOpt = Array.from(els.aiProvider.options).find((o) => o.value === "openai");
+        if (openaiOpt) {
+          openaiOpt.disabled = !state.aiCloudConfigured;
+          openaiOpt.textContent = state.aiCloudConfigured
+            ? "AI trực tuyến (Cloud API)"
+            : "AI trực tuyến (Chưa cấu hình API Key)";
+        }
       }
       els.aiOllamaModel.innerHTML = "";
       if (data.models && data.models.length > 0) {
@@ -2715,9 +2982,15 @@
           ? "Chưa cài mô hình AI cục bộ"
           : "Bộ xử lý AI cục bộ chưa bật";
         els.aiOllamaModel.appendChild(opt);
+        if (state.aiCloudConfigured && els.aiProvider && els.aiProvider.value === "ollama") {
+          els.aiProvider.value = "openai";
+          els.aiProvider.dispatchEvent(new Event("change"));
+        }
       }
     } catch (_) {
       els.aiOllamaModel.innerHTML = "<option value=''>Chưa kết nối được bộ xử lý AI cục bộ</option>";
+    } finally {
+      syncAiRunButtonState();
     }
   }
 
@@ -2737,12 +3010,50 @@
         const s = o.ai_suggestion;
         const badge =
           s.decision === "keep" ? "✓ Giữ" : s.decision === "skip" ? "⊘ Bỏ qua" : "👁 Xem lại";
+        const row = document.createElement("div");
+        row.className = "ai-res-row";
+        const info = document.createElement("div");
+        info.className = "ai-res-info";
         const strong = document.createElement("strong");
-        strong.textContent = `${badge} · ${s.suggested_basename}.pdf`;
+        strong.textContent = `${badge} · ${o.final_name} → ${s.suggested_basename}.pdf`;
         const sub = document.createElement("div");
         sub.className = "muted-meta";
         sub.textContent = `${s.category} — ${s.reason}`;
-        div.append(strong, sub);
+        info.append(strong, sub);
+
+        const applyOneBtn = document.createElement("button");
+        applyOneBtn.type = "button";
+        applyOneBtn.className = "btn-mini";
+        applyOneBtn.textContent = "Áp dụng tệp này";
+        applyOneBtn.addEventListener("click", async () => {
+          applyOneBtn.disabled = true;
+          try {
+            const names = { [o.output_id]: `${s.suggested_basename}.pdf` };
+            const curSel = (job.outputs || [])
+              .filter((x) => x.selected !== false)
+              .map((x) => x.output_id);
+            const nextSel =
+              s.decision === "skip"
+                ? curSel.filter((id) => id !== o.output_id)
+                : Array.from(new Set([...curSel, o.output_id]));
+            const res = await fetch(`/api/jobs/${job.job_id}/outputs`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ names, selected_ids: nextSel }),
+            });
+            if (res.ok) {
+              const updated = await res.json();
+              renderDownloadScreen(updated, { preserveDrawers: true });
+              showToast(`✓ Đã áp dụng gợi ý cho ${s.suggested_basename}.pdf`);
+            }
+          } catch (_) {
+            showToast("Không áp dụng được gợi ý AI cho tệp này.", true);
+          } finally {
+            applyOneBtn.disabled = false;
+          }
+        });
+        row.append(info, applyOneBtn);
+        div.appendChild(row);
       } else if (o.ai_error) {
         div.textContent = `⚠ ${o.final_name}: ${o.ai_error}`;
       }
@@ -3201,7 +3512,17 @@
       }
     });
     document.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") closeMoreToolsMenu();
+      if (ev.key === "Escape") {
+        closeMoreToolsMenu(true);
+        if (els.fchatPanel && !els.fchatPanel.hidden) {
+          els.fchatPanel.hidden = true;
+          if (els.fabAiChat) {
+            els.fabAiChat.setAttribute("aria-expanded", "false");
+            els.fabAiChat.focus();
+          }
+        }
+        resetDragOverlayState();
+      }
     });
   }
 
@@ -3239,6 +3560,21 @@
       inspectAndRenderStaging();
     });
   });
+
+  if (els.inputMergedName) {
+    els.inputMergedName.addEventListener("input", () => inspectAndRenderStaging());
+  }
+  if (els.chkSplitEach) {
+    els.chkSplitEach.addEventListener("change", () => inspectAndRenderStaging());
+  }
+
+  function clearSensitiveUploadInputs() {
+    if (els.inputPdfPassword) els.inputPdfPassword.value = "";
+    if (els.inputWatermarkText) els.inputWatermarkText.value = "";
+    if (els.inputPageRanges) els.inputPageRanges.value = "";
+    if (els.inputSignCustomPage) els.inputSignCustomPage.value = "";
+    try { resetVisualPageOrganizer(); } catch (_) {}
+  }
 
   // Persist autostart preference
   try {
@@ -3287,6 +3623,7 @@
 
   els.btnClearFiles.addEventListener("click", () => {
     state.files = [];
+    clearSensitiveUploadInputs();
     inspectAndRenderStaging();
   });
 
@@ -3311,15 +3648,24 @@
     }
   }
 
-  function requireLoginForAction(intent, message) {
-    if (state.user) return true;
+  function isAuthRequired() {
+    return !state.capabilities || state.capabilities.require_auth !== false;
+  }
+
+  function requireLoginForAction(intent, message, useReplace = false) {
+    if (state.user || !isAuthRequired()) return true;
     pendingAfterLogin = intent || { type: "upload", mode: "auto" };
     if (els.authContextNotice) {
       els.authContextNotice.textContent = `🔒 ${message || "Vui lòng đăng nhập để tiếp tục sử dụng AutoSuite."}`;
       els.authContextNotice.hidden = false;
     }
     showToast(message || "Vui lòng đăng nhập để tiếp tục.");
-    navigateView("login", true);
+    if (useReplace) {
+      history.replaceState({ view: "login" }, "", "#login");
+      navigateView("login", false);
+    } else {
+      navigateView("login", true);
+    }
     setTimeout(() => {
       if (els.loginIdentifier) els.loginIdentifier.focus();
     }, 60);
@@ -3477,8 +3823,43 @@
 
   // Global Drag & Drop + Clipboard Ctrl+V Screenshot Paste
   let dragDepth = 0;
+
+  function resetDragOverlayState() {
+    dragDepth = 0;
+    if (els.dragOverlay) els.dragOverlay.hidden = true;
+    if (els.dropzone) els.dropzone.classList.remove("dragover");
+  }
+
+  function canAcceptGlobalFileInput(targetEl) {
+    if (
+      (els.viewConverting && !els.viewConverting.hidden) ||
+      (els.viewAuth && !els.viewAuth.hidden) ||
+      (els.viewAccount && !els.viewAccount.hidden) ||
+      (els.viewAdmin && !els.viewAdmin.hidden)
+    ) {
+      return false;
+    }
+    if (targetEl && typeof targetEl.closest === "function") {
+      if (targetEl.closest("#floating-chat-panel") || targetEl.closest("#opt-sign-controls")) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  window.addEventListener("blur", resetDragOverlayState);
+  if (els.dragOverlay) {
+    els.dragOverlay.addEventListener("click", resetDragOverlayState);
+  }
+  window.addEventListener("beforeunload", (ev) => {
+    if (state.activeXhr || state.activeSse || state.pollTimer) {
+      ev.preventDefault();
+      ev.returnValue = "";
+    }
+  });
+
   window.addEventListener("dragenter", (ev) => {
-    if (state.dragSrcIndex !== -1) return;
+    if (state.dragSrcIndex !== -1 || !canAcceptGlobalFileInput(ev.target)) return;
     if (ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes("Files")) {
       ev.preventDefault();
       dragDepth++;
@@ -3488,7 +3869,7 @@
   });
 
   window.addEventListener("dragover", (ev) => {
-    if (state.dragSrcIndex !== -1) return;
+    if (state.dragSrcIndex !== -1 || !canAcceptGlobalFileInput(ev.target)) return;
     if (ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes("Files")) {
       ev.preventDefault();
     }
@@ -3505,9 +3886,8 @@
 
   window.addEventListener("drop", (ev) => {
     if (state.dragSrcIndex !== -1) return;
-    dragDepth = 0;
-    els.dragOverlay.hidden = true;
-    els.dropzone.classList.remove("dragover");
+    resetDragOverlayState();
+    if (!canAcceptGlobalFileInput(ev.target)) return;
     if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
       ev.preventDefault();
       if (!requireLoginForAction({ type: "upload", mode: "auto" }, "Vui lòng đăng nhập để tải tệp lên chuyển đổi.")) {
@@ -3518,8 +3898,9 @@
   });
 
   window.addEventListener("paste", (ev) => {
-    const tag = (document.activeElement && document.activeElement.tagName) || "";
-    if (tag === "INPUT" || tag === "TEXTAREA") return;
+    const active = document.activeElement;
+    const tag = (active && active.tagName) || "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || !canAcceptGlobalFileInput(active)) return;
     const files = ev.clipboardData && ev.clipboardData.files;
     if (files && files.length > 0) {
       ev.preventDefault();
@@ -3570,7 +3951,11 @@
       els.aiOllamaWrap.hidden = isCloud;
       els.aiOpenaiWrap.hidden = !isCloud;
       els.aiConsentWrap.hidden = !isCloud;
+      syncAiRunButtonState();
     });
+    if (els.aiConsent) els.aiConsent.addEventListener("change", syncAiRunButtonState);
+    if (els.aiPrompt) els.aiPrompt.addEventListener("input", syncAiRunButtonState);
+    if (els.aiOllamaModel) els.aiOllamaModel.addEventListener("change", syncAiRunButtonState);
     els.btnRefreshOllama.addEventListener("click", refreshAiModels);
     els.btnRunAi.addEventListener("click", async () => {
       const job = state.currentJob;
@@ -3606,8 +3991,8 @@
       } catch (_) {
         showToast("Lỗi kết nối khi gọi AI.", true);
       } finally {
-        els.btnRunAi.disabled = false;
         els.btnRunAi.textContent = "✨ Chạy AI gợi ý tên tệp";
+        syncAiRunButtonState();
       }
     });
     if (els.chkAiReviewed && els.btnApplyAiNames) {
@@ -3707,8 +4092,11 @@
     clearAuthErrors();
     const isSignup = tabName === "signup";
     const isForgot = tabName === "forgot";
-    els.tabAuthLogin.classList.toggle("active", !isSignup && !isForgot);
+    const isLogin = !isSignup && !isForgot;
+    els.tabAuthLogin.classList.toggle("active", isLogin);
     els.tabAuthSignup.classList.toggle("active", isSignup);
+    els.tabAuthLogin.setAttribute("aria-selected", isLogin ? "true" : "false");
+    els.tabAuthSignup.setAttribute("aria-selected", isSignup ? "true" : "false");
     els.formLogin.hidden = isSignup || isForgot;
     els.formSignup.hidden = !isSignup;
     if (els.formForgot) els.formForgot.hidden = !isForgot;
@@ -4112,7 +4500,7 @@
         if (u.using_default_password) {
           const pwWarn = document.createElement("span");
           pwWarn.className = "role-badge warn-pw";
-          pwWarn.title = "Tài khoản Admin này vẫn đang dùng mật khẩu mặc định Admin@123!";
+          pwWarn.title = "Tài khoản Admin này vẫn đang dùng mật khẩu mặc định ban đầu!";
           pwWarn.textContent = "⚠ MK mặc định";
           tdRole.appendChild(pwWarn);
         }
@@ -4249,7 +4637,9 @@
     state.files = [];
     state.lastSubmittedFiles = [];
     state.currentJob = null;
-    try { resetVisualPageOrganizer(); } catch (_) {}
+    clearSensitiveUploadInputs();
+    if (els.fchatCloudWrap) els.fchatCloudWrap.hidden = true;
+    if (els.chkFchatCloudConsent) els.chkFchatCloudConsent.checked = false;
     try {
       signState.uploadedDataUrl = "";
       if (els.inputSignTyped) els.inputSignTyped.value = "";
@@ -4890,10 +5280,13 @@
   // Browser History Back / Forward Support
   async function syncFromLocationHash() {
     const h = location.hash || "";
-    if (h === "#login") {
-      navigateView("login", false);
-    } else if (h === "#signup") {
-      navigateView("signup", false);
+    if (h === "#login" || h === "#signup") {
+      if (state.user) {
+        history.replaceState({ view: "home" }, "", "#home");
+        navigateView("home", false);
+        return;
+      }
+      navigateView(h.slice(1), false);
     } else if (h === "#forgot") {
       navigateView("forgot", false);
     } else if (h === "#account") {
@@ -4912,8 +5305,13 @@
         navigateView("download", false, jobId);
       });
       if (!ok) {
-        history.replaceState({ view: "upload" }, "", "#upload");
-        navigateView("upload", false);
+        if (!state.user && isAuthRequired()) {
+          history.replaceState({ view: "home" }, "", "#home");
+          navigateView("home", false);
+        } else {
+          history.replaceState({ view: "upload" }, "", "#upload");
+          navigateView("upload", false);
+        }
       }
     } else if (h === "#converting" && (state.activeXhr || state.activeSse || state.pollTimer)) {
       navigateView("converting", false);
@@ -4935,11 +5333,13 @@
         "pdf2xlsx",
       ]);
       const chosen = validModes.has(requestedMode) ? requestedMode : "auto";
-      if (!state.user) {
-        requireLoginForAction(
+      if (
+        !requireLoginForAction(
           { type: "upload", mode: chosen },
-          "Vui lòng đăng nhập để bắt đầu chuyển đổi tài liệu."
-        );
+          "Vui lòng đăng nhập để bắt đầu chuyển đổi tài liệu.",
+          true
+        )
+      ) {
         return;
       }
       setMode(chosen);
@@ -4947,11 +5347,13 @@
       navigateView("upload", false);
     } else if (h === "#upload") {
       cleanupActiveTransport();
-      if (!state.user) {
-        requireLoginForAction(
+      if (
+        !requireLoginForAction(
           { type: "upload", mode: state.mode || "auto" },
-          "Vui lòng đăng nhập để bắt đầu chuyển đổi tài liệu."
-        );
+          "Vui lòng đăng nhập để bắt đầu chuyển đổi tài liệu.",
+          true
+        )
+      ) {
         return;
       }
       inspectAndRenderStaging();
@@ -5012,8 +5414,19 @@
           els.fchatDocName.textContent = `📄 ${saved.docName}${saved.docPages ? ` (${saved.docPages} trang)` : ""}`;
         }
         if (els.fchatDocPill) els.fchatDocPill.hidden = false;
+        syncFloatingChatCloudConsentVisibility();
       }
     } catch (_) {}
+  }
+
+  function syncFloatingChatCloudConsentVisibility() {
+    if (!els.fchatCloudWrap) return;
+    const hasDoc = Boolean(fchatState.docId);
+    const hasCloud = Boolean(
+      (state.capabilities && state.capabilities.cloud_ai_configured) ||
+      (state.chatStatus && state.chatStatus.openai_ready)
+    );
+    els.fchatCloudWrap.hidden = !(hasDoc && hasCloud);
   }
 
   function stopFloatingChat() {
@@ -5066,6 +5479,7 @@
           message: q,
           history: fchatState.history.slice(-10),
           doc_id: fchatState.docId || "",
+          cloud_consent: Boolean(els.chkFchatCloudConsent && els.chkFchatCloudConsent.checked),
         }),
         signal: ctrl.signal,
       });
@@ -5201,6 +5615,7 @@
           fchatState.history = [];
           if (els.fchatDocName) els.fchatDocName.textContent = `📄 ${data.doc_name} (${data.page_count} trang)`;
           if (els.fchatDocPill) els.fchatDocPill.hidden = false;
+          syncFloatingChatCloudConsentVisibility();
           appendFloatingBubble(
             "assistant",
             `Đã đọc xong **${data.doc_name}** (${data.page_count} trang). Bạn muốn mình tóm tắt hay tìm thông tin gì trong tài liệu này?`,
@@ -5222,6 +5637,8 @@
       fchatState.docName = "";
       fchatState.docPages = 0;
       if (els.fchatDocPill) els.fchatDocPill.hidden = true;
+      if (els.fchatCloudWrap) els.fchatCloudWrap.hidden = true;
+      if (els.chkFchatCloudConsent) els.chkFchatCloudConsent.checked = false;
       saveFloatingChatSession();
       showToast("Đã gỡ tệp đính kèm khỏi khung chat.");
     });
@@ -5283,11 +5700,25 @@
 
       const thumbWrap = document.createElement("div");
       thumbWrap.className = "vpage-thumb-wrap";
+      thumbWrap.tabIndex = 0;
+      thumbWrap.setAttribute("role", "button");
+      thumbWrap.setAttribute("aria-pressed", item.included ? "true" : "false");
+      thumbWrap.setAttribute(
+        "aria-label",
+        item.included ? `Trang ${item.page} — bấm để bỏ trang này` : `Trang ${item.page} — bấm để giữ lại trang này`
+      );
       thumbWrap.title = item.included ? "Bấm để bỏ trang này" : "Bấm để giữ lại trang này";
-      thumbWrap.addEventListener("click", () => {
+      const togglePageIncluded = () => {
         item.included = !item.included;
         vpageState.dirty = true;
         renderVisualPageGrid();
+      };
+      thumbWrap.addEventListener("click", togglePageIncluded);
+      thumbWrap.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          togglePageIncluded();
+        }
       });
 
       const img = document.createElement("img");
@@ -5650,10 +6081,12 @@
     });
   }
   updateSignLivePreview();
-
+  updatePrivacyChipCopy();
   restoreFloatingChatSession();
 
   window.addEventListener("hashchange", syncFromLocationHash);
-  syncCapabilities();
-  refreshCurrentUser().then(() => syncFromLocationHash());
+  Promise.all([syncCapabilities(), refreshCurrentUser()]).then(() => {
+    syncFloatingChatCloudConsentVisibility();
+    syncFromLocationHash();
+  });
 })();

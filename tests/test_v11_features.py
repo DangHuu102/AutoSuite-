@@ -528,6 +528,175 @@ class TestV11Features(unittest.TestCase):
             ocr_proc.process(signed_pdf, self.tmp_dir / "signed-ocr.pdf", language="vie")
         self.assertIn("chữ ký số", ctx.exception.message_vi)
 
+    def test_v130_leases_report_metrics_ai_sync_and_consent_gate(self) -> None:
+        import os
+        import time
+        from unittest.mock import patch
+        from officeflow import ai_filter, doc_chat
+        from officeflow.models import BatchJob
+        from officeflow.naming import _clean_stem
+        from officeflow.webapp import BoundedJobStore, JobRecord
+
+        # 1) Default OCR language is "vie" (FR-015) and dotted Windows reserved names are neutralized
+        self.assertEqual(BatchJob(batch_id="b1", destination=self.tmp_dir).ocr_language, "vie")
+        self.assertNotEqual(_clean_stem("CON.1").upper(), "CON.1")
+        self.assertFalse(_clean_stem("CON.1").upper().startswith("CON."))
+
+        # 2) Atomic lease + deferred-cancel eviction in BoundedJobStore
+        import uuid
+        from officeflow.staging import create_batch_staging
+
+        store = BoundedJobStore(max_jobs=4, ttl_seconds=60.0)
+        jid_lease = uuid.uuid4().hex
+        stg = create_batch_staging(jid_lease)
+        marker = stg / "sample.pdf"
+        marker.write_bytes(b"%PDF-1.4\n")
+        rec = JobRecord(
+            job=BatchJob(batch_id=jid_lease, destination=self.tmp_dir, staging_dir=stg),
+            created_mono=time.monotonic(),
+            last_accessed=time.monotonic(),
+            status="review",
+        )
+        self.assertTrue(store.put(rec))
+        self.assertTrue(store.acquire_lease(rec))
+        # Cancel while leased defers cleanup until lease releases
+        self.assertTrue(store.cancel_or_pop(jid_lease))
+        self.assertTrue(marker.exists(), "Staging must stay intact while lease is active")
+        store.release_lease(rec)
+        self.assertFalse(stg.exists(), "Staging must be cleaned immediately after final lease release")
+
+        # 3) Queued-job cancel inside _run_conversion_worker must NOT self-deadlock
+        jid_cancel = uuid.uuid4().hex
+        stg2 = create_batch_staging(jid_cancel)
+        rec2 = JobRecord(
+            job=BatchJob(batch_id=jid_cancel, destination=self.tmp_dir, staging_dir=stg2),
+            created_mono=time.monotonic(),
+            last_accessed=time.monotonic(),
+            status="queued",
+        )
+        self.assertTrue(webapp._store.put(rec2))
+        self.assertTrue(webapp._store.cancel_or_pop(jid_cancel))
+        webapp._run_conversion_worker(rec2)
+        self.assertIsNone(webapp._store.get(jid_cancel))
+        self.assertFalse(stg2.exists())
+
+        # 4) Web report.json reflects succeeded_count, multi-output rows, and edited output names
+        two_page = self.tmp_dir / "two-page.pdf"
+        _make_multipage_pdf(two_page, count=2)
+        b_sp = "----AutoSuiteSplitReport"
+        body_sp = b"".join([
+            f"--{b_sp}\r\nContent-Disposition: form-data; name=\"target_format\"\r\n\r\npdf\r\n".encode("utf-8"),
+            f"--{b_sp}\r\nContent-Disposition: form-data; name=\"pdf_operation\"\r\n\r\nsplit_pdf\r\n".encode("utf-8"),
+            f"--{b_sp}\r\nContent-Disposition: form-data; name=\"split_each_page\"\r\n\r\ntrue\r\n".encode("utf-8"),
+            f"--{b_sp}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"two-page.pdf\"\r\nContent-Type: application/pdf\r\n\r\n".encode("utf-8")
+            + two_page.read_bytes()
+            + f"\r\n--{b_sp}--\r\n".encode("utf-8"),
+        ])
+        r_sp = _asgi("POST", "/api/jobs", headers={"content-type": f"multipart/form-data; boundary={b_sp}"}, body=body_sp)
+        self.assertEqual(r_sp.status_code, 202, r_sp.text)
+        jid_sp = r_sp.json()["job_id"]
+        snap_sp = {}
+        for _ in range(120):
+            snap_sp = _asgi("GET", f"/api/jobs/{jid_sp}").json()
+            if snap_sp["status"] in {"review", "failed"}:
+                break
+            time.sleep(0.1)
+        self.assertEqual(snap_sp["status"], "review", snap_sp)
+        self.assertEqual(len(snap_sp["outputs"]), 2)
+        out0_id = snap_sp["outputs"][0]["output_id"]
+        r_patch = _asgi(
+            "PATCH",
+            f"/api/jobs/{jid_sp}/outputs",
+            json_body={"names": {out0_id: "Trang-dau-tien.pdf"}},
+        )
+        self.assertEqual(r_patch.status_code, 200, r_patch.text)
+        r_rep = _asgi("GET", f"/api/jobs/{jid_sp}/report.json")
+        self.assertEqual(r_rep.status_code, 200)
+        rep_json = r_rep.json()
+        self.assertEqual(rep_json["counts"]["succeeded_count"], 2, rep_json)
+        self.assertEqual(len(rep_json["items"]), 2, rep_json)
+        self.assertEqual(rep_json["items"][0]["final_name"], "Trang-dau-tien.pdf")
+        r_csv = _asgi("GET", f"/api/jobs/{jid_sp}/report.csv")
+        self.assertEqual(r_csv.status_code, 200)
+        self.assertIn("Trang-dau-tien.pdf", r_csv.text)
+
+        # 5) Multi-file Excel ZIP filename uses AutoSuite-Excel.zip
+        tbl_pdf = self.tmp_dir / "tbl-zip.pdf"
+        _make_table_pdf(tbl_pdf)
+        tbl_bytes = tbl_pdf.read_bytes()
+        b_xl = "----AutoSuiteXlsxZipName"
+        body_xl = b"".join([
+            f"--{b_xl}\r\nContent-Disposition: form-data; name=\"target_format\"\r\n\r\nxlsx\r\n".encode("utf-8"),
+            f"--{b_xl}\r\nContent-Disposition: form-data; name=\"pdf_operation\"\r\n\r\npdf_to_xlsx\r\n".encode("utf-8"),
+            f"--{b_xl}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"x1.pdf\"\r\nContent-Type: application/pdf\r\n\r\n".encode("utf-8") + tbl_bytes + b"\r\n",
+            f"--{b_xl}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"x2.pdf\"\r\nContent-Type: application/pdf\r\n\r\n".encode("utf-8") + tbl_bytes + f"\r\n--{b_xl}--\r\n".encode("utf-8"),
+        ])
+        r_xl = _asgi("POST", "/api/jobs", headers={"content-type": f"multipart/form-data; boundary={b_xl}"}, body=body_xl)
+        self.assertEqual(r_xl.status_code, 202)
+        jid_xl = r_xl.json()["job_id"]
+        for _ in range(120):
+            s_xl = _asgi("GET", f"/api/jobs/{jid_xl}").json()
+            if s_xl["status"] in {"review", "failed"}:
+                break
+            time.sleep(0.1)
+        z_xl = _asgi("GET", f"/api/jobs/{jid_xl}/download-zip")
+        self.assertEqual(z_xl.status_code, 200)
+        self.assertIn("AutoSuite-Excel.zip", z_xl.headers.get("content-disposition", ""))
+
+        # 6) Admin AI key syncs into BOTH doc_chat & ai_filter AND attached docs require cloud_consent
+        r_login = _asgi(
+            "POST",
+            "/api/auth/login",
+            json_body={"identifier": "admin", "password": "Admin@123", "remember": True},
+        )
+        cookie = r_login.headers.get("set-cookie", "").split(";", 1)[0]
+        try:
+            r_ai = _asgi(
+                "PATCH",
+                "/api/admin/ai",
+                headers={"cookie": cookie},
+                json_body={
+                    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                    "model": "gemini-2.5-flash",
+                    "api_key": "AIzaSySyncTestKey987654321",
+                },
+            )
+            self.assertEqual(r_ai.status_code, 200, r_ai.text)
+            self.assertEqual(ai_filter._get_effective_openai_key(), "AIzaSySyncTestKey987654321")
+
+            pages = [doc_chat.PageChunk(1, "Hop dong bao mat gia tri 500 trieu VND")]
+            with patch.dict(os.environ, {"OFFICEFLOW_CLOUD_AI_AUTO": ""}, clear=False), \
+                 patch("officeflow.doc_chat._stream_openai") as m_cloud:
+                m_cloud.return_value = iter(["cloud-answer"])
+                meta_no, iter_no = doc_chat.stream_assistant_reply(
+                    "Tom tat hop dong",
+                    [],
+                    provider="openai",
+                    pages=pages,
+                    doc_name="secret.pdf",
+                    cloud_consent=False,
+                )
+                list(iter_no)
+                m_cloud.assert_not_called()
+                self.assertNotEqual(meta_no.get("engine"), "openai")
+
+                meta_yes, iter_yes = doc_chat.stream_assistant_reply(
+                    "Tom tat hop dong",
+                    [],
+                    provider="openai",
+                    pages=pages,
+                    doc_name="secret.pdf",
+                    cloud_consent=True,
+                )
+                ans_yes = "".join(iter_yes)
+                m_cloud.assert_called_once()
+                self.assertEqual(meta_yes.get("engine"), "openai")
+                self.assertEqual(ans_yes, "cloud-answer")
+        finally:
+            _asgi("PATCH", "/api/admin/ai", headers={"cookie": cookie}, json_body={"api_key": "__CLEAR__"})
+            doc_chat.set_cloud_ai_override(api_key="", base_url="", model="")
+            ai_filter.set_cloud_ai_override(api_key="", base_url="")
+
 
 if __name__ == "__main__":
     unittest.main()

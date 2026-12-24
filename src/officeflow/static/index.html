@@ -3,10 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
   <title>AutoSuite — Chuyển đổi PDF, Word &amp; OCR tốc độ cao</title>
+  <script>try{if(localStorage.getItem("autosuite_theme")==="dark")document.documentElement.dataset.theme="dark";}catch(_){}</script>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%232563eb'/%3E%3Cpath d='M10 11h10l6 6v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z' fill='%23fff'/%3E%3Cpath d='M20 11v6h6' fill='%2393c5fd'/%3E%3Cpath d='M12 21h10M12 17h6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=29">
+  <link rel="stylesheet" href="/static/styles.css?v=30">
 </head>
 <body>
   <div id="drag-overlay" class="drag-overlay" hidden aria-hidden="true">
@@ -465,7 +466,7 @@
       <div class="upload-subbar">
         <span class="privacy-chip">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-          Xử lý cục bộ tại máy · Không gửi tệp lên mạng
+          <span id="privacy-chip-text">Xử lý bảo mật tại máy chủ riêng · Tự xóa tệp tạm</span>
         </span>
         <label class="autostart-toggle" title="Tự động bắt đầu chuyển đổi ngay khi bạn chọn hoặc thả tệp (tắt khi ghép nhiều ảnh để bạn sắp xếp trang)">
           <input type="checkbox" id="chk-autostart">
@@ -488,7 +489,7 @@
           </div>
         </div>
 
-        <div id="validation-banner" class="alert alert-error" hidden></div>
+        <div id="validation-banner" class="alert alert-error" role="alert" hidden></div>
         <div id="smart-switch-banner" class="smart-banner" hidden></div>
 
         <!-- Contextual Smart Route Pills (0ms Auto-Routing Controls) -->
@@ -561,11 +562,11 @@
             <button type="button" data-img-format="jpg" class="choice-pill">JPG (Nhẹ dung lượng)</button>
           </div>
 
-          <!-- Multi-image Toggle: Merge vs Separate -->
+          <!-- Multi-image Toggle: Merge vs Separate (FR-003 opt-in default separate) -->
           <div id="opt-image-merge" class="pill-group" hidden>
             <span class="pill-group-label">Xử lý nhiều ảnh:</span>
-            <button type="button" data-img-merge="true" class="choice-pill active">Ghép thành 1 PDF chuẩn A4</button>
-            <button type="button" data-img-merge="false" class="choice-pill">Tách từng PDF riêng</button>
+            <button type="button" data-img-merge="false" class="choice-pill active">Tách từng PDF riêng</button>
+            <button type="button" data-img-merge="true" class="choice-pill">Ghép thành 1 PDF chuẩn A4</button>
           </div>
 
           <!-- Merged PDF Filename Input -->
@@ -574,12 +575,12 @@
             <input type="text" id="input-merged-name" value="Anh-gop.pdf" maxlength="160" placeholder="Anh-gop.pdf">
           </div>
 
-          <!-- OCR Language Selector -->
+          <!-- OCR Language Selector (FR-015 default vie) -->
           <div id="opt-ocr-lang" class="inline-field" hidden>
             <label for="select-ocr-lang">Ngôn ngữ OCR:</label>
             <select id="select-ocr-lang">
-              <option value="vie+eng" selected>Tiếng Việt + Anh (Khuyên dùng)</option>
-              <option value="vie">Chỉ Tiếng Việt</option>
+              <option value="vie" selected>Tiếng Việt (Mặc định)</option>
+              <option value="vie+eng">Tiếng Việt + Anh</option>
               <option value="eng">Chỉ Tiếng Anh</option>
             </select>
           </div>
@@ -619,9 +620,9 @@
                 <button type="button" data-sign-tab="upload" class="choice-pill">🖼 Tải ảnh / Con dấu</button>
               </div>
               <div id="sign-ink-group" class="sign-ink-group">
-                <button type="button" data-ink="#0f172a" class="ink-dot active" title="Mực đen" style="background:#0f172a"></button>
-                <button type="button" data-ink="#1d4ed8" class="ink-dot" title="Mực xanh" style="background:#1d4ed8"></button>
-                <button type="button" data-ink="#dc2626" class="ink-dot" title="Mực đỏ" style="background:#dc2626"></button>
+                <button type="button" data-ink="#0f172a" class="ink-dot active" title="Mực đen" aria-label="Mực đen" style="background:#0f172a"></button>
+                <button type="button" data-ink="#1d4ed8" class="ink-dot" title="Mực xanh" aria-label="Mực xanh" style="background:#1d4ed8"></button>
+                <button type="button" data-ink="#dc2626" class="ink-dot" title="Mực đỏ" aria-label="Mực đỏ" style="background:#dc2626"></button>
                 <button type="button" id="btn-sign-undo" class="btn-mini" title="Hoàn tác nét vẽ vừa rồi" disabled>↩ Hoàn tác</button>
                 <button type="button" id="btn-sign-clear" class="btn-mini">Xóa nét</button>
               </div>
@@ -955,7 +956,7 @@
 
             <div class="ai-action-bar">
               <button type="button" id="btn-run-ai" class="btn btn-cobalt">✨ Chạy AI gợi ý tên tệp</button>
-              <button type="button" id="btn-apply-ai-names" class="btn btn-outline-cobalt" hidden disabled>✓ Áp dụng tất cả tên gợi ý</button>
+              <button type="button" id="btn-apply-ai-names" class="btn btn-outline-cobalt" hidden disabled>✓ Áp dụng tên &amp; lựa chọn từ AI</button>
             </div>
             <div id="ai-results-list" class="ai-results-list"></div>
           </div>
@@ -996,8 +997,8 @@
       </div>
       <div class="card auth-card">
         <div class="auth-tabs" role="tablist">
-          <button type="button" role="tab" id="tab-auth-login" class="auth-tab active">Đăng nhập</button>
-          <button type="button" role="tab" id="tab-auth-signup" class="auth-tab">Đăng ký tài khoản</button>
+          <button type="button" role="tab" aria-selected="true" id="tab-auth-login" class="auth-tab active">Đăng nhập</button>
+          <button type="button" role="tab" aria-selected="false" id="tab-auth-signup" class="auth-tab">Đăng ký tài khoản</button>
         </div>
 
         <div id="auth-context-notice" class="alert alert-info" hidden></div>
@@ -1050,7 +1051,7 @@
             <p>Đăng ký nhanh miễn phí để lưu lịch sử chuyển đổi tài liệu của bạn.</p>
           </div>
 
-          <div id="signup-smtp-warning" class="alert alert-warning" hidden>
+          <div id="signup-smtp-warning" class="alert alert-warn" hidden>
             Hệ thống bắt buộc xác minh mã OTP Gmail khi đăng ký, nhưng Quản trị viên chưa cấu hình Gmail SMTP (vào <strong>Quản trị → Cấu hình Gmail gửi mã OTP</strong> để điền Gmail &amp; App Password 16 ký tự).
           </div>
 
@@ -1109,7 +1110,7 @@
             <p>Nhập địa chỉ Gmail đã đăng ký để nhận mã OTP 6 chữ số và đặt lại mật khẩu mới.</p>
           </div>
 
-          <div id="forgot-smtp-warning" class="alert alert-warning" hidden>
+          <div id="forgot-smtp-warning" class="alert alert-warn" hidden>
             Máy chủ chưa cấu hình Gmail SMTP. Hãy nhờ Quản trị viên vào mục <strong>Quản trị → Cấu hình Gmail gửi OTP</strong> để bật tính năng này.
           </div>
 
@@ -1252,7 +1253,7 @@
 
       <div id="admin-panel-card" class="card" hidden>
         <div id="admin-default-pw-alert" class="alert alert-error admin-pw-warn" hidden>
-          <span>⚠ Bạn đang dùng mật khẩu Admin mặc định (<code>Admin@123</code>). Hãy đổi mật khẩu ngay trước khi đưa web lên mạng!</span>
+          <span>⚠ Bạn đang dùng mật khẩu Admin mặc định ban đầu. Hãy đổi mật khẩu ngay để bảo vệ hệ thống!</span>
           <a href="#account" class="btn-link">Đổi mật khẩu ngay →</a>
         </div>
         <div class="section-head-row">
@@ -1443,8 +1444,13 @@
 
       <div id="fchat-doc-pill" class="fchat-doc-pill" hidden>
         <span id="fchat-doc-name" class="fchat-doc-name"></span>
-        <button type="button" id="btn-fchat-detach" class="fchat-detach-btn" title="Bỏ tệp đính kèm">×</button>
+        <button type="button" id="btn-fchat-detach" class="fchat-detach-btn" title="Bỏ tệp đính kèm" aria-label="Bỏ tệp đính kèm">×</button>
       </div>
+
+      <label id="fchat-cloud-wrap" class="checkbox-row fchat-cloud-wrap" hidden>
+        <input type="checkbox" id="chk-fchat-cloud-consent">
+        <span>Cho phép gửi trích đoạn tệp đính kèm tới AI trực tuyến</span>
+      </label>
 
       <div id="fchat-chips" class="fchat-chips">
         <button type="button" class="doc-chat-chip fchat-chip" data-fprompt="Hướng dẫn chuyển Word sang PDF nhanh nhất?">Word → PDF</button>
@@ -1453,7 +1459,7 @@
         <button type="button" class="doc-chat-chip fchat-chip" data-fprompt="Tóm tắt 5 ý chính quan trọng nhất trong tài liệu này.">Tóm tắt tệp</button>
       </div>
 
-      <div id="fchat-messages" class="fchat-messages">
+      <div id="fchat-messages" class="fchat-messages" role="log" aria-live="polite">
         <div class="chat-empty-hint">
           Hỏi bất kỳ điều gì về AutoSuite, hoặc bấm biểu tượng <strong>📎</strong> bên dưới để tải file <strong>PDF, Word, PowerPoint, Excel, Ảnh chụp hoặc TXT</strong> lên tóm tắt &amp; hỏi đáp trực tiếp!
         </div>
@@ -1474,6 +1480,6 @@
     </button>
   </div>
 
-  <script src="/static/app.js?v=29" defer></script>
+  <script src="/static/app.js?v=30" defer></script>
 </body>
 </html>

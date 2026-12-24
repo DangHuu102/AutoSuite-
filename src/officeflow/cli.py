@@ -180,7 +180,7 @@ def _resolve_ai_model(provider: str, model: str | None) -> str:
                 "Hãy chỉ rõ --model; dùng 'officeflow ai models' để xem model Ollama đã cài."
             )
         return models[0]
-    return model or os.environ.get("OFFICEFLOW_OPENAI_MODEL", "gpt-6-luna")
+    return model or os.environ.get("OFFICEFLOW_OPENAI_MODEL", "gpt-4o-mini")
 
 
 def _ai_command(

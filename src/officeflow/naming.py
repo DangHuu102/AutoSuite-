@@ -48,7 +48,7 @@ def _clean_stem(value: str, *, max_length: int | None = None) -> str:
     stem = _INVALID_WINDOWS_CHARS.sub("_", value).strip().rstrip(". ")
     if not stem:
         stem = "tai-lieu"
-    if stem.upper() in _RESERVED_WINDOWS_STEMS:
+    if stem.upper() in _RESERVED_WINDOWS_STEMS or stem.split(".", 1)[0].upper() in _RESERVED_WINDOWS_STEMS:
         stem = f"_{stem}"
     max_stem_length = max_length if max_length is not None else (_MAX_PDF_FILENAME_LENGTH - len(".pdf"))
     return stem[:max_stem_length].rstrip(". ") or "tai-lieu"

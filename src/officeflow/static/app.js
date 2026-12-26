@@ -522,7 +522,7 @@
         toggleBtn.className = "btn-pw-toggle";
         toggleBtn.setAttribute("aria-label", "Hiện mật khẩu");
         toggleBtn.setAttribute("aria-pressed", "false");
-        toggleBtn.textContent = "👁";
+        toggleBtn.innerHTML = '<svg class="ico-sm" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
         toggleBtn.addEventListener("click", () => {
           const showing = pwInput.type === "password";
           pwInput.type = showing ? "text" : "password";
@@ -998,8 +998,8 @@
     if (els.homeGuestCtaBand) els.homeGuestCtaBand.hidden = loggedIn;
     if (els.btnHomeOpenAiLabel) {
       els.btnHomeOpenAiLabel.textContent = canUseTools
-        ? "✨ Mở Trợ lý AI"
-        : "✨ Trải nghiệm Trợ lý AI";
+        ? "Mở Trợ lý AI"
+        : "Trải nghiệm Trợ lý AI";
     }
     if (els.btnHomeAiCtaLabel) {
       els.btnHomeAiCtaLabel.textContent = canUseTools
@@ -5893,7 +5893,7 @@
         fchatState.docName = saved.docName;
         fchatState.docPages = saved.docPages || 0;
         if (els.fchatDocName) {
-          els.fchatDocName.textContent = `📄 ${saved.docName}${saved.docPages ? ` (${saved.docPages} trang)` : ""}`;
+          els.fchatDocName.textContent = `${saved.docName}${saved.docPages ? ` (${saved.docPages} trang)` : ""}`;
         }
         if (els.fchatDocPill) els.fchatDocPill.hidden = false;
         syncFloatingChatCloudConsentVisibility();
@@ -6121,7 +6121,7 @@
           fchatState.docName = data.doc_name;
           fchatState.docPages = data.page_count || 0;
           fchatState.history = [];
-          if (els.fchatDocName) els.fchatDocName.textContent = `📄 ${data.doc_name} (${data.page_count} trang)`;
+          if (els.fchatDocName) els.fchatDocName.textContent = `${data.doc_name} (${data.page_count} trang)`;
           if (els.fchatDocPill) els.fchatDocPill.hidden = false;
           syncFloatingChatCloudConsentVisibility();
           if (uploadingUi) {
@@ -6163,10 +6163,10 @@
     const isDark = theme === "dark";
     document.documentElement.dataset.theme = isDark ? "dark" : "light";
     if (els.btnThemeToggle) {
-      els.btnThemeToggle.textContent = isDark ? "☀️" : "🌙";
       const label = isDark ? "Chuyển sang giao diện Sáng" : "Chuyển sang giao diện Tối";
       els.btnThemeToggle.title = label;
       els.btnThemeToggle.setAttribute("aria-label", label);
+      els.btnThemeToggle.setAttribute("aria-pressed", isDark ? "true" : "false");
     }
   }
   try {

@@ -174,9 +174,9 @@ def _allowed_cors_origins() -> set[str]:
 _CSP_HEADER = (
     "default-src 'self'; "
     "script-src 'self' https://static.cloudflareinsights.com; "
-    "style-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
     "img-src 'self' data: blob:; "
-    "font-src 'self' data:; "
+    "font-src 'self' data: https://fonts.gstatic.com; "
     "connect-src 'self' https://cloudflareinsights.com; "
     "frame-src 'self' blob:; "
     "object-src 'self' blob:; "

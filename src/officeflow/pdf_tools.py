@@ -5,14 +5,16 @@ Designed for lazy import inside worker threads so idle server RSS stays < 45 MB.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import io
 import math
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import tempfile
 from typing import Any, Sequence
+import unicodedata
 
 from pypdf import PdfReader, PdfWriter
 from pypdf.errors import PdfReadError
@@ -43,6 +45,7 @@ class PdfToolOutput:
     page_count: int
     byte_size: int
     detail_label: str = ""
+    preview_blocks: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _parse_page_ranges(raw: str, total_pages: int) -> list[int]:
@@ -182,12 +185,15 @@ def compress_pdf(
             c1 = work_dir / "fitz-balanced.pdf"
             doc = fitz.open(str(source_path))
             try:
-                if mode == "balanced" and hasattr(doc, "rewrite_images"):
+                if hasattr(doc, "rewrite_images"):
+                    rw_dpi_thresh = 130 if mode == "strong" else 165
+                    rw_dpi_target = 100 if mode == "strong" else 150
+                    rw_quality = 65 if mode == "strong" else 82
                     try:
                         doc.rewrite_images(
-                            dpi_threshold=150,
-                            dpi_target=150,
-                            quality=82,
+                            dpi_threshold=rw_dpi_thresh,
+                            dpi_target=rw_dpi_target,
+                            quality=rw_quality,
                             lossy=True,
                             lossless=True,
                             bitonal=False,
@@ -197,7 +203,11 @@ def compress_pdf(
                         )
                     except TypeError:
                         try:
-                            doc.rewrite_images(dpi_threshold=150, dpi_target=150, quality=82)
+                            doc.rewrite_images(
+                                dpi_threshold=rw_dpi_thresh,
+                                dpi_target=rw_dpi_target,
+                                quality=rw_quality,
+                            )
                         except Exception:
                             pass
                     except Exception:
@@ -215,12 +225,16 @@ def compress_pdf(
         except Exception:
             pass
 
-        # Candidate 2: pypdf stream compression + duplicate object removal
+        # Candidate 2: pypdf stream compression + duplicate object removal (preserve outlines/forms)
         try:
             c2 = work_dir / "pypdf-compressed.pdf"
             writer = PdfWriter()
-            for page in reader.pages:
-                writer.add_page(page)
+            try:
+                writer.clone_from(reader)
+            except Exception:
+                writer = PdfWriter()
+                for page in reader.pages:
+                    writer.add_page(page)
             for page in writer.pages:
                 try:
                     page.compress_content_streams(level=9)
@@ -258,7 +272,7 @@ def compress_pdf(
                         pil_img = None
                         try:
                             eff_scale = _safe_pdfium_scale(page, 135.0 / 72.0)
-                            eff_dpi = max(36, int(round(eff_scale * 72.0)))
+                            eff_dpi = max(18, int(round(eff_scale * 72.0)))
                             bitmap = page.render(scale=eff_scale)
                             raw_img = bitmap.to_pil()
                             pil_img = raw_img if raw_img.mode == "RGB" else raw_img.convert("RGB")
@@ -446,9 +460,10 @@ def pdf_to_images(
     try:
         from pypdf import PdfReader
 
-        if PdfReader(str(source_path)).is_encrypted:
+        if PdfReader(str(source_path), strict=False).is_encrypted:
             raise ConversionError(
-                "Tệp PDF đang được bảo vệ bằng mật khẩu. Hãy dùng công cụ 'Khóa / Mở PDF' để gỡ mật khẩu trước khi xuất ảnh."
+                "Tệp PDF đang được bảo vệ bằng mật khẩu. Hãy dùng công cụ 'Khóa / Mở PDF' để gỡ mật khẩu trước khi xuất ảnh.",
+                IssueCode.PASSWORD_PROTECTED,
             )
     except ConversionError:
         raise
@@ -473,6 +488,7 @@ def pdf_to_images(
             pil_img = None
             try:
                 eff_scale = _safe_pdfium_scale(page, scale)
+                eff_dpi = max(72, int(round(eff_scale * 72.0)))
                 bitmap = page.render(scale=eff_scale)
                 raw_img = bitmap.to_pil()
                 pil_img = raw_img if raw_img.mode == "RGB" else raw_img.convert("RGB")
@@ -480,9 +496,9 @@ def pdf_to_images(
                     raw_img.close()
                 out_file = output_dir / f"page-{idx + 1:04d}.{fmt}"
                 if pil_fmt == "JPEG":
-                    pil_img.save(out_file, format="JPEG", quality=92, optimize=True)
+                    pil_img.save(out_file, format="JPEG", quality=92, optimize=True, dpi=(eff_dpi, eff_dpi))
                 else:
-                    pil_img.save(out_file, format="PNG", optimize=True)
+                    pil_img.save(out_file, format="PNG", optimize=True, dpi=(eff_dpi, eff_dpi))
                 results.append(
                     PdfToolOutput(
                         path=out_file,
@@ -506,6 +522,13 @@ def pdf_to_images(
                 if bitmap is not None:
                     bitmap.close()
                 page.close()
+    except Exception:
+        for partial in results:
+            try:
+                partial.path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
     finally:
         pdf_doc.close()
 
@@ -520,8 +543,8 @@ def protect_pdf(
     suggested_name: str | None = None,
 ) -> PdfToolOutput:
     """Encrypt a PDF with AES-256 password protection."""
-    pw = (password or "").strip()
-    if not pw:
+    pw = password or ""
+    if not pw.strip():
         raise ConversionError("Vui lòng nhập mật khẩu để khóa tệp PDF.")
     if len(pw) > 100:
         raise ConversionError("Mật khẩu bảo vệ PDF tối đa 100 ký tự.")
@@ -538,17 +561,21 @@ def protect_pdf(
         if page_count < 1:
             raise ConversionError("PDF không có trang hợp lệ.")
         writer = PdfWriter()
-        for page in reader.pages:
-            writer.add_page(page)
+        try:
+            writer.append(reader)
+        except Exception:
+            writer = PdfWriter()
+            for page in reader.pages:
+                writer.add_page(page)
         try:
             writer.encrypt(pw, algorithm="AES-256")
-        except TypeError:
+        except (TypeError, NotImplementedError):
             writer.encrypt(pw)
         with output_path.open("wb") as handle:
             writer.write(handle)
     except ConversionError:
         raise
-    except (OSError, PdfReadError, ValueError) as exc:
+    except Exception as exc:
         raise ConversionError("Không thể đặt mật khẩu cho tệp PDF này.") from exc
 
     return PdfToolOutput(
@@ -585,13 +612,17 @@ def unlock_pdf(
         if page_count < 1:
             raise ConversionError("PDF không có trang hợp lệ.")
         writer = PdfWriter()
-        for page in reader.pages:
-            writer.add_page(page)
+        try:
+            writer.append(reader)
+        except Exception:
+            writer = PdfWriter()
+            for page in reader.pages:
+                writer.add_page(page)
         with output_path.open("wb") as handle:
             writer.write(handle)
     except ConversionError:
         raise
-    except (OSError, PdfReadError, ValueError) as exc:
+    except Exception as exc:
         raise ConversionError("Không thể mở khóa tệp PDF này.") from exc
 
     return PdfToolOutput(
@@ -609,13 +640,39 @@ def _find_unicode_ttf() -> str | None:
         Path("C:/Windows/Fonts/segoeui.ttf"),
         Path("C:/Windows/Fonts/tahoma.ttf"),
         Path("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"),
+        Path("/usr/share/fonts/noto/NotoSans-Regular.ttf"),
         Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/TTF/DejaVuSans.ttf"),
         Path("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),
+        Path("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"),
     ]
     for path in candidates:
         if path.is_file():
             return str(path)
+    fc_match = shutil.which("fc-match")
+    if fc_match:
+        for query in ("Noto Sans:lang=vi", "DejaVu Sans:lang=vi", "Liberation Sans:lang=vi"):
+            try:
+                proc = subprocess.run(
+                    [fc_match, "-f", "%{file}", query],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                    check=False,
+                )
+                found = (proc.stdout or "").strip()
+                if found and Path(found).is_file():
+                    return found
+            except Exception:
+                continue
     return None
+
+
+def _normalize_page_rotation(page: Any) -> None:
+    """Bake any /Rotate 90/180/270 into page content so overlays align cleanly in visual coords."""
+    if getattr(page, "rotation", 0):
+        page.remove_rotation()
+        page.wrap_contents()
 
 
 def stamp_pdf(
@@ -630,7 +687,7 @@ def stamp_pdf(
     """Apply diagonal Vietnamese Unicode watermark and/or bottom page numbers to a PDF."""
     import pymupdf as fitz
 
-    wm = (watermark_text or "").strip()[:80]
+    wm = unicodedata.normalize("NFC", (watermark_text or "").strip())[:80]
     if not wm and not add_page_numbers:
         raise ConversionError("Hãy nhập chữ đóng dấu chìm hoặc chọn Đánh số trang.")
 
@@ -657,12 +714,15 @@ def stamp_pdf(
 
         for idx in range(total):
             page = doc[idx]
+            _normalize_page_rotation(page)
             rect = page.rect
             if wm:
-                fontsize = max(20.0, min(54.0, min(rect.width, rect.height) / max(len(wm) * 0.52, 9.0)))
+                unit_w = max(0.5, font_obj.text_length(wm, fontsize=1.0))
+                diag_budget = math.hypot(rect.width, rect.height) * 0.68
+                fontsize = max(10.0, min(52.0, diag_budget / unit_w, min(rect.width, rect.height) * 0.14))
                 tw = fitz.TextWriter(rect, opacity=alpha, color=(0.35, 0.42, 0.55))
                 text_w = font_obj.text_length(wm, fontsize=fontsize)
-                center = fitz.Point(rect.width / 2.0, rect.height / 2.0)
+                center = fitz.Point(rect.x0 + rect.width / 2.0, rect.y0 + rect.height / 2.0)
                 origin = fitz.Point(center.x - text_w / 2.0, center.y + fontsize * 0.35)
                 tw.append(origin, wm, font=font_obj, fontsize=fontsize)
                 tw.write_text(page, morph=(center, fitz.Matrix(-38)))
@@ -672,7 +732,7 @@ def stamp_pdf(
                 num_size = 10.0
                 tw_num = fitz.TextWriter(rect, opacity=0.85, color=(0.28, 0.34, 0.42))
                 lbl_w = font_obj.text_length(label, fontsize=num_size)
-                pos = fitz.Point((rect.width - lbl_w) / 2.0, rect.height - 18.0)
+                pos = fitz.Point(rect.x0 + (rect.width - lbl_w) / 2.0, rect.y1 - 18.0)
                 tw_num.append(pos, label, font=font_obj, fontsize=num_size)
                 tw_num.write_text(page)
 
@@ -733,7 +793,9 @@ def render_pdf_thumbnails(
             scale = min(1.5, max(0.12, target_w / max(rect.width, 1.0), 1.0 * (target_w * 1.6) / max_dim if max_dim > rect.width * 2 else 0.0))
             if rect.height * scale > 480:
                 scale = max(0.08, 480.0 / max(rect.height, 1.0))
-            pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+            pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csRGB, alpha=False)
+            if pix.width < 1 or pix.height < 1:
+                continue
             img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
             buf = io.BytesIO()
             img.save(buf, format="JPEG", quality=70, optimize=True)
@@ -844,7 +906,7 @@ def sign_pdf(
 ) -> PdfToolOutput:
     """Stamp a transparent electronic signature image cleanly onto chosen PDF page(s)."""
     import pymupdf as fitz
-    from PIL import Image
+    from PIL import Image, ImageOps
 
     if not signature_png_bytes or len(signature_png_bytes) < 64:
         raise ConversionError("Vui lòng vẽ chữ ký hoặc tải ảnh chữ ký lên trước khi ký PDF.")
@@ -855,7 +917,10 @@ def sign_pdf(
         with Image.open(io.BytesIO(signature_png_bytes)) as raw_sig_img:
             if raw_sig_img.width * raw_sig_img.height > 25_000_000:
                 raise ConversionError("Ảnh chữ ký có độ phân giải quá lớn (> 25 MP).")
-            img = raw_sig_img.convert("RGBA")
+            oriented = ImageOps.exif_transpose(raw_sig_img)
+            img = oriented.convert("RGBA")
+            if oriented is not raw_sig_img:
+                oriented.close()
         alpha_ch = img.getchannel("A")
         bbox = alpha_ch.getbbox()
         if bbox is None:
@@ -907,26 +972,29 @@ def sign_pdf(
 
         for idx in target_indices:
             page = doc[idx]
+            _normalize_page_rotation(page)
             pr = page.rect
             box_w = pr.width * pct
             box_h = min(box_w * aspect, pr.height * 0.25)
             box_w = box_h / aspect if box_h < box_w * aspect else box_w
-            margin_x = max(28.0, pr.width * 0.06)
-            margin_y = max(32.0, pr.height * 0.06)
+            margin_x = min(pr.width * 0.2, max(12.0, pr.width * 0.06))
+            margin_y = min(pr.height * 0.2, max(14.0, pr.height * 0.06))
 
             if pos_key == "bottom_left":
-                x0 = margin_x
-                y0 = pr.height - margin_y - box_h
+                x0 = pr.x0 + margin_x
+                y0 = pr.y1 - margin_y - box_h
             elif pos_key == "bottom_center":
-                x0 = (pr.width - box_w) / 2.0
-                y0 = pr.height - margin_y - box_h
+                x0 = pr.x0 + (pr.width - box_w) / 2.0
+                y0 = pr.y1 - margin_y - box_h
             elif pos_key == "center":
-                x0 = (pr.width - box_w) / 2.0
-                y0 = (pr.height - box_h) / 2.0
+                x0 = pr.x0 + (pr.width - box_w) / 2.0
+                y0 = pr.y0 + (pr.height - box_h) / 2.0
             else:
-                x0 = pr.width - margin_x - box_w
-                y0 = pr.height - margin_y - box_h
+                x0 = pr.x1 - margin_x - box_w
+                y0 = pr.y1 - margin_y - box_h
 
+            x0 = max(pr.x0 + 4.0, min(x0, pr.x1 - box_w - 4.0))
+            y0 = max(pr.y0 + 4.0, min(y0, pr.y1 - box_h - 4.0))
             rect = fitz.Rect(x0, y0, x0 + box_w, y0 + box_h)
             page.insert_image(rect, stream=clean_png, keep_proportion=True, overlay=True)
 
@@ -956,10 +1024,12 @@ def _xlsx_col_letter(col_idx: int) -> str:
     return "".join(reversed(out))
 
 
+_INVALID_XML_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+_VI_THOUSANDS_DOT_RE = re.compile(r"^-?\d{1,3}(?:\.\d{3})+$")
+
+
 def _xml_escape(text: str) -> str:
-    clean = "".join(
-        ch for ch in (text or "") if ch in ("\t", "\n", "\r") or ord(ch) >= 0x20
-    )
+    clean = _INVALID_XML_CHARS_RE.sub("", text or "")
     return (
         clean.replace("&", "&amp;")
         .replace("<", "&lt;")
@@ -990,13 +1060,13 @@ def _write_minimal_xlsx(output_path: Path, sheets: list[tuple[str, list[list[str
     used_names: set[str] = set()
 
     for idx, (raw_title, rows) in enumerate(sheets, start=1):
-        safe_title = re.sub(r'[:\\/?*\[\]]', " ", raw_title or f"Sheet{idx}").strip()[:28] or f"Sheet{idx}"
+        safe_title = re.sub(r'[:\\/?*\[\]]', " ", raw_title or f"Sheet{idx}").strip().strip("'")[:28].strip() or f"Sheet{idx}"
         cand = safe_title
         suffix = 2
-        while cand.lower() in used_names:
+        while cand.casefold() in used_names:
             cand = f"{safe_title[:24]}_{suffix}"
             suffix += 1
-        used_names.add(cand.lower())
+        used_names.add(cand.casefold())
 
         content_types.append(
             f'<Override PartName="/xl/worksheets/sheet{idx}.xml" '
@@ -1018,11 +1088,18 @@ def _write_minimal_xlsx(output_path: Path, sheets: list[tuple[str, list[list[str
                 txt = (val or "").strip()
                 if not txt:
                     continue
-                col_widths[c_i] = min(48, max(col_widths.get(c_i, 10), len(txt) + 3))
+                if len(txt) > 32_767:
+                    txt = txt[:32_764] + "..."
+                max_line = max((len(ln) for ln in txt.splitlines()), default=len(txt))
+                col_widths[c_i] = min(48, max(col_widths.get(c_i, 10), max_line + 3))
                 ref = f"{_xlsx_col_letter(c_i)}{r_i}"
                 num_cand = txt.replace(" ", "")
-                is_num = bool(re.match(r"^-?\d+(?:\.\d+)?$", num_cand)) and not (
-                    len(num_cand) > 1 and num_cand.startswith("0") and "." not in num_cand
+                is_leading_zero = bool(re.match(r"^-?0\d+$", num_cand))
+                is_vi_thousands = bool(_VI_THOUSANDS_DOT_RE.match(num_cand))
+                is_num = (
+                    bool(re.match(r"^-?\d+(?:\.\d+)?$", num_cand))
+                    and not is_leading_zero
+                    and not is_vi_thousands
                 )
                 if is_num and r_i > 1 and len(num_cand) <= 14:
                     cells_xml.append(f'<c r="{ref}"{style_attr}><v>{num_cand}</v></c>')
@@ -1129,7 +1206,10 @@ def pdf_to_xlsx(
             except Exception:
                 tables = []
             for t_i, tbl in enumerate(tables, start=1):
-                raw_rows = tbl.extract() or []
+                try:
+                    raw_rows = tbl.extract() or []
+                except Exception:
+                    continue
                 clean_rows: list[list[str]] = []
                 for row in raw_rows:
                     cells = [" ".join(str(c or "").split()) for c in (row or [])]
@@ -1166,10 +1246,33 @@ def pdf_to_xlsx(
         doc.close()
 
     _write_minimal_xlsx(output_path, sheets)
+    preview_blocks: list[dict[str, Any]] = []
+    for s_idx, (title, rows) in enumerate(sheets[:4], start=1):
+        sample_rows = [[c[:180] for c in r[:12]] for r in rows[:40]]
+        preview_blocks.append(
+            {
+                "page": s_idx,
+                "sheet_name": f"{title} ({len(rows)} dòng)",
+                "type": "table",
+                "rows": sample_rows,
+            }
+        )
+    if len(sheets) > 4:
+        preview_blocks.append(
+            {
+                "page": 5,
+                "sheet_name": "Thông tin thêm",
+                "type": "paragraph",
+                "heading": False,
+                "text": f"... và {len(sheets) - 4} trang tính khác trong tệp Excel (.xlsx).",
+            }
+        )
+
+    scanned_note = f"{max_scan}/{total_pages}" if total_pages > max_scan else str(total_pages)
     detail = (
-        f"Trích xuất {table_total} bảng từ {total_pages} trang"
+        f"Trích xuất {table_total} bảng từ {scanned_note} trang"
         if table_total > 0
-        else f"Trích xuất dữ liệu văn bản từ {total_pages} trang"
+        else f"Trích xuất dữ liệu văn bản từ {scanned_note} trang"
     )
     return PdfToolOutput(
         path=output_path,
@@ -1177,4 +1280,5 @@ def pdf_to_xlsx(
         page_count=total_pages,
         byte_size=output_path.stat().st_size,
         detail_label=detail,
+        preview_blocks=preview_blocks,
     )

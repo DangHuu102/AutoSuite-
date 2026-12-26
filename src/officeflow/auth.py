@@ -423,9 +423,29 @@ class SessionTokenManager:
                     return self._secret
             generated = secrets.token_hex(32)
             try:
-                self._secret_path.write_text(generated, encoding="utf-8")
                 if os.name != "nt":
+                    try:
+                        fd = os.open(
+                            str(self._secret_path),
+                            os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                            0o600,
+                        )
+                    except FileExistsError:
+                        existing = self._secret_path.read_text(encoding="utf-8").strip()
+                        if len(existing) >= 32:
+                            os.chmod(self._secret_path, 0o600)
+                            self._secret = existing.encode("utf-8")
+                            return self._secret
+                        fd = os.open(
+                            str(self._secret_path),
+                            os.O_CREAT | os.O_TRUNC | os.O_WRONLY,
+                            0o600,
+                        )
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        fh.write(generated)
                     os.chmod(self._secret_path, 0o600)
+                else:
+                    self._secret_path.write_text(generated, encoding="utf-8")
             except OSError:
                 pass
             self._secret = generated.encode("utf-8")
@@ -759,10 +779,27 @@ class AuthRepository:
         with self._connect() as src_conn:
             dst_conn = sqlite3.connect(str(dst_path), timeout=10.0)
             try:
-                src_conn.backup(dst_conn)
-            finally:
+                src_conn.backup(dst_conn, pages=100)
+            except BaseException:
+                dst_conn.close()
+                try:
+                    dst_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
+            else:
                 dst_conn.close()
         return dst_path
+
+    def prune_expired_otps(self, now: int | None = None) -> int:
+        ts = int(now if now is not None else time.time())
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM email_otps WHERE expires_at < ? OR (consumed = 1 AND created_at < ?)",
+                (ts - 3600, ts - 86400),
+            )
+            conn.commit()
+            return int(cur.rowcount or 0)
 
     def get_setting(self, key: str, default: str = "") -> str:
         with self._connect() as conn:
@@ -915,6 +952,156 @@ class AuthRepository:
             conn.execute("UPDATE email_otps SET consumed = 1 WHERE id = ?", (int(otp_id),))
             conn.commit()
 
+    def verify_and_consume_otp_atomic(
+        self,
+        email: str,
+        purpose: str,
+        actual_hash: str,
+        *,
+        now: int,
+        max_attempts: int,
+    ) -> tuple[str, int]:
+        """Atomically verify & consume an OTP under BEGIN IMMEDIATE to prevent concurrent races."""
+        key = email.strip().lower()
+        with self._connect() as conn:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute(
+                    """
+                    SELECT id, code_hash, expires_at, attempts, consumed
+                    FROM email_otps
+                    WHERE email = ? AND purpose = ?
+                    ORDER BY id DESC LIMIT 1
+                    """,
+                    (key, purpose),
+                ).fetchone()
+                if row is None or int(row["consumed"]):
+                    conn.execute("COMMIT")
+                    return "missing", 0
+                otp_id = int(row["id"])
+                if int(row["expires_at"]) < now:
+                    conn.execute("UPDATE email_otps SET consumed = 1 WHERE id = ?", (otp_id,))
+                    conn.execute("COMMIT")
+                    return "expired", 0
+                if int(row["attempts"]) >= max_attempts:
+                    conn.execute("UPDATE email_otps SET consumed = 1 WHERE id = ?", (otp_id,))
+                    conn.execute("COMMIT")
+                    return "locked", 0
+                if not hmac.compare_digest(actual_hash, str(row["code_hash"])):
+                    new_attempts = int(row["attempts"]) + 1
+                    if new_attempts >= max_attempts:
+                        conn.execute(
+                            "UPDATE email_otps SET attempts = ?, consumed = 1 WHERE id = ?",
+                            (new_attempts, otp_id),
+                        )
+                        conn.execute("COMMIT")
+                        return "mismatch_locked", 0
+                    conn.execute(
+                        "UPDATE email_otps SET attempts = ? WHERE id = ?",
+                        (new_attempts, otp_id),
+                    )
+                    conn.execute("COMMIT")
+                    return "mismatch", max(0, max_attempts - new_attempts)
+                conn.execute("UPDATE email_otps SET consumed = 1 WHERE id = ?", (otp_id,))
+                conn.execute("COMMIT")
+                return "ok", 0
+            except BaseException:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
+
+    def update_user_role_atomic(self, user_id: int, new_role: str) -> tuple[str, UserEntity | None]:
+        with self._connect() as conn:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+                if row is None:
+                    conn.execute("COMMIT")
+                    return "not_found", None
+                if str(row["role"]) == "Admin" and new_role != "Admin":
+                    cnt = conn.execute(
+                        "SELECT COUNT(*) AS cnt FROM users WHERE role = 'Admin'"
+                    ).fetchone()
+                    if int(cnt["cnt"] if cnt else 0) <= 1:
+                        conn.execute("COMMIT")
+                        return "last_admin", None
+                conn.execute("UPDATE users SET role = ? WHERE id = ?", (new_role, int(user_id)))
+                updated = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+                conn.execute("COMMIT")
+                return "ok", self._row_to_user(updated)
+            except BaseException:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
+
+    def set_user_disabled_atomic(self, user_id: int, disabled: bool) -> tuple[str, UserEntity | None]:
+        with self._connect() as conn:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+                if row is None:
+                    conn.execute("COMMIT")
+                    return "not_found", None
+                if str(row["role"]) == "Admin" and disabled:
+                    cnt = conn.execute(
+                        "SELECT COUNT(*) AS cnt FROM users WHERE role = 'Admin' AND is_disabled = 0"
+                    ).fetchone()
+                    if int(cnt["cnt"] if cnt else 0) <= 1:
+                        conn.execute("COMMIT")
+                        return "last_admin", None
+                if disabled:
+                    conn.execute(
+                        "UPDATE users SET is_disabled = 1, token_version = token_version + 1 WHERE id = ?",
+                        (int(user_id),),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE users SET is_disabled = 0 WHERE id = ?",
+                        (int(user_id),),
+                    )
+                updated = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+                conn.execute("COMMIT")
+                return "ok", self._row_to_user(updated)
+            except BaseException:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
+
+    def delete_user_atomic(self, user_id: int) -> str:
+        with self._connect() as conn:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+                if row is None:
+                    conn.execute("COMMIT")
+                    return "not_found"
+                if str(row["role"]) == "Admin":
+                    cnt = conn.execute(
+                        "SELECT COUNT(*) AS cnt FROM users WHERE role = 'Admin'"
+                    ).fetchone()
+                    if int(cnt["cnt"] if cnt else 0) <= 1:
+                        conn.execute("COMMIT")
+                        return "last_admin"
+                cur = conn.execute("DELETE FROM users WHERE id = ?", (int(user_id),))
+                conn.execute("COMMIT")
+                return "ok" if cur.rowcount > 0 else "not_found"
+            except BaseException:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
+
     def update_password_hash(self, user_id: int, new_hash: str) -> int:
         with self._connect() as conn:
             conn.execute(
@@ -1060,8 +1247,14 @@ class AuthService:
         now = time.monotonic()
         cutoff = now - 300.0
         with self._rate_lock:
-            attempts = [t for t in self._failed_attempts.get(key, []) if t > cutoff]
-            self._failed_attempts[key] = attempts
+            existing = self._failed_attempts.get(key)
+            if not existing:
+                return
+            attempts = [t for t in existing if t > cutoff]
+            if attempts:
+                self._failed_attempts[key] = attempts
+            else:
+                self._failed_attempts.pop(key, None)
             if len(attempts) >= 10:
                 raise ValidationError(
                     "Bạn đã thử đăng nhập sai quá nhiều lần. Vui lòng thử lại sau 5 phút."
@@ -1141,7 +1334,27 @@ class AuthService:
         require_email_otp: bool | None = None,
     ) -> dict[str, Any]:
         if host is not None:
-            clean_host = host.strip()[:120] or "smtp.gmail.com"
+            import ipaddress
+
+            clean_host = re.sub(r"[\r\n\x00]", "", host).strip().rstrip(".")[:120] or "smtp.gmail.com"
+            low_host = clean_host.lower()
+            if (
+                any(ch.isspace() for ch in clean_host)
+                or "/" in clean_host
+                or "@" in clean_host
+                or low_host in {"localhost", "127.0.0.1", "::1"}
+                or low_host.endswith(".local")
+                or low_host.endswith(".internal")
+            ):
+                raise ValidationError("Máy chủ SMTP không hợp lệ hoặc thuộc địa chỉ mạng nội bộ.")
+            try:
+                ip_obj = ipaddress.ip_address(low_host.strip("[]"))
+            except ValueError:
+                ip_obj = None
+            if ip_obj is not None:
+                ip_check = getattr(ip_obj, "ipv4_mapped", None) or ip_obj
+                if not ip_check.is_global:
+                    raise ValidationError("Máy chủ SMTP không được trỏ vào địa chỉ IP nội bộ.")
             self.repo.set_setting("smtp_host", clean_host)
         if port is not None:
             try:
@@ -1152,18 +1365,19 @@ class AuthService:
                 raise ValidationError("Cổng SMTP phải nằm trong khoảng 1–65535.")
             self.repo.set_setting("smtp_port", str(p))
         if username is not None:
-            u = username.strip().lower()
+            u = re.sub(r"[\r\n\x00]", "", username).strip().lower()
             if u and not _EMAIL_RE.match(u):
                 raise ValidationError("Địa chỉ Gmail gửi OTP không hợp lệ.")
             self.repo.set_setting("smtp_user", u)
         if password is not None:
-            raw_pw = password.strip()
+            raw_pw = re.sub(r"[\r\n\x00]", "", password).strip()
             if raw_pw == "__CLEAR__":
                 self.repo.set_setting("smtp_pass", "")
             elif raw_pw:
                 self.repo.set_setting("smtp_pass", self.tokens.encrypt_secret(raw_pw))
         if from_name is not None:
-            self.repo.set_setting("smtp_from_name", (from_name.strip()[:60] or "AutoSuite"))
+            safe_from = re.sub(r"[\r\n\x00]", " ", from_name).strip()[:60] or "AutoSuite"
+            self.repo.set_setting("smtp_from_name", safe_from)
 
         cfg = self.get_smtp_config()
         if require_email_otp is not None:
@@ -1234,29 +1448,80 @@ class AuthService:
     ) -> dict[str, Any]:
         """Save encrypted Cloud AI key + validated HTTPS base URL + model name."""
         import ipaddress
+        import socket
         from urllib.parse import urlparse
 
+        new_base_url: str | None = None
         if base_url is not None:
-            clean_url = base_url.strip()[:240]
+            clean_url = re.sub(r"[\r\n\x00]", "", base_url).strip()[:240]
             if clean_url:
                 parsed = urlparse(clean_url)
-                host = (parsed.hostname or "").strip().lower()
+                host = (parsed.hostname or "").strip().lower().rstrip(".")
                 if parsed.scheme != "https" or not host:
                     raise ValidationError("Base URL của Cloud AI phải dùng giao thức https:// hợp lệ.")
-                if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
+                if parsed.username or parsed.password or "@" in (parsed.netloc or "") or parsed.query or parsed.fragment:
+                    raise ValidationError("Base URL Cloud AI không được chứa thông tin đăng nhập hoặc tham số query.")
+                if (
+                    host in {"localhost", "127.0.0.1", "::1"}
+                    or host.endswith(".local")
+                    or host.endswith(".internal")
+                ):
                     raise ValidationError("Base URL Cloud AI không được trỏ vào địa chỉ nội bộ.")
                 try:
                     ip_obj = ipaddress.ip_address(host)
-                    if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved:
-                        raise ValidationError("Base URL Cloud AI không được trỏ vào IP nội bộ.")
                 except ValueError:
-                    pass
-                self.repo.set_setting("ai_base_url", clean_url.rstrip("/"))
+                    ip_obj = None
+                if ip_obj is not None:
+                    ip_check = getattr(ip_obj, "ipv4_mapped", None) or ip_obj
+                    if not ip_check.is_global:
+                        raise ValidationError("Base URL Cloud AI không được trỏ vào IP nội bộ.")
+                else:
+                    try:
+                        infos = socket.getaddrinfo(
+                            host, parsed.port or 443, type=socket.SOCK_STREAM
+                        )
+                    except socket.gaierror:
+                        infos = []
+                    for _fam, _t, _p, _cn, sockaddr in infos:
+                        try:
+                            resolved_ip = ipaddress.ip_address(sockaddr[0])
+                        except ValueError:
+                            continue
+                        ip_check = getattr(resolved_ip, "ipv4_mapped", None) or resolved_ip
+                        if not ip_check.is_global:
+                            raise ValidationError(
+                                "Base URL Cloud AI phân giải sang địa chỉ IP nội bộ và đã bị chặn."
+                            )
+                new_base_url = clean_url.rstrip("/")
             else:
-                self.repo.set_setting("ai_base_url", "")
+                new_base_url = ""
+
+            # Prevent exfiltrating an existing stored API key to a newly swapped host
+            existing_db_key = self.repo.get_setting("ai_api_key", "").strip()
+            existing_base = (
+                self.repo.get_setting("ai_base_url", "").strip().rstrip("/")
+                or "https://api.openai.com/v1"
+            )
+            effective_new_base = new_base_url or "https://api.openai.com/v1"
+            existing_host = (urlparse(existing_base).hostname or "").strip().lower().rstrip(".")
+            new_host = (urlparse(effective_new_base).hostname or "").strip().lower().rstrip(".")
+            incoming_key = (api_key or "").strip()
+            if existing_db_key and new_host and new_host != existing_host and not incoming_key:
+                raise ValidationError(
+                    "Khi đổi Base URL sang máy chủ AI khác, vui lòng nhập lại API Key mới tương ứng."
+                )
+
+        if api_key is not None:
+            raw_key = api_key.strip()
+            if raw_key and raw_key != "__CLEAR__":
+                if len(raw_key) < 8 or len(raw_key) > 300:
+                    raise ValidationError("API Key không hợp lệ (cần từ 8 đến 300 ký tự).")
+
+        if new_base_url is not None:
+            self.repo.set_setting("ai_base_url", new_base_url)
 
         if model is not None:
-            clean_model = model.strip()[:100]
+            clean_model = re.sub(r"[\r\n\x00]", "", model).strip()[:100]
             self.repo.set_setting("ai_model", clean_model)
 
         if api_key is not None:
@@ -1264,8 +1529,6 @@ class AuthService:
             if raw_key == "__CLEAR__":
                 self.repo.set_setting("ai_api_key", "")
             elif raw_key:
-                if len(raw_key) < 8 or len(raw_key) > 300:
-                    raise ValidationError("API Key không hợp lệ (cần từ 8 đến 300 ký tự).")
                 self.repo.set_setting("ai_api_key", self.tokens.encrypt_secret(raw_key))
 
         return self.get_ai_config_safe()
@@ -1304,7 +1567,7 @@ class AuthService:
 
         now = int(time.time())
         latest = self.repo.get_latest_otp(clean_email, clean_purpose)
-        if latest is not None and not latest["consumed"]:
+        if latest is not None:
             elapsed = now - int(latest["created_at"])
             if 0 <= elapsed < OTP_RESEND_COOLDOWN:
                 wait = OTP_RESEND_COOLDOWN - elapsed
@@ -1370,43 +1633,39 @@ class AuthService:
                 {"otp_code": "Mã OTP phải gồm đúng 6 chữ số."},
             )
 
-        latest = self.repo.get_latest_otp(clean_email, purpose)
-        now = int(time.time())
-        if latest is None or latest["consumed"]:
+        actual_hash = self._hash_otp(clean_email, purpose, clean_code)
+        status, remaining = self.repo.verify_and_consume_otp_atomic(
+            clean_email,
+            purpose,
+            actual_hash,
+            now=int(time.time()),
+            max_attempts=OTP_MAX_ATTEMPTS,
+        )
+        if status == "missing":
             raise ValidationError(
                 "Chưa có mã OTP hợp lệ cho email này. Hãy bấm 'Gửi mã OTP' trước.",
                 {"otp_code": "Chưa có mã OTP hoặc mã đã được sử dụng."},
             )
-        if int(latest["expires_at"]) < now:
-            self.repo.consume_otp(int(latest["id"]))
+        if status == "expired":
             raise ValidationError(
                 "Mã xác minh OTP đã hết hạn (10 phút). Hãy bấm gửi mã mới.",
                 {"otp_code": "Mã OTP đã hết hạn."},
             )
-        if int(latest["attempts"]) >= OTP_MAX_ATTEMPTS:
-            self.repo.consume_otp(int(latest["id"]))
+        if status == "locked":
             raise ValidationError(
                 "Bạn đã nhập sai mã OTP quá 5 lần. Vui lòng yêu cầu gửi mã mới.",
                 {"otp_code": "Mã OTP đã bị vô hiệu hóa do nhập sai nhiều lần."},
             )
-
-        expected_hash = str(latest["code_hash"])
-        actual_hash = self._hash_otp(clean_email, purpose, clean_code)
-        if not hmac.compare_digest(actual_hash, expected_hash):
-            attempts = self.repo.increment_otp_attempts(int(latest["id"]))
-            remaining = max(0, OTP_MAX_ATTEMPTS - attempts)
-            if remaining == 0:
-                self.repo.consume_otp(int(latest["id"]))
-                raise ValidationError(
-                    "Mã OTP không đúng và đã bị hủy sau 5 lần sai. Hãy gửi mã mới.",
-                    {"otp_code": "Sai quá 5 lần — hãy gửi lại mã mới."},
-                )
+        if status == "mismatch_locked":
+            raise ValidationError(
+                "Mã OTP không đúng và đã bị hủy sau 5 lần sai. Hãy gửi mã mới.",
+                {"otp_code": "Sai quá 5 lần — hãy gửi lại mã mới."},
+            )
+        if status == "mismatch":
             raise ValidationError(
                 f"Mã xác minh OTP chưa đúng (còn {remaining} lần thử).",
                 {"otp_code": f"Mã OTP chưa đúng (còn {remaining} lần thử)."},
             )
-
-        self.repo.consume_otp(int(latest["id"]))
 
     def reset_password_with_otp(self, dto: ForgotResetInputModel) -> None:
         self.verify_email_otp(dto.email, "reset", dto.otp_code)
@@ -1426,6 +1685,19 @@ class AuthService:
 
     def register(self, dto: RegisterInputModel) -> tuple[UserViewModel, str, int]:
         sec = self.get_security_settings()
+        # Check duplicate email/username BEFORE consuming the registration OTP
+        existing_email = self.repo.get_user_by_identifier(dto.email)
+        if existing_email is not None and existing_email.email == dto.email.lower():
+            raise ValidationError(
+                "Email này đã được đăng ký.", {"email": "Email này đã được đăng ký."}
+            )
+        existing_user = self.repo.get_user_by_identifier(dto.username)
+        if existing_user is not None and existing_user.username.lower() == dto.username.lower():
+            raise ValidationError(
+                "Tên người dùng này đã tồn tại.",
+                {"username": "Tên người dùng này đã tồn tại."},
+            )
+
         email_verified = False
         if sec.get("email_otp_required"):
             if not sec.get("smtp_configured"):
@@ -1527,13 +1799,10 @@ class AuthService:
     def set_user_role(self, actor_id: int, target_user_id: int, new_role: str) -> UserViewModel:
         if new_role not in VALID_ROLES:
             raise ValidationError("Vai trò không hợp lệ (chỉ nhận 'Admin' hoặc 'User').")
-        target = self.repo.get_user_by_id(target_user_id)
-        if target is None:
-            raise LookupError("Không tìm thấy người dùng.")
-        if target.role == "Admin" and new_role != "Admin" and self.repo.count_admins() <= 1:
+        status, updated = self.repo.update_user_role_atomic(target_user_id, new_role)
+        if status == "last_admin":
             raise ValidationError("Không thể hạ quyền Quản trị viên duy nhất của hệ thống.")
-        updated = self.repo.update_user_role(target_user_id, new_role)
-        if updated is None:
+        if status == "not_found" or updated is None:
             raise LookupError("Không tìm thấy người dùng.")
         return UserViewModel.from_entity(updated)
 
@@ -1595,13 +1864,10 @@ class AuthService:
     def set_user_disabled(self, actor_id: int, target_user_id: int, disabled: bool) -> UserViewModel:
         if actor_id == target_user_id and disabled:
             raise ValidationError("Bạn không thể tự khóa tài khoản đang đăng nhập.")
-        target = self.repo.get_user_by_id(target_user_id)
-        if target is None:
-            raise LookupError("Không tìm thấy người dùng.")
-        if target.role == "Admin" and disabled and self.repo.count_admins(active_only=True) <= 1:
+        status, updated = self.repo.set_user_disabled_atomic(target_user_id, disabled)
+        if status == "last_admin":
             raise ValidationError("Không thể khóa Quản trị viên hoạt động duy nhất của hệ thống.")
-        updated = self.repo.set_user_disabled(target_user_id, disabled)
-        if updated is None:
+        if status == "not_found" or updated is None:
             raise LookupError("Không tìm thấy người dùng.")
         return UserViewModel.from_entity(updated)
 
@@ -1645,9 +1911,9 @@ class AuthService:
     def delete_user(self, actor_id: int, target_user_id: int) -> bool:
         if actor_id == target_user_id:
             raise ValidationError("Bạn không thể tự xóa tài khoản đang đăng nhập.")
-        target = self.repo.get_user_by_id(target_user_id)
-        if target is None:
+        status = self.repo.delete_user_atomic(target_user_id)
+        if status == "not_found":
             raise LookupError("Không tìm thấy người dùng.")
-        if target.role == "Admin" and self.repo.count_admins() <= 1:
+        if status == "last_admin":
             raise ValidationError("Không thể xóa Quản trị viên duy nhất của hệ thống.")
-        return self.repo.delete_user(target_user_id)
+        return True

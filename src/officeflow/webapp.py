@@ -171,6 +171,164 @@ def _allowed_cors_origins() -> set[str]:
     return {item.strip().rstrip("/").lower() for item in raw.split(",") if item.strip()}
 
 
+_CSP_HEADER = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "font-src 'self' data:; "
+    "connect-src 'self'; "
+    "frame-src 'self' blob:; "
+    "object-src 'self' blob:; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'self'"
+)
+
+
+def _apply_security_headers(response: Response, request: Request) -> Response:
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault(
+        "Permissions-Policy",
+        "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    )
+    response.headers.setdefault("Content-Security-Policy", _CSP_HEADER)
+    if _is_https_request(request):
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
+    return response
+
+
+class _BodyTooLargeError(BaseException):
+    """Raised by BodySizeLimitMiddleware when streamed request bytes exceed endpoint cap."""
+
+
+def _contains_body_too_large(exc: BaseException) -> bool:
+    if isinstance(exc, _BodyTooLargeError):
+        return True
+    if isinstance(exc, BaseExceptionGroup):
+        return any(_contains_body_too_large(sub) for sub in exc.exceptions)
+    return False
+
+
+class BodySizeLimitMiddleware:
+    """Pure-ASGI streaming body-size limiter protecting against chunked/JSON OOM DoS."""
+
+    def __init__(self, app_inner: Any) -> None:
+        self.app = app_inner
+
+    @staticmethod
+    def _limit_for_request(method: str, path: str) -> int | None:
+        if method not in {"POST", "PUT", "PATCH", "DELETE"}:
+            return None
+        if path == "/api/jobs":
+            return _MAX_BATCH_BYTES + 20 * 1024 * 1024  # 520 MB
+        if path == "/api/pdf/thumbnails":
+            return 42 * 1024 * 1024
+        if path == "/api/chat/upload":
+            return 22 * 1024 * 1024
+        if path.startswith("/api/"):
+            return 256 * 1024  # 256 KB cap for JSON API endpoints
+        return 1024 * 1024
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        method = str(scope.get("method") or "GET").upper()
+        path = str(scope.get("path") or "")
+        limit = self._limit_for_request(method, path)
+        if limit is None:
+            await self.app(scope, receive, send)
+            return
+
+        for k, v in scope.get("headers") or ():
+            if k.lower() == b"content-length":
+                try:
+                    if int(v.decode("latin-1").strip()) > limit:
+                        resp = JSONResponse(
+                            {"error": "Dung lượng yêu cầu vượt quá giới hạn cho phép."},
+                            status_code=413,
+                        )
+                        await resp(scope, receive, send)
+                        return
+                except ValueError:
+                    pass
+                break
+
+        # For small JSON/form endpoints (<= 1 MB), read & cap upfront before TaskGroup middlewares
+        if limit <= 1024 * 1024:
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                msg = await receive()
+                mtype = msg.get("type")
+                if mtype == "http.disconnect":
+                    return
+                if mtype == "http.request":
+                    part = msg.get("body") or b""
+                    total += len(part)
+                    if total > limit:
+                        resp = JSONResponse(
+                            {"error": "Dung lượng yêu cầu vượt quá giới hạn cho phép."},
+                            status_code=413,
+                        )
+                        await resp(scope, receive, send)
+                        return
+                    if part:
+                        chunks.append(part)
+                    if not msg.get("more_body", False):
+                        break
+            buffered = b"".join(chunks)
+            replayed = False
+
+            async def _replay_receive() -> dict[str, Any]:
+                nonlocal replayed
+                if not replayed:
+                    replayed = True
+                    return {"type": "http.request", "body": buffered, "more_body": False}
+                return await receive()
+
+            await self.app(scope, _replay_receive, send)
+            return
+
+        received = 0
+        response_started = False
+
+        async def _limited_receive() -> dict[str, Any]:
+            nonlocal received
+            message = await receive()
+            if message.get("type") == "http.request":
+                body = message.get("body") or b""
+                received += len(body)
+                if received > limit:
+                    raise _BodyTooLargeError()
+            return message
+
+        async def _tracking_send(message: dict[str, Any]) -> None:
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, _limited_receive, _tracking_send)
+        except BaseException as exc:
+            if _contains_body_too_large(exc):
+                if not response_started:
+                    resp = JSONResponse(
+                        {"error": "Dung lượng yêu cầu vượt quá giới hạn cho phép."},
+                        status_code=413,
+                    )
+                    await resp(scope, receive, send)
+                return
+            raise
+
+
 class LocalOriginMiddleware(BaseHTTPMiddleware):
     """Protect local AutoSuite server against DNS rebinding and cross-site CSRF."""
 
@@ -180,8 +338,11 @@ class LocalOriginMiddleware(BaseHTTPMiddleware):
         req_hostname = _extract_hostname(host_header)
 
         if "*" not in allowed and req_hostname not in allowed:
-            return JSONResponse(
-                {"error": "Truy cập bị từ chối: Host không hợp lệ."}, status_code=403
+            return _apply_security_headers(
+                JSONResponse(
+                    {"error": "Truy cập bị từ chối: Host không hợp lệ."}, status_code=403
+                ),
+                request,
             )
 
         cors_origins = _allowed_cors_origins()
@@ -190,44 +351,58 @@ class LocalOriginMiddleware(BaseHTTPMiddleware):
         cors_trusted = bool(origin_norm and origin_norm in cors_origins)
 
         if request.method == "OPTIONS" and cors_trusted:
-            return Response(
-                status_code=204,
-                headers={
-                    "Access-Control-Allow-Origin": origin,
-                    "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
-                    "Access-Control-Allow-Headers": "Content-Type, Accept",
-                    "Access-Control-Allow-Credentials": "true",
-                    "Vary": "Origin",
-                },
+            return _apply_security_headers(
+                Response(
+                    status_code=204,
+                    headers={
+                        "Access-Control-Allow-Origin": origin,
+                        "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
+                        "Access-Control-Allow-Headers": "Content-Type, Accept",
+                        "Access-Control-Allow-Credentials": "true",
+                        "Vary": "Origin",
+                    },
+                ),
+                request,
             )
 
         if request.method in {"POST", "PUT", "PATCH", "DELETE"} and not cors_trusted:
             sec_site = request.headers.get("sec-fetch-site", "").strip().lower()
             if sec_site == "cross-site":
-                return JSONResponse(
-                    {"error": "Truy cập chéo trang (CSRF) bị từ chối."}, status_code=403
+                return _apply_security_headers(
+                    JSONResponse(
+                        {"error": "Truy cập chéo trang (CSRF) bị từ chối."}, status_code=403
+                    ),
+                    request,
                 )
             if origin:
                 if origin.lower() == "null":
-                    return JSONResponse(
-                        {"error": "Origin không hợp lệ."}, status_code=403
+                    return _apply_security_headers(
+                        JSONResponse({"error": "Origin không hợp lệ."}, status_code=403),
+                        request,
                     )
                 parsed = urllib.parse.urlsplit(origin)
                 origin_host = _extract_hostname(parsed.netloc)
                 if parsed.scheme not in {"http", "https"} or not origin_host:
-                    return JSONResponse(
-                        {"error": "Origin không hợp lệ."}, status_code=403
+                    return _apply_security_headers(
+                        JSONResponse({"error": "Origin không hợp lệ."}, status_code=403),
+                        request,
                     )
                 if _normalize_netloc(parsed.netloc, parsed.scheme) != _normalize_netloc(
                     host_header, parsed.scheme
                 ):
-                    return JSONResponse(
-                        {"error": "Origin không khớp với Host."}, status_code=403
+                    return _apply_security_headers(
+                        JSONResponse(
+                            {"error": "Origin không khớp với Host."}, status_code=403
+                        ),
+                        request,
                     )
                 if "*" not in allowed and origin_host not in allowed:
-                    return JSONResponse(
-                        {"error": "Origin không nằm trong danh sách tin cậy."},
-                        status_code=403,
+                    return _apply_security_headers(
+                        JSONResponse(
+                            {"error": "Origin không nằm trong danh sách tin cậy."},
+                            status_code=403,
+                        ),
+                        request,
                     )
 
         response = await call_next(request)
@@ -235,8 +410,7 @@ class LocalOriginMiddleware(BaseHTTPMiddleware):
             response.headers["Access-Control-Allow-Origin"] = origin
             response.headers["Access-Control-Allow-Credentials"] = "true"
             response.headers["Vary"] = "Origin"
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        return response
+        return _apply_security_headers(response, request)
 
 
 _auth_service: Any = None
@@ -255,8 +429,13 @@ def _get_auth_service():
 
 
 def _is_https_request(request: Request) -> bool:
-    proto = request.headers.get("x-forwarded-proto", "").strip().lower()
-    return request.url.scheme == "https" or proto == "https"
+    if request.url.scheme == "https":
+        return True
+    peer = (request.client.host if request.client else "").strip()
+    if _is_trusted_proxy_peer(peer):
+        proto = request.headers.get("x-forwarded-proto", "").strip().lower()
+        return proto == "https"
+    return False
 
 
 def _set_auth_cookie(response: Response, request: Request, token: str, max_age: int) -> None:
@@ -591,6 +770,13 @@ class _EphemeralChatDocStore:
             self._items.move_to_end(doc_id)
             return item
 
+    def prune_expired(self) -> int:
+        now = time.monotonic()
+        with self._lock:
+            before = len(self._items)
+            self._prune(now)
+            return before - len(self._items)
+
     def _prune(self, now: float) -> None:
         for k, v in list(self._items.items()):
             if (now - v["last_accessed"]) > self.ttl_seconds:
@@ -637,8 +823,6 @@ def _get_client_ip(request: Request) -> str:
             for hop in reversed(hops):
                 if len(hop) <= 64 and not _is_trusted_proxy_peer(hop):
                     return hop
-            if hops and len(hops[0]) <= 64:
-                return hops[0]
     return peer or "local"
 
 
@@ -808,9 +992,17 @@ async def _lifespan(_app: Starlette) -> AsyncIterator[None]:
     await run_in_threadpool(_sync_cloud_ai_runtime)
 
     async def _sweeper() -> None:
+        tick = 0
         while True:
             await asyncio.sleep(60.0)
-            await run_in_threadpool(_store.evict_expired)
+            tick += 1
+            try:
+                await run_in_threadpool(_store.evict_expired)
+                _chat_doc_store.prune_expired()
+                if tick % 15 == 0:
+                    await run_in_threadpool(_get_auth_service().repo.prune_expired_otps)
+            except Exception:
+                pass
 
     sweeper_task = asyncio.create_task(_sweeper())
     try:
@@ -821,6 +1013,19 @@ async def _lifespan(_app: Starlette) -> AsyncIterator[None]:
             await sweeper_task
         except asyncio.CancelledError:
             pass
+        # Signal all active workers to cancel cleanly before draining staging dirs
+        with _store._lock:
+            for rec in _store._jobs.values():
+                with rec.lock:
+                    rec.cancelled = True
+                    rec.cancel_event.set()
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline:
+            with _store._lock:
+                still_busy = any(r.worker_active for r in _store._jobs.values())
+            if not still_busy:
+                break
+            await asyncio.sleep(0.1)
         global _convert_executor, _ai_executor, _chat_executor
         if _convert_executor is not None:
             _convert_executor.shutdown(wait=False, cancel_futures=True)
@@ -1461,6 +1666,8 @@ async def api_update_outputs(request: Request) -> Response:
 
     try:
         body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("Invalid body")
     except Exception:
         return JSONResponse({"error": "Dữ liệu JSON không hợp lệ."}, status_code=400)
 
@@ -1468,6 +1675,11 @@ async def api_update_outputs(request: Request) -> Response:
     selected_in = body.get("selected_ids")
 
     with record.lock:
+        if record.status != "review":
+            return JSONResponse(
+                {"error": "Lô chuyển đổi chưa hoàn tất để cập nhật danh sách đầu ra."},
+                status_code=409,
+            )
         job = record.job
         valid_out_ids = {o.output_id for o in job.outputs}
         if isinstance(selected_in, list):
@@ -1559,7 +1771,12 @@ async def api_pdf_thumbnails(request: Request) -> Response:
                     tf.write(chunk)
             if written == 0:
                 return JSONResponse({"error": "Tệp PDF rỗng (0 B)."}, status_code=400)
-            result = await run_in_threadpool(render_pdf_thumbnails, tmp_path)
+
+            def _render_guarded():
+                with _HEAVY_SEM:
+                    return render_pdf_thumbnails(tmp_path)
+
+            result = await run_in_threadpool(_render_guarded)
             return JSONResponse(result, headers={"Cache-Control": "no-store"})
     except ConversionError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -1815,24 +2032,30 @@ async def api_preview_blocks(request: Request) -> Response:
     if err is not None or record is None or not _HEX_ID_RE.match(output_id):
         return err or JSONResponse({"error": "Không tìm thấy nội dung xem trước."}, status_code=404)
 
-    output = next((o for o in record.job.outputs if o.output_id == output_id), None)
-    if output is None:
-        return JSONResponse({"error": "Không tìm thấy nội dung xem trước."}, status_code=404)
-
-    return JSONResponse(
-        {
+    with record.lock:
+        output = next((o for o in record.job.outputs if o.output_id == output_id), None)
+        if output is None:
+            return JSONResponse({"error": "Không tìm thấy nội dung xem trước."}, status_code=404)
+        payload = {
             "output_id": output.output_id,
             "final_name": record.edited_names.get(output_id, output.final_name),
             "page_count": output.page_count or 1,
             "table_count": output.table_count or 0,
             "conversion_mode": getattr(output, "conversion_mode", "") or "",
-            "blocks": output.preview_blocks or [],
-        },
-        headers={"Cache-Control": "no-store"},
-    )
+            "blocks": list(output.preview_blocks or []),
+        }
+
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
 _SAFE_MEDIA_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,64}$")
+_SAFE_MEDIA_MIMES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+_MAX_MEDIA_BYTES = 10 * 1024 * 1024
 
 
 async def api_docx_media(request: Request) -> Response:
@@ -1843,11 +2066,14 @@ async def api_docx_media(request: Request) -> Response:
     record, err = _get_authorized_job(request, job_id)
     if err is not None:
         return err
+    media_ext = Path(media_name).suffix.lower()
+    mime = _SAFE_MEDIA_MIMES.get(media_ext)
     if (
         record is None
         or not _HEX_ID_RE.match(output_id)
         or not _SAFE_MEDIA_RE.match(media_name)
         or ".." in media_name
+        or mime is None
     ):
         return Response(status_code=404)
 
@@ -1865,7 +2091,11 @@ async def api_docx_media(request: Request) -> Response:
         def _read_media() -> bytes | None:
             try:
                 with zipfile.ZipFile(staged_file, "r") as zf:
-                    return zf.read(f"word/media/{media_name}")
+                    with zf.open(f"word/media/{media_name}", "r") as stream:
+                        chunk = stream.read(_MAX_MEDIA_BYTES + 1)
+                    if len(chunk) > _MAX_MEDIA_BYTES:
+                        return None
+                    return chunk
             except (OSError, KeyError, zipfile.BadZipFile):
                 return None
 
@@ -1874,8 +2104,6 @@ async def api_docx_media(request: Request) -> Response:
         _store.release_lease(record)
     if data is None:
         return Response(status_code=404)
-    low = media_name.lower()
-    mime = "image/png" if low.endswith(".png") else "image/jpeg"
     return Response(
         content=data,
         media_type=mime,
@@ -2009,6 +2237,11 @@ async def api_ai_classify(request: Request) -> Response:
         await run_in_threadpool(_sync_cloud_ai_runtime)
         items: list[tuple[str, Path, str]] = []
         with record.lock:
+            if record.status != "review":
+                return JSONResponse(
+                    {"error": "Lô chuyển đổi chưa hoàn tất để chạy phân loại AI."},
+                    status_code=409,
+                )
             for out in record.job.outputs:
                 sp = _safe_staged_output_path(record.job, out)
                 if sp is not None:
@@ -2297,7 +2530,14 @@ async def api_chat_upload(request: Request) -> Response:
                         fh.write(chunk)
                 if written == 0:
                     return JSONResponse({"error": "Tệp rỗng (0 B)."}, status_code=400)
-                pages = await run_in_threadpool(extract_document_pages, tmp_path)
+
+                def _extract_guarded():
+                    if ext in {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".bmp"}:
+                        with _HEAVY_SEM:
+                            return extract_document_pages(tmp_path)
+                    return extract_document_pages(tmp_path)
+
+                pages = await run_in_threadpool(_extract_guarded)
             finally:
                 _safe_unlink(tmp_path)
     except Exception:
@@ -2500,6 +2740,25 @@ async def api_output_text(request: Request) -> Response:
     )
 
 
+class _LocalFileAdapter:
+    """Safe file-like adapter for server-side job chaining / merging without FD leaks."""
+
+    def __init__(self, path: Path, name: str) -> None:
+        self._fh = path.open("rb")
+        try:
+            self.name = name
+            self.size = path.stat().st_size
+        except BaseException:
+            self._fh.close()
+            raise
+
+    def read(self, n: int = -1) -> bytes:
+        return self._fh.read(n)
+
+    def close(self) -> None:
+        self._fh.close()
+
+
 async def api_chain_job(request: Request) -> Response:
     """Start a follow-up conversion directly from an existing output (zero re-upload!)."""
     sec = await run_in_threadpool(_get_auth_service().get_security_settings)
@@ -2551,18 +2810,6 @@ async def api_chain_job(request: Request) -> Response:
 
     from .batch import create_batch_job
     from .staging import cleanup_batch_staging
-
-    class _LocalFileAdapter:
-        def __init__(self, path: Path, name: str) -> None:
-            self._fh = path.open("rb")
-            self.name = name
-            self.size = path.stat().st_size
-
-        def read(self, n: int = -1) -> bytes:
-            return self._fh.read(n)
-
-        def close(self) -> None:
-            self._fh.close()
 
     try:
         with record.lock:
@@ -2672,18 +2919,6 @@ async def api_merge_job_outputs(request: Request) -> Response:
     from .batch import create_batch_job
     from .staging import cleanup_batch_staging
 
-    class _LocalFileAdapter:
-        def __init__(self, path: Path, name: str) -> None:
-            self._fh = path.open("rb")
-            self.name = name
-            self.size = path.stat().st_size
-
-        def read(self, n: int = -1) -> bytes:
-            return self._fh.read(n)
-
-        def close(self) -> None:
-            self._fh.close()
-
     staged_inputs: list[tuple[Path, str]] = []
     adapters: list[_LocalFileAdapter] = []
     try:
@@ -2691,11 +2926,17 @@ async def api_merge_job_outputs(request: Request) -> Response:
             if record.status != "review" or not record.job.outputs:
                 return JSONResponse({"error": "Lô nguồn chưa sẵn sàng."}, status_code=409)
             by_id = {o.output_id: o for o in record.job.outputs}
-            target_outputs = (
-                [by_id[oid] for oid in requested_ids if oid in by_id]
-                if requested_ids
-                else list(record.job.outputs)
-            )
+            if requested_ids:
+                dedup_outputs = []
+                seen_oids: set[str] = set()
+                for raw_oid in requested_ids:
+                    oid = str(raw_oid or "").strip()
+                    if oid in by_id and oid not in seen_oids:
+                        seen_oids.add(oid)
+                        dedup_outputs.append(by_id[oid])
+                target_outputs = dedup_outputs
+            else:
+                target_outputs = list(record.job.outputs)
             for out in target_outputs:
                 sp = _safe_staged_output_path(record.job, out)
                 if sp is not None and sp.suffix.casefold() == ".pdf":
@@ -2703,6 +2944,11 @@ async def api_merge_job_outputs(request: Request) -> Response:
             if len(staged_inputs) < 2:
                 return JSONResponse(
                     {"error": "Cần chọn ít nhất 2 tệp PDF kết quả để ghép thành 1 tệp."},
+                    status_code=400,
+                )
+            if len(staged_inputs) > _MAX_FILES:
+                return JSONResponse(
+                    {"error": f"Mỗi lần ghép hỗ trợ tối đa {_MAX_FILES} tệp PDF."},
                     status_code=400,
                 )
 
@@ -3066,35 +3312,43 @@ async def api_admin_db_backup(request: Request) -> Response:
     if err is not None or admin is None:
         return err or JSONResponse({"error": "Không có quyền truy cập."}, status_code=403)
 
+    ok_bk, retry_after = _get_upload_limiter().check_and_record(f"bk:{admin.id}")
+    if not ok_bk:
+        return JSONResponse(
+            {"error": f"Bạn sao lưu quá nhiều lần liên tiếp. Thử lại sau {retry_after} giây."},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+
     auth_svc = _get_auth_service()
     tmp_fd, tmp_name = tempfile.mkstemp(prefix="autosuite-backup-", suffix=".db")
     os.close(tmp_fd)
     tmp_path = Path(tmp_name)
     try:
         await run_in_threadpool(auth_svc.repo.backup_to_file, tmp_path)
+        size_bytes = tmp_path.stat().st_size
+        await run_in_threadpool(
+            auth_svc.repo.add_audit_log,
+            admin.id,
+            admin.username,
+            "db_backup",
+            "autosuite.db",
+            f"Tải bản sao lưu DB ({size_bytes} bytes)",
+        )
+        stamp = time.strftime("%Y%m%d-%H%M")
+        dl_name = f"autosuite-backup-{stamp}.db"
+        return FileResponse(
+            tmp_path,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": build_content_disposition("attachment", dl_name),
+                "Cache-Control": "no-store",
+            },
+            background=BackgroundTask(_safe_unlink, tmp_path),
+        )
     except Exception:
         _safe_unlink(tmp_path)
         return JSONResponse({"error": "Không thể tạo bản sao lưu database lúc này."}, status_code=500)
-
-    await run_in_threadpool(
-        auth_svc.repo.add_audit_log,
-        admin.id,
-        admin.username,
-        "db_backup",
-        "autosuite.db",
-        f"Tải bản sao lưu DB ({tmp_path.stat().st_size} bytes)",
-    )
-    stamp = time.strftime("%Y%m%d-%H%M")
-    dl_name = f"autosuite-backup-{stamp}.db"
-    return FileResponse(
-        tmp_path,
-        media_type="application/octet-stream",
-        headers={
-            "Content-Disposition": build_content_disposition("attachment", dl_name),
-            "Cache-Control": "no-store",
-        },
-        background=BackgroundTask(_safe_unlink, tmp_path),
-    )
 
 
 async def api_admin_create_user(request: Request) -> Response:
@@ -3286,13 +3540,14 @@ async def api_admin_test_smtp(request: Request) -> Response:
     except Exception:
         pass
 
+    from .auth import _EMAIL_RE
     from .mailer import MailDeliveryError, send_test_email
 
     auth_svc = _get_auth_service()
     cfg = await run_in_threadpool(auth_svc.get_smtp_config)
     target = to_email or cfg.username or admin.email
-    if not target or "@" not in target:
-        return JSONResponse({"error": "Vui lòng nhập địa chỉ email nhận thử nghiệm."}, status_code=400)
+    if not target or len(target) > 120 or not _EMAIL_RE.match(target):
+        return JSONResponse({"error": "Vui lòng nhập địa chỉ email nhận thử nghiệm hợp lệ."}, status_code=400)
     try:
         await run_in_threadpool(send_test_email, cfg, target)
     except MailDeliveryError as exc:
@@ -3603,9 +3858,31 @@ routes = [
     Mount("/static", app=StaticFiles(directory=str(STATIC_DIR), check_dir=False), name="static"),
 ]
 
+async def _api_unhandled_exception(request: Request, _exc: Exception) -> Response:
+    """Return sanitized JSON 500 on /api/* endpoints instead of plain-text tracebacks."""
+    if request.url.path.startswith("/api/"):
+        return _apply_security_headers(
+            JSONResponse(
+                {"error": "Máy chủ gặp sự cố tạm thời khi xử lý yêu cầu. Vui lòng thử lại."},
+                status_code=500,
+                headers={"Cache-Control": "no-store"},
+            ),
+            request,
+        )
+    return _apply_security_headers(
+        PlainTextResponse("Internal Server Error", status_code=500),
+        request,
+    )
+
+
 app = Starlette(
     debug=False,
     routes=routes,
-    middleware=[Middleware(LocalOriginMiddleware), Middleware(AuthCookieMiddleware)],
+    middleware=[
+        Middleware(BodySizeLimitMiddleware),
+        Middleware(LocalOriginMiddleware),
+        Middleware(AuthCookieMiddleware),
+    ],
+    exception_handlers={Exception: _api_unhandled_exception},
     lifespan=_lifespan,
 )

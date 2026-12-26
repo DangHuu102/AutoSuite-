@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>AutoSuite — Chuyển đổi PDF, Word &amp; OCR tốc độ cao</title>
-  <script>try{if(localStorage.getItem("autosuite_theme")==="dark")document.documentElement.dataset.theme="dark";}catch(_){}</script>
+  <script src="/static/theme-init.js?v=32"></script>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%232563eb'/%3E%3Cpath d='M10 11h10l6 6v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z' fill='%23fff'/%3E%3Cpath d='M20 11v6h6' fill='%2393c5fd'/%3E%3Cpath d='M12 21h10M12 17h6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=31">
+  <link rel="stylesheet" href="/static/styles.css?v=32">
 </head>
 <body>
   <div id="drag-overlay" class="drag-overlay" hidden aria-hidden="true">
@@ -539,6 +539,9 @@
               <input type="checkbox" id="chk-split-each">
               <span>Tách mỗi trang thành 1 tệp PDF riêng</span>
             </label>
+            <div id="vpage-override-note" class="option-micro-note" hidden>
+              Đang áp dụng bố cục từ lưới sắp xếp trang trực quan bên dưới (bấm <strong>Khôi phục gốc</strong> nếu muốn nhập khoảng trang thủ công).
+            </div>
 
             <!-- Visual PDF Page Organizer (Thumbnail Grid) -->
             <div id="visual-organizer-box" class="vpage-box" hidden>
@@ -573,7 +576,7 @@
 
           <!-- Merged PDF Filename Input -->
           <div id="opt-merged-name-wrap" class="inline-field" hidden>
-            <label for="input-merged-name">Tên file ghép:</label>
+            <label for="input-merged-name">Tên tệp ghép:</label>
             <input type="text" id="input-merged-name" value="Anh-gop.pdf" maxlength="160" placeholder="Anh-gop.pdf">
           </div>
 
@@ -596,7 +599,10 @@
             </div>
             <div class="inline-field">
               <label for="input-pdf-password">Mật khẩu PDF:</label>
-              <input type="password" id="input-pdf-password" placeholder="Nhập mật khẩu khóa/mở…" maxlength="100" autocomplete="new-password">
+              <div class="pw-input-wrap inline-pw-wrap">
+                <input type="password" id="input-pdf-password" placeholder="Nhập mật khẩu khóa/mở…" maxlength="100" autocomplete="new-password">
+                <button type="button" class="btn-pw-toggle" data-pw-target="input-pdf-password" aria-label="Hiện mật khẩu PDF" aria-pressed="false">👁</button>
+              </div>
             </div>
           </div>
 
@@ -633,7 +639,7 @@
             <div class="sign-studio-grid">
               <div class="sign-studio-main">
                 <div id="sign-panel-draw" class="sign-pad-panel">
-                  <canvas id="sign-canvas" class="sign-canvas" width="520" height="150"></canvas>
+                  <canvas id="sign-canvas" class="sign-canvas" width="520" height="150" role="img" aria-label="Khung vẽ chữ ký điện tử"></canvas>
                   <div class="option-micro-note">Kéo chuột hoặc dùng ngón tay ký trực tiếp vào khung trắng phía trên.</div>
                 </div>
 
@@ -829,7 +835,7 @@
               ⬇ Tải tất cả (.ZIP)
             </a>
             <button type="button" id="btn-batch-merge-pdfs" class="btn btn-cobalt btn-save-picker" hidden>
-              🔗 Ghép các PDF đã chọn thành 1 file
+              🔗 Ghép các PDF đã chọn thành 1 tệp
             </button>
             <button type="button" id="btn-batch-folder-picker" class="btn btn-outline-cobalt btn-save-picker">
               Chọn thư mục lưu tất cả…
@@ -1066,7 +1072,7 @@
           <div class="form-field">
             <label for="signup-email">Địa chỉ Email (Gmail)</label>
             <div class="otp-email-row">
-              <input type="email" id="signup-email" autocomplete="email" maxlength="120" required placeholder="vd: an.nguyen@gmail.com">
+              <input type="email" id="signup-email" autocomplete="email" maxlength="120" required placeholder="vd: ten@gmail.com">
               <button type="button" id="btn-send-signup-otp" class="btn-mini otp-send-btn" hidden>Gửi mã OTP</button>
             </div>
             <span id="err-signup-email" class="field-error"></span>
@@ -1119,7 +1125,7 @@
           <div class="form-field">
             <label for="forgot-email">Địa chỉ Gmail đã đăng ký</label>
             <div class="otp-email-row">
-              <input type="email" id="forgot-email" autocomplete="email" maxlength="120" required placeholder="vd: an.nguyen@gmail.com">
+              <input type="email" id="forgot-email" autocomplete="email" maxlength="120" required placeholder="vd: ten@gmail.com">
               <button type="button" id="btn-send-forgot-otp" class="btn-mini otp-send-btn">Gửi mã OTP</button>
             </div>
             <span id="err-forgot-email" class="field-error"></span>
@@ -1198,11 +1204,12 @@
           <div class="acc-stat-pill"><strong id="acc-stat-bytes">0 KB</strong><span>Tổng dung lượng</span></div>
         </div>
         <div id="account-history-search-wrap" class="admin-search-bar" hidden>
-          <input type="search" id="account-history-search" class="admin-search-input" placeholder="🔍 Tìm lịch sử theo tên tệp hoặc định dạng…" autocomplete="off">
+          <input type="search" id="account-history-search" class="admin-search-input" aria-label="Tìm kiếm lịch sử chuyển đổi" placeholder="🔍 Tìm lịch sử theo tên tệp hoặc định dạng…" autocomplete="off">
         </div>
         <p class="history-privacy-note">Vì lý do bảo mật, hệ thống chỉ lưu nhật ký tên tệp và tự động xóa tệp tạm sau khi tải xuống.</p>
         <div id="history-loading" class="muted-meta empty-pad" hidden>Đang tải lịch sử chuyển đổi…</div>
         <div id="history-empty" class="muted-meta empty-pad" hidden>Chưa có lượt chuyển đổi nào được lưu. Hãy chuyển đổi một tệp để bắt đầu!</div>
+        <div id="history-search-empty" class="muted-meta empty-pad" hidden>Không tìm thấy lượt chuyển đổi nào khớp từ khóa.</div>
         <ul id="history-list" class="history-list"></ul>
       </div>
 
@@ -1374,9 +1381,9 @@
 
         <form id="form-admin-create-user" class="admin-create-form" novalidate>
           <div class="admin-create-grid">
-            <input type="text" id="admin-new-username" placeholder="Tên đăng nhập (VD: nhanvien1)" maxlength="40" autocomplete="off" required>
-            <input type="email" id="admin-new-email" placeholder="Email (VD: nv1@autosuite.local)" maxlength="120" autocomplete="off" required>
-            <input type="password" id="admin-new-password" placeholder="Mật khẩu (≥ 6 ký tự)" maxlength="100" autocomplete="new-password" required>
+            <input type="text" id="admin-new-username" aria-label="Tên đăng nhập mới" placeholder="Tên đăng nhập (VD: nhanvien1)" maxlength="40" autocomplete="off" required>
+            <input type="email" id="admin-new-email" aria-label="Email tài khoản mới" placeholder="Email (VD: nv1@autosuite.local)" maxlength="120" autocomplete="off" required>
+            <input type="password" id="admin-new-password" aria-label="Mật khẩu tài khoản mới" placeholder="Mật khẩu (≥ 6 ký tự)" maxlength="100" autocomplete="new-password" required>
             <select id="admin-new-role" aria-label="Loại tài khoản">
               <option value="User" selected>Tài khoản thường (User)</option>
               <option value="Admin">Quản trị viên (Admin)</option>
@@ -1387,7 +1394,7 @@
         </form>
 
         <div class="admin-search-bar">
-          <input type="search" id="admin-user-search" class="admin-search-input" placeholder="🔍 Tìm nhanh tài khoản theo tên, email hoặc vai trò…" autocomplete="off">
+          <input type="search" id="admin-user-search" class="admin-search-input" aria-label="Tìm kiếm tài khoản người dùng" placeholder="🔍 Tìm nhanh tài khoản theo tên, email hoặc vai trò…" autocomplete="off">
         </div>
 
         <div class="admin-table-wrap">
@@ -1404,6 +1411,7 @@
             </thead>
             <tbody id="admin-users-tbody"></tbody>
           </table>
+          <div id="admin-search-empty" class="muted-meta empty-pad" hidden>Không tìm thấy tài khoản nào khớp từ khóa.</div>
         </div>
 
         <details id="drawer-admin-audit" class="drawer section-gap">
@@ -1420,7 +1428,7 @@
         <div class="section-gap">
           <label class="checkbox-row">
             <input type="checkbox" id="chk-admin-advanced-tools">
-            <span>Hiện công cụ nâng cao (AI gợi ý tên PDF &amp; Báo cáo CSV/JSON) trên màn hình tải xuống</span>
+            <span>Luôn hiển thị liên kết tải Báo cáo CSV / JSON trên màn hình tải xuống</span>
           </label>
         </div>
       </div>
@@ -1463,14 +1471,14 @@
 
       <div id="fchat-messages" class="fchat-messages" role="log" aria-live="polite">
         <div class="chat-empty-hint">
-          Hỏi bất kỳ điều gì về AutoSuite, hoặc bấm biểu tượng <strong>📎</strong> bên dưới để tải file <strong>PDF, Word, PowerPoint, Excel, Ảnh chụp hoặc TXT</strong> lên tóm tắt &amp; hỏi đáp trực tiếp!
+          Hỏi bất kỳ điều gì về AutoSuite, hoặc bấm biểu tượng <strong>📎</strong> bên dưới để tải tệp <strong>PDF, Word, PowerPoint, Excel, Ảnh chụp hoặc TXT</strong> lên tóm tắt &amp; hỏi đáp trực tiếp!
         </div>
       </div>
 
       <form id="form-fchat" class="fchat-form" novalidate>
         <input type="file" id="fchat-file-input" accept=".pdf,.docx,.pptx,.xlsx,.txt,.md,.csv,.png,.jpg,.jpeg,.webp,.bmp" hidden>
-        <button type="button" id="btn-fchat-attach" class="fchat-attach-btn" title="Đính kèm PDF, Word, PowerPoint, Excel, Ảnh hoặc TXT để hỏi đáp">📎</button>
-        <input type="text" id="input-fchat" class="fchat-input" placeholder="Nhập câu hỏi hoặc yêu cầu…" maxlength="1000" autocomplete="off">
+        <button type="button" id="btn-fchat-attach" class="fchat-attach-btn" title="Đính kèm PDF, Word, PowerPoint, Excel, Ảnh hoặc TXT để hỏi đáp" aria-label="Đính kèm tài liệu">📎</button>
+        <input type="text" id="input-fchat" class="fchat-input" aria-label="Nhập câu hỏi cho Trợ lý AI" placeholder="Nhập câu hỏi hoặc yêu cầu…" maxlength="1000" autocomplete="off">
         <button type="submit" id="btn-fchat-send" class="btn btn-cobalt fchat-send-btn">Gửi</button>
         <button type="button" id="btn-fchat-stop" class="btn btn-reset fchat-send-btn" hidden>Dừng</button>
       </form>
@@ -1482,6 +1490,20 @@
     </button>
   </div>
 
-  <script src="/static/app.js?v=31" defer></script>
+  <!-- Accessible In-Page Modal Dialog (Replaces window.prompt / confirm / alert) -->
+  <dialog id="app-modal" class="app-modal" aria-labelledby="app-modal-title">
+    <form id="app-modal-form" class="app-modal-card" method="dialog" novalidate>
+      <h3 id="app-modal-title" class="app-modal-title">Xác nhận</h3>
+      <p id="app-modal-desc" class="app-modal-desc" hidden></p>
+      <div id="app-modal-body" class="app-modal-body"></div>
+      <div id="app-modal-err" class="alert alert-error app-modal-err" hidden></div>
+      <div class="app-modal-actions">
+        <button type="button" id="app-modal-cancel" class="btn btn-reset">Hủy</button>
+        <button type="submit" id="app-modal-confirm" class="btn btn-cobalt">Xác nhận</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/static/app.js?v=32" defer></script>
 </body>
 </html>

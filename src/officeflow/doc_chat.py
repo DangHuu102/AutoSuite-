@@ -73,18 +73,61 @@ def _get_effective_cloud_ai() -> tuple[str, str, str]:
     return api_key, chat_url, model
 
 
+_MAX_STREAM_CHARS = 24_000
+
+
+def _has_tail_repetition(window: str) -> bool:
+    """Linear-time tail loop detector (immune to regex catastrophic backtracking)."""
+    n = len(window)
+    if n < 24:
+        return False
+    # 1) Repeated phrase of length 6..140 occurring 3+ consecutive times at the tail
+    stripped = window.rstrip()
+    sn = len(stripped)
+    if sn >= 18:
+        max_pat = min(140, sn // 3)
+        for pat_len in range(6, max_pat + 1):
+            unit = stripped[sn - pat_len :]
+            if not unit.strip():
+                continue
+            pos = sn - pat_len
+            repeats = 1
+            while repeats < 3 and pos >= pat_len:
+                prev_end = pos
+                while prev_end > 0 and stripped[prev_end - 1].isspace():
+                    prev_end -= 1
+                if prev_end < pat_len:
+                    break
+                if stripped[prev_end - pat_len : prev_end] == unit:
+                    repeats += 1
+                    pos = prev_end - pat_len
+                else:
+                    break
+            if repeats >= 3:
+                return True
+    # 2) Same word repeated 5+ consecutive times at the tail
+    words = window.lower().split()
+    if len(words) >= 5:
+        last_w = words[-1]
+        if 2 <= len(last_w) <= 24 and all(w == last_w for w in words[-5:]):
+            return True
+    return False
+
+
 def _guard_repetition_stream(token_iter: Iterator[str]) -> Iterator[str]:
     """Stop degenerate LLM word/phrase repetition loops in real time."""
     accumulated = ""
-    tail_loop_re = re.compile(r"(.{6,140}?)(?:\s*\1){2,}$", re.DOTALL)
-    word_loop_re = re.compile(r"(?:\b(\S{2,24})\b(?:\s+\1\b){4,})$", re.IGNORECASE)
+    emitted_chars = 0
 
     for raw_delta in token_iter:
         if not raw_delta:
             continue
+        emitted_chars += len(raw_delta)
+        if emitted_chars > _MAX_STREAM_CHARS:
+            break
         candidate = accumulated + raw_delta
         window = candidate[-600:]
-        if len(window) >= 24 and (tail_loop_re.search(window) or word_loop_re.search(window)):
+        if _has_tail_repetition(window):
             # Degenerate repetition detected — stop emitting further repeated tokens
             break
         accumulated = candidate[-1200:]
@@ -115,28 +158,28 @@ def _trim_messages_to_budget(
     messages: list[dict[str, str]],
     max_total_chars: int = MAX_TOTAL_PROMPT_CHARS,
 ) -> list[dict[str, str]]:
-    """Ensure total prompt characters never overflow num_ctx or burn runaway tokens."""
+    """Ensure total prompt characters never overflow num_ctx while preserving document excerpt."""
     if not messages:
         return []
     out = [{"role": m["role"], "content": str(m.get("content") or "")} for m in messages]
     total = sum(len(m["content"]) for m in out)
     if total <= max_total_chars:
         return out
-    # Drop oldest middle history turns first (keep system[0] and latest user[-1])
-    while total > max_total_chars and len(out) > 2:
-        drop_idx = 1 if len(out) <= 4 else 3
-        if drop_idx >= len(out) - 1:
-            drop_idx = 1
-        removed = out.pop(drop_idx)
+    has_excerpt = len(out) >= 2 and "<document_excerpt>" in out[1]["content"]
+    # Keep system[0], document_excerpt[1] (if present), and latest user[-1]
+    protected_prefix = 2 if has_excerpt else 1
+    while total > max_total_chars and len(out) > protected_prefix + 1:
+        removed = out.pop(protected_prefix)
         total -= len(removed["content"])
-    # If still over budget (e.g. huge excerpt), trim the largest non-system message
+    # If still over budget (e.g. huge excerpt), trim the excerpt or latest user message safely
     if total > max_total_chars and len(out) >= 2:
         excess = total - max_total_chars
-        target_idx = 1 if len(out) > 2 else len(out) - 1
+        target_idx = 1 if has_excerpt else (len(out) - 1)
         cur = out[target_idx]["content"]
-        keep = max(400, len(cur) - excess - 24)
+        suffix = "\n...[đã rút gọn]\n</document_excerpt>" if has_excerpt else "\n...[đã rút gọn]"
+        keep = max(400, len(cur) - excess - len(suffix) - 4)
         if keep < len(cur):
-            out[target_idx]["content"] = cur[:keep] + "\n...[đã rút gọn]"
+            out[target_idx]["content"] = cur[:keep] + suffix
     return out
 
 _STOPWORDS_VI_EN = frozenset(
@@ -270,12 +313,30 @@ def _ocr_image_bytes(img_bytes: bytes, lang: str = "vie") -> str:
         return ""
 
 
+_MAX_OOXML_TOTAL_UNCOMPRESSED = 25 * 1024 * 1024  # 25 MB cumulative ZIP-bomb cap
+
+
+def _read_zip_member_capped(
+    zf: Any, member_name: str, max_entry_bytes: int, remaining_budget: int
+) -> tuple[bytes | None, int]:
+    """Stream-read a ZIP entry with strict per-entry and cumulative uncompressed caps."""
+    cap = min(max_entry_bytes, remaining_budget)
+    if cap <= 0:
+        return None, 0
+    with zf.open(member_name, "r") as stream:
+        data = stream.read(cap + 1)
+    if len(data) > cap:
+        return None, max(0, remaining_budget - cap)
+    return data, max(0, remaining_budget - len(data))
+
+
 def _extract_pptx_pages(file_path: Path) -> list[PageChunk]:
     """Zero-dependency OOXML PowerPoint (.pptx) text extractor (1 slide = 1 page)."""
     import xml.etree.ElementTree as ET
     import zipfile
 
     pages: list[PageChunk] = []
+    budget = _MAX_OOXML_TOTAL_UNCOMPRESSED
     try:
         with zipfile.ZipFile(str(file_path), "r") as zf:
             slide_names = [
@@ -283,8 +344,10 @@ def _extract_pptx_pages(file_path: Path) -> list[PageChunk]:
             ]
             slide_names.sort(key=lambda s: int(re.search(r"(\d+)\.xml$", s).group(1)))  # type: ignore[union-attr]
             for idx, sname in enumerate(slide_names[:MAX_PAGES_INDEXED], start=1):
-                xml_bytes = zf.read(sname)
-                if len(xml_bytes) > 5 * 1024 * 1024:
+                if budget <= 0:
+                    break
+                xml_bytes, budget = _read_zip_member_capped(zf, sname, 5 * 1024 * 1024, budget)
+                if xml_bytes is None:
                     continue
                 root = ET.fromstring(xml_bytes)
                 lines: list[str] = []
@@ -311,12 +374,15 @@ def _extract_xlsx_pages(file_path: Path) -> list[PageChunk]:
     import zipfile
 
     pages: list[PageChunk] = []
+    budget = _MAX_OOXML_TOTAL_UNCOMPRESSED
     try:
         with zipfile.ZipFile(str(file_path), "r") as zf:
             shared: list[str] = []
             if "xl/sharedStrings.xml" in zf.namelist():
-                ss_bytes = zf.read("xl/sharedStrings.xml")
-                if len(ss_bytes) <= 10 * 1024 * 1024:
+                ss_bytes, budget = _read_zip_member_capped(
+                    zf, "xl/sharedStrings.xml", 10 * 1024 * 1024, budget
+                )
+                if ss_bytes is not None:
                     ss_root = ET.fromstring(ss_bytes)
                     for si in ss_root.iter():
                         if si.tag.endswith("}si"):
@@ -329,8 +395,10 @@ def _extract_xlsx_pages(file_path: Path) -> list[PageChunk]:
             ]
             sheet_names.sort(key=lambda s: int(re.search(r"(\d+)\.xml$", s).group(1)))  # type: ignore[union-attr]
             for idx, sh in enumerate(sheet_names[:MAX_PAGES_INDEXED], start=1):
-                sh_bytes = zf.read(sh)
-                if len(sh_bytes) > 8 * 1024 * 1024:
+                if budget <= 0:
+                    break
+                sh_bytes, budget = _read_zip_member_capped(zf, sh, 8 * 1024 * 1024, budget)
+                if sh_bytes is None:
                     continue
                 sh_root = ET.fromstring(sh_bytes)
                 row_lines: list[str] = []
@@ -566,15 +634,45 @@ def select_relevant_pages(
     return [pg for _, _, pg in top]
 
 
+_OLLAMA_PROBE_LOCK = threading.Lock()
+_OLLAMA_PROBE_CACHE: dict[str, Any] = {
+    "fn_id": 0,
+    "base_url": "",
+    "expires": 0.0,
+    "running": False,
+    "models": [],
+}
+
+
 def detect_chat_backend() -> dict[str, Any]:
-    """Inspect available local Ollama models and OpenAI key without failing."""
+    """Inspect available local Ollama models (15s TTL cache) and OpenAI key without failing."""
+    now = time.monotonic()
+    fn_id = id(list_local_models)
     ollama_models: list[str] = []
     ollama_running = False
-    try:
-        ollama_models = list_local_models()
-        ollama_running = True
-    except Exception:
-        ollama_running = False
+    with _OLLAMA_PROBE_LOCK:
+        cache_hit = (
+            _OLLAMA_PROBE_CACHE["fn_id"] == fn_id
+            and _OLLAMA_PROBE_CACHE["base_url"] == OLLAMA_BASE_URL
+            and now < _OLLAMA_PROBE_CACHE["expires"]
+        )
+        if cache_hit:
+            ollama_running = bool(_OLLAMA_PROBE_CACHE["running"])
+            ollama_models = list(_OLLAMA_PROBE_CACHE["models"])
+
+    if not cache_hit:
+        try:
+            ollama_models = list_local_models()
+            ollama_running = True
+        except Exception:
+            ollama_running = False
+            ollama_models = []
+        with _OLLAMA_PROBE_LOCK:
+            _OLLAMA_PROBE_CACHE["fn_id"] = fn_id
+            _OLLAMA_PROBE_CACHE["base_url"] = OLLAMA_BASE_URL
+            _OLLAMA_PROBE_CACHE["expires"] = now + 15.0
+            _OLLAMA_PROBE_CACHE["running"] = ollama_running
+            _OLLAMA_PROBE_CACHE["models"] = list(ollama_models)
 
     preferred_ollama = ""
     if ollama_models:
@@ -766,6 +864,37 @@ class _RejectRedirects(urllib.request.HTTPRedirectHandler):
         )
 
 
+def _assert_safe_cloud_ai_url(url: str) -> None:
+    """Defense-in-depth SSRF validation before sending Cloud AI HTTP requests."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlparse
+
+    parsed = urlparse((url or "").strip())
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if parsed.scheme != "https" or not host or parsed.username or parsed.password:
+        raise RuntimeError("Địa chỉ API Cloud AI không hợp lệ (chỉ chấp nhận https:// công khai).")
+    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local") or host.endswith(".internal"):
+        raise RuntimeError("Từ chối kết nối Cloud AI tới địa chỉ nội bộ.")
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        ip_check = getattr(ip_obj, "ipv4_mapped", None) or ip_obj
+        if not ip_check.is_global:
+            raise RuntimeError("Từ chối kết nối Cloud AI tới địa chỉ IP nội bộ.")
+        return
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+        for _fam, _t, _p, _cn, sockaddr in infos:
+            ip_obj = ipaddress.ip_address(sockaddr[0])
+            ip_check = getattr(ip_obj, "ipv4_mapped", None) or ip_obj
+            if not ip_check.is_global:
+                raise RuntimeError("Địa chỉ Cloud AI phân giải sang IP nội bộ và đã bị chặn.")
+    except socket.gaierror:
+        pass
+
+
 def _stream_ollama(
     model: str, messages: list[dict[str, str]], timeout: float = 25.0
 ) -> Iterator[str]:
@@ -795,8 +924,11 @@ def _stream_ollama(
         method="POST",
     )
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RejectRedirects())
+    deadline = time.monotonic() + min(90.0, max(timeout, 30.0))
     with opener.open(req, timeout=timeout) as resp:
         for raw_line in resp:
+            if time.monotonic() > deadline:
+                break
             line = raw_line.decode("utf-8", errors="replace").strip()
             if not line:
                 continue
@@ -826,6 +958,7 @@ def _stream_openai(
     api_key, chat_url, effective_model = _get_effective_cloud_ai()
     if not api_key:
         raise RuntimeError("Chưa cấu hình API Key cho Trợ lý AI trên máy chủ.")
+    _assert_safe_cloud_ai_url(chat_url)
     use_model = (model or "").strip() or effective_model
     trimmed = _trim_messages_to_budget(messages)
     req_body: dict[str, Any] = {
@@ -853,9 +986,12 @@ def _stream_openai(
         },
         method="POST",
     )
-    opener = urllib.request.build_opener(_RejectRedirects())
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RejectRedirects())
+    deadline = time.monotonic() + min(90.0, max(timeout, 30.0))
     with opener.open(req, timeout=timeout) as resp:
         for raw_line in resp:
+            if time.monotonic() > deadline:
+                break
             line = raw_line.decode("utf-8", errors="replace").strip()
             if not line.startswith("data:"):
                 continue
@@ -889,6 +1025,7 @@ def test_cloud_ai_connection(
         chat_url = raw_base
     else:
         chat_url = f"{raw_base}/chat/completions"
+    _assert_safe_cloud_ai_url(chat_url)
     use_model = (model or "").strip() or DEFAULT_OPENAI_MODEL
     payload = json.dumps(
         {
@@ -909,15 +1046,15 @@ def test_cloud_ai_connection(
         },
         method="POST",
     )
-    opener = urllib.request.build_opener(_RejectRedirects())
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RejectRedirects())
     try:
         with opener.open(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
+            raw = resp.read(512 * 1024).decode("utf-8", errors="replace")
             data = json.loads(raw)
     except urllib.error.HTTPError as exc:
         detail = ""
         try:
-            detail = exc.read().decode("utf-8", errors="replace")[:200]
+            detail = exc.read(512).decode("utf-8", errors="replace")[:200]
         except Exception:
             pass
         raise RuntimeError(f"Máy chủ AI trả lỗi HTTP {exc.code}: {detail or exc.reason}") from exc

@@ -448,175 +448,186 @@ def convert_batch(
             unlock_pdf,
         )
 
-        if job.pdf_operation == "merge_pdf" and sources:
-            out_dir = source_output_dir(job.staging_dir, "merged-pdf")
-            for s in sources:
-                s.status = SourceStatus.CONVERTING
-            try:
-                res = merge_pdfs(
-                    [s.source_location for s in sources if s.source_location is not None],
-                    out_dir / "result.pdf",
-                    suggested_name=job.merged_pdf_name or "PDF-gop.pdf",
-                )
-                job.outputs.append(
-                    OutputPdf(
-                        output_id=uuid4().hex,
-                        source_id=sources[0].source_id,
-                        source_ids=[s.source_id for s in sources],
-                        proposed_name=res.suggested_name,
-                        final_name=res.suggested_name,
-                        staging_path=res.path,
-                        page_count=res.page_count,
-                        searchable_text=None,
-                        status=OutputStatus.STAGED,
-                        conversion_mode="merge_pdf",
-                        detail_label=res.detail_label,
-                    )
-                )
-                for idx, s in enumerate(sources, start=1):
-                    s.status = SourceStatus.CONVERTED
-                    if progress_callback:
-                        progress_callback(idx, total, s)
-            except Exception as exc:
-                for idx, s in enumerate(sources, start=1):
-                    _record_source_exception(s, exc)
-                    if progress_callback:
-                        progress_callback(idx, total, s)
-        else:
-            for completed, source in enumerate(sources, start=1):
-                if _is_cancelled():
-                    job.state = BatchState.CANCELLED
-                    return job
-                job.current_source_id = source.source_id
-                source.status = SourceStatus.CONVERTING
+        try:
+            if job.pdf_operation == "merge_pdf" and sources:
+                out_dir = source_output_dir(job.staging_dir, "merged-pdf")
+                for s in sources:
+                    s.status = SourceStatus.CONVERTING
                 try:
-                    if source.source_location is None:
-                        raise ConversionError("Không tìm thấy tệp nguồn trong vùng tạm.")
-                    out_dir = source_output_dir(job.staging_dir, source.source_id)
-                    from .naming import _clean_stem
-
-                    stem = _clean_stem(Path(source.original_name).stem or "tai-lieu")
-                    if job.pdf_operation == "compress_pdf":
-                        res = compress_pdf(
-                            source.source_location,
-                            out_dir / "result.pdf",
-                            level=job.compress_level,
-                            suggested_name=f"{stem}-nen.pdf",
+                    res = merge_pdfs(
+                        [s.source_location for s in sources if s.source_location is not None],
+                        out_dir / "result.pdf",
+                        suggested_name=job.merged_pdf_name or "PDF-gop.pdf",
+                    )
+                    job.outputs.append(
+                        OutputPdf(
+                            output_id=uuid4().hex,
+                            source_id=sources[0].source_id,
+                            source_ids=[s.source_id for s in sources],
+                            proposed_name=res.suggested_name,
+                            final_name=res.suggested_name,
+                            staging_path=res.path,
+                            page_count=res.page_count,
+                            searchable_text=None,
+                            status=OutputStatus.STAGED,
+                            conversion_mode="merge_pdf",
+                            detail_label=res.detail_label,
                         )
-                        items = [res]
-                    elif job.pdf_operation == "split_pdf":
-                        parsed_plan = None
-                        if job.page_plan_json:
-                            try:
-                                cand_plan = _json.loads(job.page_plan_json)
-                                if isinstance(cand_plan, list) and cand_plan:
-                                    parsed_plan = cand_plan
-                            except Exception:
-                                parsed_plan = None
-                        items = split_or_rotate_pdf(
-                            source.source_location,
-                            out_dir,
-                            page_ranges=job.page_ranges,
-                            rotation=job.rotation,
-                            split_each_page=job.split_each_page,
-                            page_plan=parsed_plan,
-                            base_stem=stem,
-                        )
-                    elif job.pdf_operation == "protect_pdf":
-                        items = [
-                            protect_pdf(
-                                source.source_location,
-                                out_dir / "protected.pdf",
-                                password=job.pdf_password,
-                                suggested_name=f"{stem}-khoa.pdf",
-                            )
-                        ]
-                    elif job.pdf_operation == "unlock_pdf":
-                        items = [
-                            unlock_pdf(
-                                source.source_location,
-                                out_dir / "unlocked.pdf",
-                                password=job.pdf_password,
-                                suggested_name=f"{stem}-mo-khoa.pdf",
-                            )
-                        ]
-                    elif job.pdf_operation == "watermark_pdf":
-                        items = [
-                            stamp_pdf(
-                                source.source_location,
-                                out_dir / "stamped.pdf",
-                                watermark_text=job.watermark_text,
-                                add_page_numbers=job.add_page_numbers,
-                                suggested_name=f"{stem}-dong-dau.pdf",
-                            )
-                        ]
-                    elif job.pdf_operation == "sign_pdf":
-                        raw_sig = job.signature_data or ""
-                        if "," in raw_sig and raw_sig.lower().startswith("data:"):
-                            raw_sig = raw_sig.split(",", 1)[1]
-                        try:
-                            sig_bytes = base64.b64decode(raw_sig, validate=False) if raw_sig else b""
-                        except Exception:
-                            sig_bytes = b""
-                        items = [
-                            sign_pdf(
-                                source.source_location,
-                                out_dir / "signed.pdf",
-                                signature_png_bytes=sig_bytes,
-                                page_target=job.sign_page,
-                                position=job.sign_position,
-                                scale_pct=job.sign_scale,
-                                suggested_name=f"{stem}-da-ky.pdf",
-                            )
-                        ]
-                    elif job.pdf_operation == "pdf_to_xlsx":
-                        items = [
-                            pdf_to_xlsx(
-                                source.source_location,
-                                out_dir / "extracted.xlsx",
-                                suggested_name=f"{stem}.xlsx",
-                            )
-                        ]
-                    else:
-                        items = pdf_to_images(
-                            source.source_location,
-                            out_dir,
-                            image_format=job.image_format,
-                            base_stem=stem,
-                        )
-                    for item in items:
-                        existing_lower = {o.final_name.casefold() for o in job.outputs}
-                        cand_name = item.suggested_name
-                        if cand_name.casefold() in existing_lower:
-                            ext_part = Path(cand_name).suffix
-                            stem_part = cand_name[: -len(ext_part)] if ext_part else cand_name
-                            serial = 1
-                            while f"{stem_part} ({serial}){ext_part}".casefold() in existing_lower:
-                                serial += 1
-                            cand_name = f"{stem_part} ({serial}){ext_part}"
-                        job.outputs.append(
-                            OutputPdf(
-                                output_id=uuid4().hex,
-                                source_id=source.source_id,
-                                source_ids=[source.source_id],
-                                proposed_name=cand_name,
-                                final_name=cand_name,
-                                staging_path=item.path,
-                                page_count=item.page_count,
-                                searchable_text=None,
-                                status=OutputStatus.STAGED,
-                                conversion_mode=job.pdf_operation,
-                                detail_label=item.detail_label,
-                            )
-                        )
-                    source.status = SourceStatus.CONVERTED
+                    )
+                    for idx, s in enumerate(sources, start=1):
+                        s.status = SourceStatus.CONVERTED
+                        if progress_callback:
+                            progress_callback(idx, total, s)
                 except Exception as exc:
-                    _record_source_exception(source, exc)
-                if progress_callback:
-                    progress_callback(completed, total, source)
-        job.current_source_id = None
-        job.pdf_password = ""
-        job.signature_data = ""
+                    for idx, s in enumerate(sources, start=1):
+                        _record_source_exception(s, exc)
+                        if progress_callback:
+                            progress_callback(idx, total, s)
+            else:
+                for completed, source in enumerate(sources, start=1):
+                    if _is_cancelled():
+                        job.state = BatchState.CANCELLED
+                        return job
+                    job.current_source_id = source.source_id
+                    source.status = SourceStatus.CONVERTING
+                    try:
+                        if source.source_location is None:
+                            raise ConversionError("Không tìm thấy tệp nguồn trong vùng tạm.")
+                        out_dir = source_output_dir(job.staging_dir, source.source_id)
+                        from .naming import _clean_stem
+
+                        stem = _clean_stem(Path(source.original_name).stem or "tai-lieu")
+                        if job.pdf_operation == "compress_pdf":
+                            res = compress_pdf(
+                                source.source_location,
+                                out_dir / "result.pdf",
+                                level=job.compress_level,
+                                suggested_name=f"{stem}-nen.pdf",
+                            )
+                            items = [res]
+                        elif job.pdf_operation == "split_pdf":
+                            parsed_plan = None
+                            if job.page_plan_json and job.page_plan_json.strip():
+                                try:
+                                    cand_plan = _json.loads(job.page_plan_json)
+                                except Exception as exc:
+                                    raise ConversionError(
+                                        "Danh sách sắp xếp trang trực quan không hợp lệ. Vui lòng thử lại."
+                                    ) from exc
+                                if not isinstance(cand_plan, list) or not cand_plan:
+                                    raise ConversionError(
+                                        "Bạn cần giữ lại ít nhất 1 trang PDF trước khi xuất."
+                                    )
+                                parsed_plan = cand_plan
+                            items = split_or_rotate_pdf(
+                                source.source_location,
+                                out_dir,
+                                page_ranges=job.page_ranges,
+                                rotation=job.rotation,
+                                split_each_page=job.split_each_page,
+                                page_plan=parsed_plan,
+                                base_stem=stem,
+                            )
+                        elif job.pdf_operation == "protect_pdf":
+                            items = [
+                                protect_pdf(
+                                    source.source_location,
+                                    out_dir / "protected.pdf",
+                                    password=job.pdf_password,
+                                    suggested_name=f"{stem}-khoa.pdf",
+                                )
+                            ]
+                        elif job.pdf_operation == "unlock_pdf":
+                            items = [
+                                unlock_pdf(
+                                    source.source_location,
+                                    out_dir / "unlocked.pdf",
+                                    password=job.pdf_password,
+                                    suggested_name=f"{stem}-mo-khoa.pdf",
+                                )
+                            ]
+                        elif job.pdf_operation == "watermark_pdf":
+                            items = [
+                                stamp_pdf(
+                                    source.source_location,
+                                    out_dir / "stamped.pdf",
+                                    watermark_text=job.watermark_text,
+                                    add_page_numbers=job.add_page_numbers,
+                                    suggested_name=f"{stem}-dong-dau.pdf",
+                                )
+                            ]
+                        elif job.pdf_operation == "sign_pdf":
+                            raw_sig = (job.signature_data or "").strip()
+                            if "," in raw_sig and raw_sig.lower().startswith("data:"):
+                                raw_sig = raw_sig.split(",", 1)[1]
+                            raw_sig = "".join(raw_sig.split())
+                            if len(raw_sig) > 5_400_000:
+                                raise ConversionError("Ảnh chữ ký vượt quá giới hạn 4 MB.")
+                            try:
+                                sig_bytes = base64.b64decode(raw_sig, validate=True) if raw_sig else b""
+                            except Exception as exc:
+                                raise ConversionError("Dữ liệu ảnh chữ ký không hợp lệ.") from exc
+                            items = [
+                                sign_pdf(
+                                    source.source_location,
+                                    out_dir / "signed.pdf",
+                                    signature_png_bytes=sig_bytes,
+                                    page_target=job.sign_page,
+                                    position=job.sign_position,
+                                    scale_pct=job.sign_scale,
+                                    suggested_name=f"{stem}-da-ky.pdf",
+                                )
+                            ]
+                        elif job.pdf_operation == "pdf_to_xlsx":
+                            items = [
+                                pdf_to_xlsx(
+                                    source.source_location,
+                                    out_dir / "extracted.xlsx",
+                                    suggested_name=f"{stem}.xlsx",
+                                )
+                            ]
+                        else:
+                            items = pdf_to_images(
+                                source.source_location,
+                                out_dir,
+                                image_format=job.image_format,
+                                base_stem=stem,
+                            )
+                        for item in items:
+                            existing_lower = {o.final_name.casefold() for o in job.outputs}
+                            cand_name = item.suggested_name
+                            if cand_name.casefold() in existing_lower:
+                                ext_part = Path(cand_name).suffix
+                                stem_part = cand_name[: -len(ext_part)] if ext_part else cand_name
+                                serial = 1
+                                while f"{stem_part} ({serial}){ext_part}".casefold() in existing_lower:
+                                    serial += 1
+                                cand_name = f"{stem_part} ({serial}){ext_part}"
+                            job.outputs.append(
+                                OutputPdf(
+                                    output_id=uuid4().hex,
+                                    source_id=source.source_id,
+                                    source_ids=[source.source_id],
+                                    proposed_name=cand_name,
+                                    final_name=cand_name,
+                                    staging_path=item.path,
+                                    page_count=item.page_count,
+                                    searchable_text=None,
+                                    status=OutputStatus.STAGED,
+                                    conversion_mode=job.pdf_operation,
+                                    detail_label=item.detail_label,
+                                    preview_blocks=item.preview_blocks,
+                                )
+                            )
+                        source.status = SourceStatus.CONVERTED
+                    except Exception as exc:
+                        _record_source_exception(source, exc)
+                    if progress_callback:
+                        progress_callback(completed, total, source)
+        finally:
+            job.current_source_id = None
+            job.pdf_password = ""
+            job.signature_data = ""
         job.state = BatchState.CANCELLED if _is_cancelled() else BatchState.REVIEW
         return job
 
@@ -966,4 +977,17 @@ def create_retry_batch(
             previous_job.merged_pdf_name if merged_pdf_name is None else merged_pdf_name
         ),
         target_format=previous_job.target_format,
+        word_mode=previous_job.word_mode,
+        pdf_operation=previous_job.pdf_operation,
+        compress_level=previous_job.compress_level,
+        page_ranges=previous_job.page_ranges,
+        rotation=previous_job.rotation,
+        split_each_page=previous_job.split_each_page,
+        page_plan_json=previous_job.page_plan_json,
+        image_format=previous_job.image_format,
+        watermark_text=previous_job.watermark_text,
+        add_page_numbers=previous_job.add_page_numbers,
+        sign_page=previous_job.sign_page,
+        sign_position=previous_job.sign_position,
+        sign_scale=previous_job.sign_scale,
     )

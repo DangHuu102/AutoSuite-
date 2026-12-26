@@ -11,7 +11,13 @@ from pathlib import Path
 from typing import BinaryIO
 from uuid import uuid4
 
-from .naming import normalize_docx_name, normalize_pdf_name, safe_source_filename
+from .naming import (
+    normalize_docx_name,
+    normalize_image_name,
+    normalize_pdf_name,
+    normalize_xlsx_name,
+    safe_source_filename,
+)
 from .models import OutputPdf, OutputStatus
 
 STAGING_ROOT = Path(tempfile.gettempdir()) / "officeflow-staging"
@@ -177,11 +183,16 @@ def commit_staged_pdf(output: OutputPdf, destination: Path, final_name: str) -> 
     destination_dir = destination.resolve(strict=True)
     if not destination_dir.is_dir():
         raise NotADirectoryError("Thư mục đích không hợp lệ.")
-    is_docx = (
-        final_name.strip().casefold().endswith(".docx")
-        or output.staging_path.suffix.casefold() == ".docx"
-    )
-    safe_name = normalize_docx_name(final_name) if is_docx else normalize_pdf_name(final_name)
+    staged_ext = output.staging_path.suffix.casefold()
+    lower_final = final_name.strip().casefold()
+    if staged_ext == ".docx" or lower_final.endswith(".docx"):
+        safe_name = normalize_docx_name(final_name)
+    elif staged_ext == ".xlsx" or lower_final.endswith(".xlsx"):
+        safe_name = normalize_xlsx_name(final_name)
+    elif staged_ext in {".png", ".jpg", ".jpeg", ".webp"}:
+        safe_name = normalize_image_name(final_name, fallback_ext=staged_ext)
+    else:
+        safe_name = normalize_pdf_name(final_name)
     final_path = destination_dir / safe_name
     temp_path: Path | None = None
     try:

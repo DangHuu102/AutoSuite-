@@ -251,29 +251,42 @@ def _normalize_pil_frame(
     source_image = ImageOps.exif_transpose(raw_frame)
     source_image.load()
 
-    if (
-        isinstance(raw_dpi, tuple)
-        and len(raw_dpi) == 2
-        and all(isinstance(v, (int, float)) and v > 10 for v in raw_dpi)
-    ):
-        dx, dy = float(raw_dpi[0]), float(raw_dpi[1])
-        if abs(dx - dy) / max(dx, dy) > 0.05:
-            new_h = max(1, int(round(source_image.height * (dx / dy))))
-            source_image = source_image.resize((source_image.width, new_h), Image.Resampling.LANCZOS)
+    if isinstance(raw_dpi, tuple) and len(raw_dpi) == 2:
+        try:
+            import math as _math
+
+            dx, dy = float(raw_dpi[0]), float(raw_dpi[1])
+            if _math.isfinite(dx) and _math.isfinite(dy) and dx > 10.0 and dy > 10.0:
+                if abs(dx - dy) / max(dx, dy) > 0.05:
+                    ratio = max(0.25, min(4.0, dx / dy))
+                    new_h = max(1, int(round(source_image.height * ratio)))
+                    if source_image.width * new_h <= _SAFE_MAX_IMAGE_PIXELS:
+                        resized = source_image.resize((source_image.width, new_h), Image.Resampling.LANCZOS)
+                        source_image.close()
+                        source_image = resized
+        except (TypeError, ValueError, ZeroDivisionError):
+            pass
 
     if source_image.mode.startswith("I") or source_image.mode == "F":
         try:
             import numpy as np
 
             arr = np.asarray(source_image, dtype=np.float32)
+            arr = np.nan_to_num(arr, nan=0.0, posinf=255.0, neginf=0.0)
             lo, hi = float(arr.min()), float(arr.max())
             if hi > lo:
                 arr = (arr - lo) * (255.0 / (hi - lo))
             else:
-                arr = np.full_like(arr, 255.0)
+                fill_val = 255.0 if lo > 0 else 0.0
+                arr = np.full_like(arr, fill_val)
             normalized_image = Image.fromarray(arr.astype("uint8"), mode="L").convert("RGB")
         except Exception:
-            normalized_image = source_image.point(lambda x: x * (1.0 / 256.0)).convert("RGB")
+            try:
+                gray = source_image.convert("I").point(lambda x: max(0, min(255, int(x / 256))))
+                normalized_image = gray.convert("L").convert("RGB")
+                gray.close()
+            except Exception:
+                normalized_image = source_image.convert("L").convert("RGB")
     elif "A" in source_image.getbands() or "transparency" in source_image.info:
         rgba = source_image.convert("RGBA")
         flattened = Image.new("RGB", rgba.size, "white")
@@ -316,11 +329,15 @@ def _normalize_image_pages_to_pngs(
 ) -> list[tuple[Path, bool, bool]]:
     """Normalize single or multi-frame scan images (including HEIC & multi-page TIFF) into PNG pages."""
     if source_path.suffix.casefold() in {".heic", ".heif"}:
-        ensure_heif_support()
+        if not ensure_heif_support():
+            raise ConversionError(
+                "Máy chủ chưa cài bộ giải mã HEIC/HEIF (pillow-heif). Hãy chuyển ảnh sang JPG/PNG trước khi tải lên.",
+                IssueCode.UNSUPPORTED_TYPE,
+            )
     results: list[tuple[Path, bool, bool]] = []
     try:
         with Image.open(source_path) as raw_image:
-            raw_dpi = raw_image.info.get("dpi")
+            base_dpi = raw_image.info.get("dpi")
             frames = ImageSequence.Iterator(raw_image)
             for idx, frame in enumerate(frames, start=1):
                 if idx > _MAX_TIFF_FRAMES:
@@ -333,10 +350,11 @@ def _normalize_image_pages_to_pngs(
                         "Ảnh có độ phân giải quá lớn (> 60 megapixel). Hãy giảm kích thước ảnh trước khi OCR.",
                         IssueCode.UNREADABLE,
                     )
+                frame_dpi = frame.info.get("dpi") or base_dpi
                 dest_png = work_dir / f"{prefix}-f{idx:04d}.png"
                 copied = frame.copy()
                 try:
-                    results.append(_normalize_pil_frame(copied, raw_dpi, dest_png))
+                    results.append(_normalize_pil_frame(copied, frame_dpi, dest_png))
                 finally:
                     try:
                         copied.close()
@@ -402,12 +420,16 @@ def _images_to_clean_a4_pdf(items: Sequence[tuple[Path, bool]], dest_pdf: Path) 
                 pad = 50
                 with Image.open(png_path) as im:
                     rgb = im.convert("RGB")
-                    rgb.thumbnail((canvas_w - 2 * pad, canvas_h - 2 * pad), Image.Resampling.LANCZOS)
                     canvas = Image.new("RGB", (canvas_w, canvas_h), "white")
-                    ox = (canvas_w - rgb.width) // 2
-                    oy = (canvas_h - rgb.height) // 2
-                    canvas.paste(rgb, (ox, oy))
-                    canvas.save(page_pdf, "PDF", resolution=200.0)
+                    try:
+                        rgb.thumbnail((canvas_w - 2 * pad, canvas_h - 2 * pad), Image.Resampling.LANCZOS)
+                        ox = (canvas_w - rgb.width) // 2
+                        oy = (canvas_h - rgb.height) // 2
+                        canvas.paste(rgb, (ox, oy))
+                        canvas.save(page_pdf, "PDF", resolution=200.0)
+                    finally:
+                        canvas.close()
+                        rgb.close()
             writer.append(str(page_pdf))
 
     with dest_pdf.open("wb") as out_handle:
@@ -738,6 +760,7 @@ class OCRProcessor:
             if path.suffix.casefold() not in IMAGE_EXTENSIONS:
                 raise ConversionError("OCR ghép ảnh chỉ nhận các định dạng ảnh scan.", IssueCode.UNSUPPORTED_TYPE)
 
+        self._ensure_requested_languages_installed(language)
         if len(image_paths) == 1:
             return self.process(image_paths[0], output_path, language, cancel_event=cancel_event)
 

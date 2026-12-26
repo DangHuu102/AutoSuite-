@@ -101,6 +101,38 @@ def resolve_smtp_config(repo: Any | None = None, decryptor: Any | None = None) -
     )
 
 
+def _format_from_header(config: SmtpConfig) -> str:
+    from email.utils import formataddr
+
+    clean_name = "".join(ch for ch in (config.from_name or "AutoSuite") if ch not in ("\r", "\n")).strip()
+    clean_user = "".join(ch for ch in (config.username or "") if ch not in ("\r", "\n")).strip()
+    return formataddr((clean_name or "AutoSuite", clean_user))
+
+
+def _assert_safe_smtp_host(host: str) -> None:
+    import ipaddress
+
+    clean = (host or "").strip().rstrip(".").lower()
+    if not clean or clean in {"localhost", "ip6-localhost", "metadata.google.internal"} or clean.endswith(".local"):
+        raise MailDeliveryError("Máy chủ SMTP không hợp lệ (không chấp nhận địa chỉ nội bộ/localhost).")
+    try:
+        infos = socket.getaddrinfo(clean, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return
+    for info in infos:
+        raw_ip = info[4][0].split("%", 1)[0]
+        try:
+            ip = ipaddress.ip_address(raw_ip)
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+                ip = ip.ipv4_mapped
+            if not ip.is_global:
+                raise MailDeliveryError(
+                    "Máy chủ SMTP phân giải về địa chỉ IP nội bộ/riêng tư và đã bị chặn vì lý do bảo mật."
+                )
+        except ValueError:
+            continue
+
+
 def _send_message(config: SmtpConfig, msg: EmailMessage, timeout: float = 15.0) -> None:
     if not config.configured:
         raise MailDeliveryError(
@@ -108,6 +140,7 @@ def _send_message(config: SmtpConfig, msg: EmailMessage, timeout: float = 15.0) 
             "Quản trị viên hãy vào mục Quản trị → Cấu hình Gmail gửi OTP để thiết lập."
         )
 
+    _assert_safe_smtp_host(config.host)
     ssl_ctx = ssl.create_default_context()
     try:
         if config.port == 465:
@@ -117,11 +150,16 @@ def _send_message(config: SmtpConfig, msg: EmailMessage, timeout: float = 15.0) 
         else:
             with smtplib.SMTP(config.host, config.port, timeout=timeout) as srv:
                 srv.ehlo()
-                if srv.has_extn("starttls"):
-                    srv.starttls(context=ssl_ctx)
-                    srv.ehlo()
+                if not srv.has_extn("starttls"):
+                    raise MailDeliveryError(
+                        "Máy chủ SMTP không hỗ trợ mã hóa STARTTLS (từ chối đăng nhập không mã hóa)."
+                    )
+                srv.starttls(context=ssl_ctx)
+                srv.ehlo()
                 srv.login(config.username, config.password)
                 srv.send_message(msg)
+    except MailDeliveryError:
+        raise
     except smtplib.SMTPAuthenticationError as exc:
         raise MailDeliveryError(
             "Sai tài khoản Gmail hoặc Mật khẩu ứng dụng (App Password). "
@@ -133,7 +171,9 @@ def _send_message(config: SmtpConfig, msg: EmailMessage, timeout: float = 15.0) 
             "Hãy kiểm tra mạng internet hoặc cổng SMTP (587 / 465)."
         ) from exc
     except smtplib.SMTPException as exc:
-        raise MailDeliveryError(f"Gửi email thất bại: {exc}") from exc
+        raise MailDeliveryError(
+            "Gửi email thất bại từ máy chủ SMTP. Hãy kiểm tra địa chỉ người nhận và cấu hình gửi thư."
+        ) from exc
 
 
 def _build_otp_message(
@@ -154,8 +194,8 @@ def _build_otp_message(
 
     msg = EmailMessage()
     msg["Subject"] = f"[{code}] {title}"
-    msg["From"] = f"{config.from_name} <{config.username}>"
-    msg["To"] = to_email
+    msg["From"] = _format_from_header(config)
+    msg["To"] = "".join(ch for ch in (to_email or "") if ch not in ("\r", "\n")).strip()
 
     plain_body = (
         f"{title}\n\n"
@@ -206,8 +246,8 @@ def send_otp_email(
 def send_test_email(config: SmtpConfig, to_email: str) -> None:
     msg = EmailMessage()
     msg["Subject"] = "AutoSuite — Kiểm tra kết nối gửi mã OTP thành công"
-    msg["From"] = f"{config.from_name} <{config.username}>"
-    msg["To"] = to_email
+    msg["From"] = _format_from_header(config)
+    msg["To"] = "".join(ch for ch in (to_email or "") if ch not in ("\r", "\n")).strip()
     msg.set_content(
         "Xin chúc mừng! Cấu hình Gmail SMTP trên AutoSuite đã hoạt động bình thường.\n"
         "Hệ thống đã sẵn sàng gửi mã xác minh OTP đăng ký và đặt lại mật khẩu cho người dùng."

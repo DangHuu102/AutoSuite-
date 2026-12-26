@@ -1,26 +1,32 @@
-# HANDOFF — AutoSuite / OfficeFlow (`v1.3.0`)
+# HANDOFF — AutoSuite / OfficeFlow (`v1.4.0`)
 
-Cập nhật lần cuối: `2026-12-24`
+Cập nhật lần cuối: `2026-12-26`
 Production URL: `https://autosuite.expsolution.io`
 GitHub Remote: `https://github.com/DangHuu102/AutoSuite-.git` (branch `master`)
 
-## 1. Tổng quan kiến trúc & nâng cấp mới nhất (`v1.3.0`)
+## 1. Tổng quan nâng cấp mới nhất (`v1.4.0`)
 
-1. **Độ tin cậy Backend, Khử Deadlock & Chuẩn hóa Đặc tả gốc (`spec.md` & `contracts/batch-conversion.md`)**:
-   - **Khắc phục lỗi self-deadlock & rò rỉ tệp tạm (`webapp.py`)**: Giải phóng `record.lock` trước khi gọi `_store.pop()` khi hủy lô đang chờ; bổ sung cơ chế atomic reader lease (`acquire_lease`/`release_lease`) đồng bộ trên mọi endpoint tải tệp, xem trước, trích chữ, nối tác vụ, ghép PDF và AI để không bao giờ xóa tệp tạm đang phục vụ và tự dọn ngay khi lease cuối kết thúc.
-   - **Bảo vệ RAM & tiến trình Linux (`converter.py`, `ocr.py`, `pdf_tools.py`, `pdf_to_word.py`, `webapp.py`)**:
-     - Tự dò `tessdata` hệ thống Linux (`/usr/share/tesseract-ocr/{5,4.00,}/tessdata`, `/usr/share/tessdata`) giúp `doctor --strict` và tự xoay trang `--rotate-pages` (OSD) hoạt động đúng trên Ubuntu VPS.
-     - Diệt cả nhóm tiến trình POSIX (`start_new_session` + `os.killpg(..., SIGKILL)`) khi timeout; giữ nguyên tùy chọn loại slide ẩn/ghi chú (`FR-010`) khi thử lại `.pptx`/`.ppt`/`.odp`; giới hạn công việc nặng đồng thời qua `_HEAVY_SEM` (`OFFICEFLOW_HEAVY_CONCURRENCY`, mặc định `1` trên Linux).
-     - Không đột biến `Image.MAX_IMAGE_PIXELS` toàn cục, chặn ảnh bom pixel (60 MP OCR / 25 MP ký tên & chat / 8 MP ảnh Word), giới hạn 50 khung TIFF và 100 trang tách/xuất ảnh; nén mạnh PDF ghi JPEG ra thư mục tạm thay vì giữ trong RAM; chặn `merge_pdfs` lộ tên hex tạm nội bộ; xóa mật khẩu & ảnh chữ ký khỏi bộ nhớ sau xử lý.
-   - **Báo cáo & Đặt tên chuẩn đặc tả (`reporting.py`, `naming.py`, `models.py`, `ai_filter.py`, `doc_chat.py`)**:
-     - Mặc định ngôn ngữ OCR là Tiếng Việt (`vie` theo `FR-015`), bắt tên thiết bị Windows có dấu chấm (`CON.1.pdf`), xuất báo cáo `report.json`/`report.csv` chính xác với `succeeded_count`, nhiều đầu ra/nguồn và tên đã chỉnh sửa; tải ZIP nhiều `.xlsx` dùng tên `AutoSuite-Excel.zip`.
-     - Đồng bộ khóa AI mã hóa từ Admin DB sang cả `doc_chat` và `ai_filter`; ép buộc `cloud_consent=True` (hoặc `OFFICEFLOW_CLOUD_AI_AUTO=1`) trước khi gửi nội dung tệp đính kèm lên AI trực tuyến; bổ sung `"store": False` cho OpenAI API; khắc phục phân tích `X-Forwarded-For` từ phải sang trái và quyền `0o600` cho `.session_secret`.
+1. **Chỉnh sửa chuyên sâu Bộ máy Xử lý Tài liệu (`pdf_tools.py`, `pdf_to_word.py`, `ocr.py`, `converter.py`, `batch.py`, `staging.py`, `naming.py`)**:
+   - **Ký điện tử & Đóng dấu trên trang PDF xoay (`/Rotate 90/180/270`)**: Tự động chuẩn hóa góc xoay qua `_normalize_page_rotation()` trước khi đặt chữ ký/dấu chìm; giữ hướng EXIF cho ảnh chữ ký (`ImageOps.exif_transpose`), tự co cỡ chữ dấu chìm theo đường chéo trang và dò thêm font tiếng Việt Linux (`Noto Sans`, `DejaVu`, `fc-match`).
+   - **PDF → Excel (`.xlsx`) chuẩn số liệu Việt Nam & Xem trước bảng trực tiếp**: Không còn làm sai lệch 1.000× các số có dấu chấm phân tách nghìn kiểu Việt (`"1.500"`, `"25.000"`), lọc sạch ký tự UTF-16 surrogate/control cấm của XML, cắt ô tối đa 32.767 ký tự, xử lý tên sheet an toàn và trả `preview_blocks` cho phép xem trước bảng Excel trực tiếp trên web.
+   - **Bảo toàn dữ liệu & chống lỗi biên**: `commit_staged_pdf` giữ đúng đuôi `.xlsx`/`.docx`/`.png`/`.jpg`; từ chối `page_plan` rỗng/lỗi định dạng thay vì lặng lẽ xuất toàn bộ trang; giữ token ngắn có nghĩa (`50%`, `1/2`, `$5`, `A+`, `N/A`, `#1`) trong OCR; nhận diện PDF scan có watermark 1 từ; bảo toàn khoảng trắng mật khẩu & bookmark/outline khi Khóa/Mở PDF (`writer.append(reader)`); sửa đọc DPI kiểu `IFDRational` của TIFF & ảnh 16-bit đen; sửa khóa `_TEMPLATE_PROFILE_LOCK` khi khởi tạo profile LibreOffice và tránh nhận nhầm lỗi mật khẩu theo tên tệp nguồn.
 
-2. **Nâng cấp toàn diện Giao diện, Dark Mode, Mobile & Khả năng truy cập (`index.html`, `styles.css`, `app.js` — `?v=30`)**:
-   - **Chống chớp sáng & Dark Mode toàn diện**: Thêm `<meta name="color-scheme" content="light dark">` + script chống FOUC; sửa toàn bộ lỗi tương phản trên Dark Mode (bao gồm `#select-preview-output`, `.diag-card`, `.preview-table`, `.stem-input-group`, `.meta-chip`, `.step-pill`, `.btn-outline-cobalt`, `.toast.error`, `.alert-warn`/`.alert-warning`).
-   - **Lô hỗn hợp, Retry tệp lỗi & Trùng tên trực tiếp**: Mặc định tách ảnh riêng (`FR-003`) & OCR `vie` (`FR-015`); gắn nhãn loại tệp `.file-type-pill` và chỉ cho sắp xếp/đánh số `Trang N` lên đúng tệp ảnh tham gia ghép; giữ tệp vượt giới hạn `>20` kèm biểu ngữ hướng dẫn chia lô (`SC-007`); gửi kèm tệp không hỗ trợ trong chế độ Tự động để ghi nhận `Bỏ qua` vào Outcome Strip & báo cáo; nút **↻ Thử lại tệp lỗi (N)** giữ nguyên kết quả đã xong; phát hiện trùng tên trực tiếp trên màn hình tải xuống + đồng bộ bộ chọn Xem trước/Hỏi đáp/`.TXT`.
-   - **AI gợi ý tên, Chống lỗi Sticky Preview & Bảo vệ dữ liệu**: Sửa lỗi dính ẩn `#drawer-preview` sau khi xuất `.xlsx`; mở `#drawer-ai` (thu gọn mặc định) cho mọi người dùng trên lô PDF kèm nút **Áp dụng tệp này** cho từng tệp; thêm hộp xác nhận gửi tệp đính kèm lên AI trực tuyến trong khung chat nổi; bỏ chuỗi mật khẩu mặc định khỏi giao diện quản trị; tự xóa ô mật khẩu/watermark/page-plan khi Xóa hết hoặc Đăng xuất; sửa bố cục Mobile `≤680px` không tràn ngang và bổ sung `:focus-visible` / ARIA / điều khiển bàn phím.
+2. **Tăng cường Bảo mật, Chống DoS & Vận hành VPS 24/7 (`webapp.py`, `auth.py`, `doc_chat.py`, `mailer.py`, `ai_filter.py`)**:
+   - **HTTP Security Headers & Strict CSP**: Bổ sung `Content-Security-Policy` với `script-src 'self'` (tách script chống FOUC ra `/static/theme-init.js?v=32`, không còn inline `<script>`), `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy`, `Permissions-Policy`, `Strict-Transport-Security` (HTTPS).
+   - **Streaming Body-Size Limiter (`BodySizeLimitMiddleware`) & Chống OOM/DoS**: Chặn sớm HTTP `413` cho JSON API (`> 256 KB`) và luồng multipart quá cỡ ngay cả khi không có `Content-Length`; chống ZIP-bomb OOXML (`.pptx`/`.xlsx` giới hạn tổng 25 MB giải nén + `.docx` media tối đa 10 MB theo whitelist định dạng ảnh); giới hạn & chống trùng ID khi ghép PDF đầu ra (tránh cạn kiệt file descriptor); đưa OCR chat & dựng thumbnail PDF qua `_HEAVY_SEM`.
+   - **Bảo mật Xác thực, SSRF, SMTP & AI**:
+     - Chặn SSRF qua IPv4-mapped IPv6 (`[::ffff:127.0.0.1]`), userinfo/query, đuôi `.local`/`.internal` và độ phân giải DNS nội bộ (khắc phục lỗi `except ValueError` nuốt `ValidationError` trong `auth.py`); chặn đổi `base_url` AI sang host mới khi không nhập lại `api_key` (ngăn rò rỉ khóa cũ).
+     - `mailer.py` từ chối hạ cấp plaintext nếu SMTP không hỗ trợ `STARTTLS`, kiểm tra IP công khai trước khi kết nối và lọc CR/LF header.
+     - Tạo `.session_secret` nguyên tử với quyền `0o600` trên POSIX; dùng giao dịch `BEGIN IMMEDIATE` chống race condition cho OTP và bảo vệ Admin cuối cùng; kiểm tra trùng username/email trước khi tiêu thụ OTP đăng ký; dọn OTP hết hạn định kỳ và tắt tác vụ sạch khi restart service.
+     - Bộ lọc lặp từ tuyến tính không backtracking trong `doc_chat.py` (kèm trần 24.000 ký tự & hạn thời gian stream), giữ nguyên `<document_excerpt>` khi rút gọn prompt, và `ai_filter.py` hỗ trợ đúng endpoint `/chat/completions` cho Gemini/Groq.
 
-## 2. Trạng thái kiểm thử
-- **Unit & Integration Tests**: **84/84 tests PASS** trên toàn bộ 15 bộ kiểm thử (`python -m unittest discover -s tests -v`), bao gồm LibreOffice thật, OCRmyPDF thật, cô lập DB cho `test_webapp.py`, kiểm tra toàn bộ DOM ID (`test_frontend_dom_ids_exist_in_index_html`) và bộ hồi quy v1.3.0 (`test_v130_leases_report_metrics_ai_sync_and_consent_gate`).
-- **Live Browser & Production QA**: Đã kiểm chứng trên Desktop (`1280×800`), Dark Mode, Mobile (`390×844` không tràn ngang), lô hỗn hợp 3 tệp, cảnh báo trùng tên, `0` lỗi console; đã triển khai và kiểm chứng trực tiếp trên `https://autosuite.expsolution.io`.
+3. **Hoàn thiện Trải nghiệm 13 Công cụ, Modal tùy biến & Mobile (`index.html`, `styles.css`, `app.js`, `theme-init.js` — `?v=32`)**:
+   - **Modal trong trang `<dialog id="app-modal">`**: Thay thế 100% `window.prompt`/`window.confirm`/`window.alert` (đặt mật khẩu nối tiếp có che ký tự + nút mắt 👁, đóng dấu + số trang, xác nhận hủy/xóa, và hộp thoại mật khẩu tạm Admin có nút **📋 Sao chép** 1 chạm).
+   - **Xem trước `.xlsx` & Sửa tương phản Dark Mode**: Bật xem trước bảng Excel trực tiếp trong `#drawer-preview` với cuộn ngang an toàn; sửa dứt điểm tiêu đề `.preview-table tr:first-child td`, nút gỡ tệp `.fchat-detach-btn` và khung lỗi `.chat-bubble.error` trong Dark Mode.
+   - **Sắp xếp trang trực quan & Ký điện tử HiDPI**: Chặn xuất khi bỏ chọn 0 trang; tự giữ nguyên các trang sau trang 36 khi PDF dài > 36 trang; làm mờ ô nhập thủ công khi đang dùng lưới trực quan; nâng cấp `#sign-canvas` theo `devicePixelRatio`, tự co cỡ chữ tên dài và kiểm soát dung lượng/tự thu nhỏ ảnh con dấu tải lên.
+   - **Chatbot AI nổi & Hoàn thiện Mobile**: Ẩn nút FAB khi mở khung chat trên Mobile `≤640px` kèm lề trái/phải cân đối, cuộn ngang chip gợi ý, cuộn thông minh khi đang stream, tự gỡ `doc_id` hết hạn (404), khôi phục câu hỏi khi lỗi mạng; nút hiện/ẩn mật khẩu PDF; thẻ mở tab mới thân thiện trên Mobile thay cho iframe PDF; giữ chế độ đang dùng khi bấm chuyển tệp khác và hiển thị trạng thái rỗng khi tìm kiếm lịch sử/người dùng.
+
+## 2. Trạng thái kiểm thử & Triển khai
+- **Unit & Integration Tests**: **93/93 tests PASS** trên toàn bộ 16 bộ kiểm thử (`python -m unittest discover -s tests -v`), bao gồm bộ hồi quy mới `tests/test_v14_pain_points.py`, kiểm tra toàn bộ DOM ID, LibreOffice thật và OCRmyPDF thật.
+- **Live Authenticated Browser QA**: Đã kiểm chứng 7/7 luồng sau đăng nhập (CSP/Login, PDF → Excel & xem trước bảng Dark Mode, `<dialog id="app-modal">`, Sắp xếp trang PDF & Khóa nối tiếp, Ký điện tử HiDPI & Gõ tên, Quản trị & Mật khẩu tạm sao chép, Mobile `390×844` Dark Mode & Chatbot AI) với **0 lỗi console, 0 lỗi CSP, 0 lỗi trang, 0 lỗi 4xx/5xx**.
+- **Production VPS (`k24-vm1`)**: Đã push lên `origin/master`, pull & restart `autosuite.service` và kiểm chứng trực tiếp tại `https://autosuite.expsolution.io`.

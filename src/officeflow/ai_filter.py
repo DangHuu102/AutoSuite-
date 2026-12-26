@@ -31,6 +31,16 @@ def _get_effective_openai_key() -> str:
     with _CLOUD_OVERRIDE_LOCK:
         ov = _CLOUD_OVERRIDE["api_key"]
     return ov or os.environ.get("OPENAI_API_KEY", "").strip()
+
+
+def _get_effective_openai_base_url() -> str:
+    with _CLOUD_OVERRIDE_LOCK:
+        ov = _CLOUD_OVERRIDE["base_url"]
+    env_url = (
+        os.environ.get("OFFICEFLOW_OPENAI_BASE_URL", "").strip()
+        or os.environ.get("OPENAI_BASE_URL", "").strip()
+    )
+    return (ov or env_url or _OPENAI_BASE_URL).rstrip("/")
 _MAX_PAGES = 6
 _MAX_TEXT_CHARS = 6_000
 _DEFAULT_OLLAMA_NUM_CTX = 4096
@@ -318,28 +328,47 @@ def suggest_filter_openai(
         raise ValueError("Hãy mô tả loại tài liệu cần giữ hoặc cần xem lại.")
 
     excerpt = extract_pdf_excerpt(pdf_path)
-    payload = {
-        "model": model.strip(),
-        "store": False,
-        "max_output_tokens": 300,
-        "input": [
-            {"role": "system", "content": _SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": _build_user_prompt(filter_request, current_name, excerpt),
+    base_url = _get_effective_openai_base_url()
+    use_responses_api = base_url.rstrip("/") == _OPENAI_BASE_URL
+    if use_responses_api:
+        endpoint = f"{base_url}/responses"
+        payload: dict[str, Any] = {
+            "model": model.strip(),
+            "store": False,
+            "max_output_tokens": 300,
+            "input": [
+                {"role": "system", "content": _SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": _build_user_prompt(filter_request, current_name, excerpt),
+                },
+            ],
+            "text": {
+                "format": {
+                    "type": "json_schema",
+                    "name": "officeflow_document_filter",
+                    "strict": True,
+                    "schema": _SUGGESTION_SCHEMA,
+                }
             },
-        ],
-        "text": {
-            "format": {
-                "type": "json_schema",
-                "name": "officeflow_document_filter",
-                "strict": True,
-                "schema": _SUGGESTION_SCHEMA,
-            }
-        },
-    }
+        }
+    else:
+        endpoint = f"{base_url}/chat/completions"
+        payload = {
+            "model": model.strip(),
+            "max_tokens": 320,
+            "temperature": 0.1,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": _SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": _build_user_prompt(filter_request, current_name, excerpt),
+                },
+            ],
+        }
     request = urllib.request.Request(
-        f"{_OPENAI_BASE_URL}/responses",
+        endpoint,
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Authorization": f"Bearer {api_key}",
@@ -348,24 +377,33 @@ def suggest_filter_openai(
         method="POST",
     )
     try:
-        opener = urllib.request.build_opener(_RejectRedirects())
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RejectRedirects())
         with opener.open(request, timeout=_openai_timeout_seconds()) as response:
-            result = json.loads(response.read().decode("utf-8"))
+            raw_bytes = response.read(2_000_000)
+            result = json.loads(raw_bytes.decode("utf-8"))
     except urllib.error.HTTPError as exc:
         if exc.code == 401:
-            message = "OpenAI từ chối API key. Hãy kiểm tra khóa và quyền truy cập model."
+            message = "API trực tuyến từ chối API key. Hãy kiểm tra khóa và quyền truy cập model."
         elif exc.code == 429:
-            message = "OpenAI đang giới hạn tốc độ hoặc tài khoản hết hạn mức API."
+            message = "API trực tuyến đang giới hạn tốc độ hoặc tài khoản hết hạn mức API."
         else:
-            message = f"OpenAI API trả lỗi HTTP {exc.code}."
+            message = f"API trực tuyến trả lỗi HTTP {exc.code}."
         raise LocalAIError(message) from exc
     except (urllib.error.URLError, TimeoutError, OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise LocalAIError(
-            "Không kết nối được OpenAI API. Hãy kiểm tra kết nối mạng và thời gian chờ."
+            "Không kết nối được API trực tuyến. Hãy kiểm tra kết nối mạng và thời gian chờ."
         ) from exc
 
     if not isinstance(result, dict):
-        raise LocalAIError("OpenAI API trả về dữ liệu không hợp lệ.")
+        raise LocalAIError("API trực tuyến trả về dữ liệu không hợp lệ.")
+    if not use_responses_api:
+        choices = result.get("choices") or []
+        content = ""
+        if choices and isinstance(choices[0], dict):
+            msg_obj = choices[0].get("message")
+            if isinstance(msg_obj, dict):
+                content = str(msg_obj.get("content") or "")
+        return _parse_suggestion(content)
     texts: list[str] = []
     output_items = result.get("output", [])
     if not isinstance(output_items, list):

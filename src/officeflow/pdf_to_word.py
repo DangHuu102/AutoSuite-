@@ -1015,6 +1015,9 @@ def _is_ocr_noise_span(text: str) -> bool:
     cleaned = (text or "").strip()
     if not cleaned:
         return True
+    # Preserve common short numeric/unit/label tokens (e.g., "50%", "1/2", "$5", "A+", "N/A", "#1")
+    if re.fullmatch(r"(?:\d{1,4}(?:[.,]\d+)?%|\d{1,3}/\d{1,3}|[+-]?[$€£¥]\d+(?:[.,]\d+)?|[A-Z][+-]?|N/A|#\d{1,4})", cleaned):
+        return False
     # Pure punctuation / vertical bar / stray quote / backtick
     alnum_chars = [c for c in cleaned if c.isalnum()]
     if not alnum_chars:
@@ -1065,26 +1068,35 @@ def _filter_ocr_spans(spans: Sequence[_TextSpan]) -> list[_TextSpan]:
 
 
 def _inspect_pdf_characteristics(
-    pdf_path: Path, reader: PdfReader
+    pdf_path: Path, reader: PdfReader, *, cancel_event: Any = None
 ) -> tuple[bool, bool, list[tuple[float, float]]]:
-    """Inspect whether PDF has extractable text, embedded images, and page dimensions."""
+    """Inspect whether PDF has meaningful extractable text, embedded images, and page dimensions."""
     has_text = False
     has_images = False
     page_sizes: list[tuple[float, float]] = []
+    total_non_ws_chars = 0
+    pages_with_text = 0
     doc = None
     try:
         doc = pdfium.PdfDocument(str(pdf_path))
-        for idx in range(len(doc)):
+        total = len(doc)
+        for idx in range(total):
+            if cancel_event is not None and cancel_event.is_set():
+                raise ConversionError("Tác vụ chuyển đổi Word đã bị hủy theo yêu cầu.")
             page = doc[idx]
             tp = None
             try:
                 w, h = page.get_size()
                 page_sizes.append((float(w), float(h)))
-                if not has_text:
+                if not has_text or total_non_ws_chars < 60:
                     tp = page.get_textpage()
-                    if tp.count_chars() > 0 and tp.get_text_bounded().strip():
-                        has_text = True
-                if not has_images and idx < 8:
+                    if tp.count_chars() > 0:
+                        txt = "".join(tp.get_text_bounded().split())
+                        if txt:
+                            total_non_ws_chars += len(txt)
+                            if len(txt) >= 12:
+                                pages_with_text += 1
+                if not has_images and idx < 12:
                     for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE]):
                         _ = obj
                         has_images = True
@@ -1093,9 +1105,17 @@ def _inspect_pdf_characteristics(
                 if tp is not None:
                     tp.close()
                 page.close()
+        # Avoid 1-word watermarks (e.g. "CamScanner" on a 10-page scan) defeating scanned-PDF detection
+        if total <= 2:
+            has_text = total_non_ws_chars >= 12
+        else:
+            has_text = total_non_ws_chars >= 40 and (pages_with_text >= 1 or (total_non_ws_chars / total) >= 18)
         return has_text, has_images, page_sizes
+    except ConversionError:
+        raise
     except Exception:
-        has_text = any(bool((p.extract_text() or "").strip()) for p in reader.pages)
+        total_chars = sum(len("".join((p.extract_text() or "").split())) for p in reader.pages)
+        has_text = total_chars >= 12
         return has_text, False, page_sizes
     finally:
         if doc is not None:
@@ -1106,7 +1126,7 @@ def _inspect_pdf_characteristics(
 
 
 def _build_visual_image_docx(
-    pdf_path: Path, output_docx_path: Path, page_count: int
+    pdf_path: Path, output_docx_path: Path, page_count: int, *, cancel_event: Any = None
 ) -> WordConversionResult:
     """Convert image-only / slide / infographic PDFs to crisp aspect-matched Word pages."""
     import docx
@@ -1149,6 +1169,8 @@ def _build_visual_image_docx(
         printable_h = target_h_in - 2 * margin_in
 
         for idx in range(total):
+            if cancel_event is not None and cancel_event.is_set():
+                raise ConversionError("Tác vụ chuyển đổi Word đã bị hủy theo yêu cầu.")
             page = pdf_doc[idx]
             bitmap = None
             raw_pil = None
@@ -1274,6 +1296,10 @@ def _try_convert_with_pdf2docx(
         # If no images and no lattice tables were found by pdf2docx, let caller check if
         # borderless Excel/financial tables exist via our PDFium table engine!
         if table_count == 0 and not has_images and len(d.inline_shapes) == 0:
+            try:
+                output_docx_path.unlink(missing_ok=True)
+            except OSError:
+                pass
             return None
 
         preview_blocks: list[dict[str, object]] = []
@@ -1348,7 +1374,9 @@ def convert_pdf_to_docx(
         page_count = len(reader.pages)
         if page_count < 1:
             raise ConversionError("PDF không có trang để chuyển sang Word.", IssueCode.UNREADABLE)
-        has_text, has_images, page_sizes = _inspect_pdf_characteristics(pdf_path, reader)
+        has_text, has_images, page_sizes = _inspect_pdf_characteristics(
+            pdf_path, reader, cancel_event=cancel_event
+        )
     except ConversionError:
         raise
     except (OSError, PdfReadError, ValueError) as exc:
@@ -1359,7 +1387,11 @@ def convert_pdf_to_docx(
     # Path 1: Image-only / Slide / Scanned PDF in Layout Fidelity mode (DEFAULT)
     if not has_text and word_mode != "ocr_text":
         try:
-            return _build_visual_image_docx(pdf_path, output_docx_path, page_count)
+            return _build_visual_image_docx(
+                pdf_path, output_docx_path, page_count, cancel_event=cancel_event
+            )
+        except ConversionError:
+            raise
         except Exception:
             # Fall back to OCR editable pipeline if python-docx/PIL unavailable
             pass
@@ -1384,7 +1416,9 @@ def convert_pdf_to_docx(
                     "Tệp PDF scan/ảnh này chưa có lớp chữ và hệ thống chưa sẵn sàng OCRmyPDF/Tesseract để trích xuất chữ.",
                     IssueCode.OCR_FAILED,
                 )
-            temp_dir_obj = tempfile.TemporaryDirectory(prefix="pdf2docx-ocr-")
+            temp_dir_obj = tempfile.TemporaryDirectory(
+                prefix="pdf2docx-ocr-", ignore_cleanup_errors=True
+            )
             ocr_out = Path(temp_dir_obj.name) / "ocr.pdf"
             ocr_res = ocr_processor.process(
                 pdf_path, ocr_out, language=ocr_language, cancel_event=cancel_event
@@ -1436,12 +1470,20 @@ def convert_pdf_to_docx(
                             )
                 yield blocks
 
-        _write_ooxml_docx(
-            output_docx_path,
-            _iter_page_blocks(),
-            total_pages=page_count,
-            landscape=is_landscape,
-        )
+        tmp_docx = output_docx_path.with_suffix(".tmp.docx")
+        try:
+            _write_ooxml_docx(
+                tmp_docx,
+                _iter_page_blocks(),
+                total_pages=page_count,
+                landscape=is_landscape,
+            )
+            tmp_docx.replace(output_docx_path)
+        finally:
+            try:
+                tmp_docx.unlink(missing_ok=True)
+            except OSError:
+                pass
         return WordConversionResult(
             docx_path=output_docx_path,
             page_count=page_count,
@@ -1454,6 +1496,11 @@ def convert_pdf_to_docx(
         if pdfium_doc is not None:
             try:
                 pdfium_doc.close()
+            except Exception:
+                pass
+        if getattr(reader, "stream", None) is not None:
+            try:
+                reader.stream.close()
             except Exception:
                 pass
         if temp_dir_obj is not None:

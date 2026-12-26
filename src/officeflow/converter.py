@@ -50,20 +50,21 @@ def _template_profile_dir() -> Path:
 
 def _seed_isolated_profile(profile_dir: Path) -> bool:
     """Copy warm pre-initialized LibreOffice user profile to avoid cold-start overhead."""
-    tpl = _template_profile_dir()
-    ready_marker = tpl / ".ready"
-    if not ready_marker.is_file():
-        return False
-    try:
-        shutil.copytree(
-            tpl,
-            profile_dir,
-            dirs_exist_ok=True,
-            ignore=shutil.ignore_patterns(".lock", "*.lock", ".ready", "backup", "temp"),
-        )
-        return True
-    except OSError:
-        return False
+    with _TEMPLATE_PROFILE_LOCK:
+        tpl = _template_profile_dir()
+        ready_marker = tpl / ".ready"
+        if not ready_marker.is_file():
+            return False
+        try:
+            shutil.copytree(
+                tpl,
+                profile_dir,
+                dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns(".lock", "*.lock", ".ready", "backup", "temp"),
+            )
+            return True
+        except OSError:
+            return False
 
 
 def _save_template_profile(profile_dir: Path) -> None:
@@ -279,10 +280,19 @@ class LibreOfficeConverter:
             source_path, output_dir, filter_argument, cancel_event=cancel_event
         )
 
+        def _looks_like_password_error(raw_stderr: str, raw_stdout: str) -> bool:
+            src_name_low = source_path.name.casefold()
+            combined = f"{raw_stderr}\n{raw_stdout}".casefold().replace(src_name_low, "")
+            return (
+                "password" in combined
+                or "encrypted" in combined
+                or "is protected" in combined
+                or "write-protected" in combined
+            )
+
         # Check for password/encryption errors BEFORE retrying fallback (saves CPU & time)
         if returncode != 0 or found_pdf is None:
-            first_details = f"{stderr}\n{stdout}".casefold()
-            if "password" in first_details or "encrypted" in first_details or "protected" in first_details:
+            if _looks_like_password_error(stderr, stdout):
                 raise ConversionError(
                     "LibreOffice không mở được tệp; tệp có thể được bảo vệ bằng mật khẩu.",
                     IssueCode.PASSWORD_PROTECTED,
@@ -290,13 +300,17 @@ class LibreOfficeConverter:
             # Fallback: retry with auto-detected "pdf" filter for Word/Excel/HTML-as-.doc edge cases,
             # while NEVER dropping Impress hidden-slide/notes exclusion options (FR-010).
             if extension not in {".pptx", ".ppt", ".odp"} and filter_argument != "pdf":
+                if found_pdf is not None:
+                    try:
+                        found_pdf.unlink(missing_ok=True)
+                    except OSError:
+                        pass
                 returncode, stdout, stderr, found_pdf = self._run_soffice(
                     source_path, output_dir, "pdf", cancel_event=cancel_event
                 )
 
         if returncode != 0 or found_pdf is None:
-            details = f"{stderr}\n{stdout}".casefold()
-            if "password" in details or "encrypted" in details or "protected" in details:
+            if _looks_like_password_error(stderr, stdout):
                 raise ConversionError(
                     "LibreOffice không mở được tệp; tệp có thể được bảo vệ bằng mật khẩu.",
                     IssueCode.PASSWORD_PROTECTED,

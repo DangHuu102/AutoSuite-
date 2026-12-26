@@ -44,6 +44,7 @@
     isSubmitting: false,
     convertStartedAt: 0,
     currentJob: null,
+    parentJobId: "",
     previewLoadedFor: "",
     aiModelsLoaded: false,
     aiCloudConfigured: false,
@@ -163,7 +164,9 @@
     adminUserSearch: $("admin-user-search"),
     historyLoading: $("history-loading"),
     historyEmpty: $("history-empty"),
+    historySearchEmpty: $("history-search-empty"),
     historyList: $("history-list"),
+    adminSearchEmpty: $("admin-search-empty"),
     formChangePw: $("form-change-pw"),
     pwCurrent: $("pw-current"),
     pwNew: $("pw-new"),
@@ -274,6 +277,7 @@
     inputWatermarkText: $("input-watermark-text"),
     chkAddPageNumbers: $("chk-add-page-numbers"),
     visualOrganizerBox: $("visual-organizer-box"),
+    vpageOverrideNote: $("vpage-override-note"),
     vpageStatus: $("vpage-status"),
     vpageLoading: $("vpage-loading"),
     vpageGrid: $("vpage-grid"),
@@ -391,7 +395,232 @@
     linkReportCsv: $("link-report-csv"),
     linkReportJson: $("link-report-json"),
     brandHome: $("brand-home"),
+    appModal: $("app-modal"),
+    appModalForm: $("app-modal-form"),
+    appModalTitle: $("app-modal-title"),
+    appModalDesc: $("app-modal-desc"),
+    appModalBody: $("app-modal-body"),
+    appModalErr: $("app-modal-err"),
+    appModalCancel: $("app-modal-cancel"),
+    appModalConfirm: $("app-modal-confirm"),
   };
+
+  // Accessible In-Page Modal Engine (Replaces window.confirm / window.prompt / window.alert)
+  let _activeModalResolve = null;
+
+  function closeAppModal(result = null) {
+    const dlg = els.appModal;
+    const resFn = _activeModalResolve;
+    _activeModalResolve = null;
+    if (dlg && dlg.open) {
+      try { dlg.close(); } catch (_) {}
+    }
+    if (resFn) resFn(result);
+  }
+
+  if (els.appModal) {
+    els.appModal.addEventListener("cancel", (ev) => {
+      ev.preventDefault();
+      closeAppModal(null);
+    });
+    els.appModal.addEventListener("click", (ev) => {
+      if (ev.target === els.appModal) closeAppModal(null);
+    });
+  }
+  if (els.appModalCancel) {
+    els.appModalCancel.addEventListener("click", () => closeAppModal(null));
+  }
+
+  function showCustomModal({
+    title = "Xác nhận",
+    description = "",
+    confirmLabel = "Xác nhận",
+    cancelLabel = "Hủy",
+    hideCancel = false,
+    danger = false,
+    buildBody = null,
+    onSubmit = null,
+  }) {
+    const dlg = els.appModal;
+    if (!dlg || typeof dlg.showModal !== "function") {
+      return Promise.resolve(hideCancel ? true : false);
+    }
+    if (_activeModalResolve) closeAppModal(null);
+
+    els.appModalTitle.textContent = title;
+    els.appModalDesc.textContent = description;
+    els.appModalDesc.hidden = !description;
+    els.appModalBody.innerHTML = "";
+    els.appModalErr.textContent = "";
+    els.appModalErr.hidden = true;
+    els.appModalCancel.textContent = cancelLabel;
+    els.appModalCancel.hidden = Boolean(hideCancel);
+    els.appModalConfirm.textContent = confirmLabel;
+    els.appModalConfirm.className = danger ? "btn btn-danger-solid" : "btn btn-cobalt";
+
+    if (typeof buildBody === "function") {
+      buildBody(els.appModalBody);
+    }
+
+    return new Promise((resolve) => {
+      _activeModalResolve = resolve;
+      els.appModalForm.onsubmit = (ev) => {
+        ev.preventDefault();
+        els.appModalErr.hidden = true;
+        if (typeof onSubmit === "function") {
+          const out = onSubmit((errText) => {
+            els.appModalErr.textContent = errText;
+            els.appModalErr.hidden = false;
+          });
+          if (out === undefined) return;
+          closeAppModal(out);
+        } else {
+          closeAppModal(true);
+        }
+      };
+      dlg.showModal();
+      const firstInput = els.appModalBody.querySelector("input, select, textarea");
+      setTimeout(() => {
+        if (firstInput) firstInput.focus();
+        else els.appModalConfirm.focus();
+      }, 20);
+    });
+  }
+
+  function openConfirmModal({ title, message, confirmLabel = "Xác nhận", danger = false }) {
+    return showCustomModal({
+      title,
+      description: message,
+      confirmLabel,
+      danger,
+      onSubmit: () => true,
+    }).then((res) => res === true);
+  }
+
+  function openChainProtectModal() {
+    let pwInput = null;
+    return showCustomModal({
+      title: "🔒 Đặt mật khẩu bảo vệ PDF (AES-256)",
+      description: "Mật khẩu chỉ dùng một lần để mã hóa tệp và không bao giờ lưu trên máy chủ.",
+      confirmLabel: "Mã hóa PDF",
+      buildBody: (body) => {
+        const field = document.createElement("div");
+        field.className = "form-field";
+        const lbl = document.createElement("label");
+        lbl.setAttribute("for", "modal-chain-pdf-pw");
+        lbl.textContent = "Mật khẩu bảo vệ (tối thiểu 3 ký tự)";
+        const wrap = document.createElement("div");
+        wrap.className = "pw-input-wrap";
+        pwInput = document.createElement("input");
+        pwInput.type = "password";
+        pwInput.id = "modal-chain-pdf-pw";
+        pwInput.maxLength = 100;
+        pwInput.autocomplete = "new-password";
+        pwInput.placeholder = "Nhập mật khẩu PDF…";
+        const toggleBtn = document.createElement("button");
+        toggleBtn.type = "button";
+        toggleBtn.className = "btn-pw-toggle";
+        toggleBtn.setAttribute("aria-label", "Hiện mật khẩu");
+        toggleBtn.setAttribute("aria-pressed", "false");
+        toggleBtn.textContent = "👁";
+        toggleBtn.addEventListener("click", () => {
+          const showing = pwInput.type === "password";
+          pwInput.type = showing ? "text" : "password";
+          toggleBtn.setAttribute("aria-pressed", showing ? "true" : "false");
+          toggleBtn.setAttribute("aria-label", showing ? "Ẩn mật khẩu" : "Hiện mật khẩu");
+        });
+        wrap.append(pwInput, toggleBtn);
+        field.append(lbl, wrap);
+        body.appendChild(field);
+      },
+      onSubmit: (showErr) => {
+        const val = pwInput ? pwInput.value : "";
+        if (!val.trim() || val.trim().length < 3) {
+          showErr("Mật khẩu bảo vệ PDF cần có ít nhất 3 ký tự.");
+          if (pwInput) pwInput.focus();
+          return undefined;
+        }
+        return val;
+      },
+    });
+  }
+
+  function openChainWatermarkModal() {
+    let wmInput = null;
+    let numChk = null;
+    return showCustomModal({
+      title: "✍ Đóng dấu chìm & Đánh số trang",
+      description: "Chèn chữ mờ tiếng Việt có dấu lên các trang PDF và tùy chọn đánh số chân trang.",
+      confirmLabel: "Áp dụng lên PDF",
+      buildBody: (body) => {
+        const field = document.createElement("div");
+        field.className = "form-field";
+        const lbl = document.createElement("label");
+        lbl.setAttribute("for", "modal-chain-wm-text");
+        lbl.textContent = "Nội dung chữ chìm (để trống nếu chỉ đánh số trang)";
+        wmInput = document.createElement("input");
+        wmInput.type = "text";
+        wmInput.id = "modal-chain-wm-text";
+        wmInput.maxLength = 80;
+        wmInput.value = "BẢN NHÁP";
+        wmInput.placeholder = "VD: BẢN NHÁP · NỘI BỘ";
+        field.append(lbl, wmInput);
+
+        const chkLbl = document.createElement("label");
+        chkLbl.className = "checkbox-row";
+        numChk = document.createElement("input");
+        numChk.type = "checkbox";
+        numChk.checked = true;
+        const span = document.createElement("span");
+        span.textContent = "Đánh số trang chân trang (Trang 1 / N)";
+        chkLbl.append(numChk, span);
+
+        body.append(field, chkLbl);
+      },
+      onSubmit: (showErr) => {
+        const wm = wmInput ? wmInput.value.trim() : "";
+        const addNums = Boolean(numChk && numChk.checked);
+        if (!wm && !addNums) {
+          showErr("Vui lòng nhập chữ đóng dấu chìm hoặc bật Đánh số trang.");
+          if (wmInput) wmInput.focus();
+          return undefined;
+        }
+        return { watermarkText: wm, addPageNumbers: addNums };
+      },
+    });
+  }
+
+  function openTempPasswordModal(username, tempPassword) {
+    return showCustomModal({
+      title: `🔑 Mật khẩu tạm cho "${username}"`,
+      description: "Mật khẩu tạm chỉ hiển thị duy nhất một lần. Hãy sao chép và gửi cho người dùng để đăng nhập và đổi lại.",
+      confirmLabel: "Đã lưu, đóng",
+      hideCancel: true,
+      buildBody: (body) => {
+        const box = document.createElement("div");
+        box.className = "temp-pw-box";
+        const code = document.createElement("code");
+        code.className = "temp-pw-code";
+        code.textContent = tempPassword;
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "btn-mini";
+        copyBtn.textContent = "📋 Sao chép";
+        copyBtn.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(tempPassword);
+            copyBtn.textContent = "✓ Đã chép";
+            showToast("✓ Đã sao chép mật khẩu tạm vào bộ nhớ tạm!");
+          } catch (_) {
+            showToast("Hãy bôi đen mật khẩu ở trên để sao chép.", true);
+          }
+        });
+        box.append(code, copyBtn);
+        body.appendChild(box);
+      },
+      onSubmit: () => true,
+    });
+  }
 
   function getExt(name) {
     const idx = (name || "").lastIndexOf(".");
@@ -703,7 +932,9 @@
     document.querySelectorAll(".tool-tab[data-mode]").forEach((btn) => {
       const active = btn.dataset.mode === newMode;
       btn.classList.toggle("active", active);
-      btn.setAttribute("aria-selected", active ? "true" : "false");
+      if (btn.getAttribute("role") === "tab") {
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+      }
     });
     if (els.btnMoreTools && els.moreToolsLabel) {
       const isMore = Boolean(MORE_TOOL_LABELS[newMode]);
@@ -758,6 +989,7 @@
       els.floatingChatRoot.hidden = !canUseTools;
       if (!canUseTools && els.fchatPanel) {
         els.fchatPanel.hidden = true;
+        els.floatingChatRoot.classList.remove("is-open");
         if (els.fabAiChat) els.fabAiChat.setAttribute("aria-expanded", "false");
       }
     }
@@ -1492,6 +1724,9 @@
       rmBtn.textContent = "×";
       rmBtn.addEventListener("click", () => {
         state.files.splice(index, 1);
+        if (state.files.length === 0) {
+          clearSensitiveUploadInputs();
+        }
         inspectAndRenderStaging();
       });
       right.append(sizeSpan, rmBtn);
@@ -1733,11 +1968,20 @@
         return;
       }
     } else if (route.pdfOperation === "split_pdf") {
-      const rangeVal = (els.inputPageRanges && els.inputPageRanges.value) || "";
-      if (!validatePageRangeSpec(rangeVal)) {
-        showToast("Khoảng trang không hợp lệ (ví dụ đúng: 1-3, 5, 8-10).", true);
-        if (els.inputPageRanges) els.inputPageRanges.focus();
-        return;
+      if (vpageState.dirty && vpageState.items.length > 0) {
+        const keptInView = vpageState.items.filter((x) => x.included).length;
+        const trailingCount = Math.max(0, vpageState.totalPages - vpageState.items.length);
+        if (keptInView === 0 && trailingCount === 0) {
+          showToast("Hãy giữ lại ít nhất 1 trang trong lưới sắp xếp trang trước khi xuất PDF.", true);
+          return;
+        }
+      } else {
+        const rangeVal = (els.inputPageRanges && els.inputPageRanges.value) || "";
+        if (!validatePageRangeSpec(rangeVal)) {
+          showToast("Khoảng trang không hợp lệ (ví dụ đúng: 1-3, 5, 8-10).", true);
+          if (els.inputPageRanges) els.inputPageRanges.focus();
+          return;
+        }
       }
     } else if (route.pdfOperation === "watermark_pdf") {
       const wmText = ((els.inputWatermarkText && els.inputWatermarkText.value) || "").trim();
@@ -1764,6 +2008,7 @@
     }
 
     cleanupActiveTransport();
+    state.parentJobId = "";
     state.isSubmitting = true;
     state.lastSubmittedFiles = [...eligibleFiles];
     navigateView("converting", true);
@@ -2253,8 +2498,9 @@
     const isXlsx = job.target_format === "xlsx";
     const isImg = job.target_format === "img";
     const defaultExt = isDocx ? ".docx" : isXlsx ? ".xlsx" : isImg ? ".png" : ".pdf";
-    // Always reset sticky preview drawer visibility (prevents single .xlsx hiding preview for next batch)
-    if (els.drawerPreview) els.drawerPreview.hidden = isXlsx;
+    const hasAnyXlsxPreview = (job.outputs || []).some((o) => o.has_preview_blocks);
+    // Allow inline table preview for .xlsx outputs whenever preview_blocks are available
+    if (els.drawerPreview) els.drawerPreview.hidden = isXlsx && !hasAnyXlsxPreview;
 
     // Render structured Diagnostics Card for any issues
     const allIssues = [];
@@ -2408,8 +2654,9 @@
             : "PDF";
       els.singleExtBadge.className = `ext-icon-badge ${outIsXlsx ? "xlsx" : isDocx ? "docx" : isImg ? "img" : "pdf"}`;
       els.singleExtLocked.textContent = outExt;
-      if (els.btnSingleQuickPreview) els.btnSingleQuickPreview.hidden = outIsXlsx;
-      if (els.drawerPreview) els.drawerPreview.hidden = outIsXlsx;
+      const hideSinglePreview = outIsXlsx && !out.has_preview_blocks;
+      if (els.btnSingleQuickPreview) els.btnSingleQuickPreview.hidden = hideSinglePreview;
+      if (els.drawerPreview) els.drawerPreview.hidden = hideSinglePreview;
 
       const initialStem = stripExt(out.final_name, outExt);
       els.singleNameStem.value = initialStem;
@@ -2460,6 +2707,14 @@
       els.singleNameStem.oninput = () => {
         syncSingleLinks();
         schedulePatchOutputs(job.job_id, { [out.output_id]: out.final_name }, [out.output_id]);
+      };
+      els.singleNameStem.onblur = () => {
+        const cleaned = cleanStemClient(els.singleNameStem.value);
+        if (els.singleNameStem.value !== cleaned) {
+          els.singleNameStem.value = cleaned;
+          syncSingleLinks();
+          schedulePatchOutputs(job.job_id, { [out.output_id]: out.final_name }, [out.output_id]);
+        }
       };
 
       els.btnSingleSaveAs.hidden = !supportsSavePicker;
@@ -2598,7 +2853,7 @@
           els.btnBatchMergePdfs.disabled = pdfChosen.length < 2;
           els.btnBatchMergePdfs.textContent =
             pdfChosen.length >= 2
-              ? `🔗 Ghép ${pdfChosen.length} PDF đã chọn thành 1 file`
+              ? `🔗 Ghép ${pdfChosen.length} PDF đã chọn thành 1 tệp`
               : "🔗 Chọn ≥ 2 PDF để ghép";
         }
       };
@@ -2725,7 +2980,7 @@
         viewBtn.type = "button";
         viewBtn.className = "btn-mini";
         viewBtn.textContent = "👁 Xem";
-        viewBtn.hidden = outIsXlsx;
+        viewBtn.hidden = outIsXlsx && !out.has_preview_blocks;
         viewBtn.addEventListener("click", () => openQuickPreview(out.output_id));
 
         const dlA = document.createElement("a");
@@ -2749,6 +3004,16 @@
           refreshDuplicateBadges();
           refreshBatchTopBar();
           schedulePatchOutputs(job.job_id, namesMap, Array.from(selectedSet));
+        });
+        stemInput.addEventListener("blur", () => {
+          const cleaned = cleanStemClient(stemInput.value);
+          if (stemInput.value !== cleaned) {
+            stemInput.value = cleaned;
+            updateRowLink();
+            refreshDuplicateBadges();
+            refreshBatchTopBar();
+            schedulePatchOutputs(job.job_id, namesMap, Array.from(selectedSet));
+          }
         });
         chk.addEventListener("change", () => {
           if (chk.checked) selectedSet.add(out.output_id);
@@ -2786,6 +3051,7 @@
           }
           cleanupActiveTransport();
           stopActiveDocChat();
+          state.parentJobId = job.job_id;
           navigateView("converting", true);
           startElapsedClock();
           els.progressFill.classList.add("active-shimmer");
@@ -2848,13 +3114,19 @@
     const job = state.currentJob;
     if (!job || !job.outputs || !job.outputs.length) return;
     const outId = els.selectPreviewOutput.value || job.outputs[0].output_id;
+    const outObj = job.outputs.find((o) => o.output_id === outId) || job.outputs[0];
+    const outExt = getExt((outObj && outObj.final_name) || "");
+    const isDocx = job.target_format === "docx" || outExt === ".docx";
+    const isXlsx = job.target_format === "xlsx" || outExt === ".xlsx";
+    const isImg = job.target_format === "img" || [".png", ".jpg", ".jpeg", ".webp"].includes(outExt);
     const cacheKey = `${job.job_id}:${outId}`;
 
-    if (job.target_format !== "docx") {
+    if (!isDocx && !isXlsx) {
       const viewUrl = `/api/jobs/${job.job_id}/outputs/${outId}/view`;
       els.linkPreviewNewtab.href = viewUrl;
-      els.linkPreviewNewtab.textContent =
-        job.target_format === "img" ? "Mở ảnh trong tab mới ↗" : "Mở PDF trong tab mới ↗";
+      els.linkPreviewNewtab.textContent = isImg
+        ? "Mở ảnh trong tab mới ↗"
+        : "Mở PDF trong tab mới ↗";
       els.linkPreviewNewtab.hidden = false;
     } else {
       els.linkPreviewNewtab.hidden = true;
@@ -2864,7 +3136,9 @@
     state.previewLoadedFor = cacheKey;
 
     els.previewContainer.innerHTML = "";
-    if (job.target_format === "img") {
+    els.previewContainer.classList.remove("is-iframe");
+
+    if (isImg) {
       const img = document.createElement("img");
       img.className = "preview-slide-img";
       img.alt = "Xem trước ảnh xuất từ PDF";
@@ -2872,30 +3146,59 @@
       els.previewContainer.appendChild(img);
       return;
     }
-    if (job.target_format !== "docx") {
+    if (!isDocx && !isXlsx) {
+      const viewUrl = `/api/jobs/${job.job_id}/outputs/${outId}/view`;
+      const isCompactMobile = window.matchMedia && window.matchMedia("(max-width: 680px)").matches;
+      if (isCompactMobile) {
+        const card = document.createElement("div");
+        card.className = "preview-mobile-pdf-card";
+        const p = document.createElement("p");
+        p.textContent =
+          "Trình duyệt di động không hỗ trợ cuộn PDF nhúng trong khung. Hãy mở trực tiếp trong tab mới để xem sắc nét toàn màn hình.";
+        const openBtn = document.createElement("a");
+        openBtn.className = "btn btn-cobalt";
+        openBtn.href = viewUrl;
+        openBtn.target = "_blank";
+        openBtn.rel = "noopener";
+        openBtn.textContent = "📄 Mở PDF trong tab mới ↗";
+        card.append(p, openBtn);
+        els.previewContainer.appendChild(card);
+        return;
+      }
+      els.previewContainer.classList.add("is-iframe");
       const iframe = document.createElement("iframe");
       iframe.className = "preview-iframe";
       iframe.loading = "lazy";
       iframe.title = "Xem trước tài liệu PDF";
-      iframe.src = `/api/jobs/${job.job_id}/outputs/${outId}/view`;
+      iframe.src = viewUrl;
       els.previewContainer.appendChild(iframe);
       return;
     }
 
     const loading = document.createElement("div");
     loading.className = "muted-meta";
-    loading.textContent = "Đang dựng bản xem trước Word…";
+    loading.textContent = isXlsx
+      ? "Đang dựng bản xem trước bảng tính Excel…"
+      : "Đang dựng bản xem trước Word…";
     els.previewContainer.appendChild(loading);
 
     try {
-      const res = await fetch(`/api/jobs/${job.job_id}/outputs/${outId}/preview-blocks`);
+      const res = await fetch(`/api/jobs/${job.job_id}/outputs/${outId}/preview-blocks`, {
+        cache: "no-store",
+      });
+      if (res.status === 401) {
+        handleSessionExpired("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+        return;
+      }
       const data = await res.json();
       els.previewContainer.innerHTML = "";
       const blocks = data.blocks || [];
       if (!blocks.length) {
         const empty = document.createElement("div");
         empty.className = "muted-meta";
-        empty.textContent = "Tệp Word (.docx) đã sẵn sàng tải xuống.";
+        empty.textContent = isXlsx
+          ? "Tệp bảng tính Excel (.xlsx) đã sẵn sàng tải xuống."
+          : "Tệp Word (.docx) đã sẵn sàng tải xuống.";
         els.previewContainer.appendChild(empty);
         return;
       }
@@ -2905,7 +3208,11 @@
           curPage = blk.page;
           const pg = document.createElement("div");
           pg.className = "preview-page-sep";
-          pg.textContent = `— Trang ${curPage} —`;
+          pg.textContent = blk.sheet_name
+            ? `— ${blk.sheet_name} —`
+            : isXlsx
+              ? `— Trang tính ${curPage} —`
+              : `— Trang ${curPage} —`;
           els.previewContainer.appendChild(pg);
         }
         if (blk.type === "image_page" && blk.media) {
@@ -2916,6 +3223,8 @@
           img.src = `/api/jobs/${job.job_id}/outputs/${outId}/media/${encodeURIComponent(blk.media)}`;
           els.previewContainer.appendChild(img);
         } else if (blk.type === "table" && Array.isArray(blk.rows)) {
+          const scroller = document.createElement("div");
+          scroller.className = "preview-table-scroll";
           const tbl = document.createElement("table");
           tbl.className = "preview-table";
           for (const row of blk.rows) {
@@ -2927,7 +3236,8 @@
             }
             tbl.appendChild(tr);
           }
-          els.previewContainer.appendChild(tbl);
+          scroller.appendChild(tbl);
+          els.previewContainer.appendChild(scroller);
         } else {
           const p = document.createElement(blk.heading ? "h4" : "p");
           p.style.margin = "0.35rem 0";
@@ -3181,21 +3491,18 @@
       body.pdf_operation = "auto";
       body.word_mode = "layout";
     } else if (action === "protect") {
-      const pw = window.prompt("Nhập mật khẩu muốn đặt để bảo vệ tệp PDF này (AES-256):");
+      const pw = await openChainProtectModal();
       if (!pw || !pw.trim()) return;
       body.target_format = "pdf";
       body.pdf_operation = "protect_pdf";
-      body.pdf_password = pw.trim();
+      body.pdf_password = pw;
     } else if (action === "watermark") {
-      const wm = window.prompt(
-        "Nhập chữ đóng dấu chìm (để trống nếu chỉ muốn đánh số trang Trang 1 / N):",
-        "BẢN NHÁP"
-      );
-      if (wm === null) return;
+      const wmCfg = await openChainWatermarkModal();
+      if (!wmCfg) return;
       body.target_format = "pdf";
       body.pdf_operation = "watermark_pdf";
-      body.watermark_text = wm.trim();
-      body.add_page_numbers = true;
+      body.watermark_text = wmCfg.watermarkText;
+      body.add_page_numbers = wmCfg.addPageNumbers;
     } else if (action === "xlsx") {
       body.target_format = "xlsx";
       body.pdf_operation = "pdf_to_xlsx";
@@ -3209,6 +3516,7 @@
 
     cleanupActiveTransport();
     stopActiveDocChat();
+    state.parentJobId = jobId;
     navigateView("converting", true);
     startElapsedClock();
     els.progressFill.classList.add("active-shimmer");
@@ -3220,9 +3528,15 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
+      if (res.status === 401) {
+        cleanupActiveTransport();
+        handleSessionExpired("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+        return;
+      }
       const data = await res.json();
       if (!res.ok || !data.job_id) {
         cleanupActiveTransport();
+        state.parentJobId = "";
         showToast((data && data.error) || "Không thể chuyển tiếp tác vụ.", true);
         navigateView("download", false, jobId);
         return;
@@ -3231,8 +3545,17 @@
       watchJobProgress(data.job_id);
     } catch (_) {
       cleanupActiveTransport();
+      state.parentJobId = "";
       showToast("Lỗi kết nối khi chuyển tiếp tệp.", true);
       navigateView("download", false, jobId);
+    }
+  }
+
+  function scrollChatIfNearBottom(el) {
+    if (!el) return;
+    const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (gap <= 72) {
+      el.scrollTop = el.scrollHeight;
     }
   }
 
@@ -3250,9 +3573,16 @@
       renderSafeChatText(body, text);
     }
     bubble.appendChild(body);
+    let citeFooter = null;
+    if (role === "assistant") {
+      citeFooter = document.createElement("div");
+      citeFooter.className = "chat-cite-footer";
+      citeFooter.hidden = true;
+      bubble.appendChild(citeFooter);
+    }
     els.docChatMessages.appendChild(bubble);
     els.docChatMessages.scrollTop = els.docChatMessages.scrollHeight;
-    return { bubble, metaEl: null, copyBtn: null, body };
+    return { bubble, metaEl: null, citeFooter, copyBtn: null, body };
   }
 
   function setupDocChatForJob(job, outputs, eligible) {
@@ -3343,6 +3673,10 @@
         }),
       });
 
+      if (res.status === 401) {
+        handleSessionExpired("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+        return;
+      }
       if (!res.ok) {
         let errMsg = "Không thể trả lời câu hỏi lúc này.";
         try {
@@ -3350,8 +3684,9 @@
           if (errJson && errJson.error) errMsg = errJson.error;
         } catch (_) {}
         assistantUi.bubble.className = "chat-bubble error";
-        if (assistantUi.metaEl) assistantUi.metaEl.remove();
+        if (assistantUi.citeFooter) assistantUi.citeFooter.remove();
         assistantUi.body.textContent = errMsg;
+        if (els.inputDocChat && !els.inputDocChat.value) els.inputDocChat.value = question;
         return;
       }
 
@@ -3385,19 +3720,21 @@
             continue;
           }
           if (evName === "meta" && parsed) {
-            const pagesTag =
-              Array.isArray(parsed.cited_pages) && parsed.cited_pages.length
-                ? ` · Tham khảo trang ${parsed.cited_pages.join(", ")}`
-                : "";
-            if (assistantUi.metaEl) {
-              assistantUi.metaEl.textContent = `${parsed.engine_label || "Trợ lý tài liệu"}${pagesTag}`;
+            if (
+              assistantUi.citeFooter &&
+              Array.isArray(parsed.cited_pages) &&
+              parsed.cited_pages.length > 0
+            ) {
+              assistantUi.citeFooter.textContent = `Tham khảo: Trang ${parsed.cited_pages.join(", ")}`;
+              assistantUi.citeFooter.hidden = false;
             }
           } else if (evName === "delta" && parsed && parsed.text) {
             fullReply += parsed.text;
             renderSafeChatText(assistantUi.body, fullReply);
-            els.docChatMessages.scrollTop = els.docChatMessages.scrollHeight;
+            scrollChatIfNearBottom(els.docChatMessages);
           } else if (evName === "error" && parsed && parsed.error) {
             assistantUi.bubble.className = "chat-bubble error";
+            if (assistantUi.citeFooter) assistantUi.citeFooter.remove();
             assistantUi.body.textContent = parsed.error;
           }
         }
@@ -3410,16 +3747,6 @@
         if (state.chatHistory.length > 12) {
           state.chatHistory = state.chatHistory.slice(-12);
         }
-        if (assistantUi.copyBtn) {
-          assistantUi.copyBtn.hidden = false;
-          assistantUi.copyBtn.onclick = async () => {
-            try {
-              await navigator.clipboard.writeText(cleanCopy.replace(/\*\*/g, ""));
-              assistantUi.copyBtn.textContent = "Đã chép ✓";
-              setTimeout(() => { assistantUi.copyBtn.textContent = "Sao chép"; }, 1800);
-            } catch (_) {}
-          };
-        }
       } else if (assistantUi.body.textContent === "Đang đọc nội dung tài liệu…") {
         assistantUi.body.textContent = "Đã dừng tạo câu trả lời.";
       }
@@ -3430,8 +3757,11 @@
         }
       } else {
         assistantUi.bubble.className = "chat-bubble error";
-        if (assistantUi.metaEl) assistantUi.metaEl.remove();
+        if (assistantUi.citeFooter) assistantUi.citeFooter.remove();
         assistantUi.body.textContent = "Kết nối trợ lý bị gián đoạn. Vui lòng thử lại.";
+        if (!fullReply.trim() && els.inputDocChat && !els.inputDocChat.value) {
+          els.inputDocChat.value = question;
+        }
       }
     } finally {
       stopActiveDocChat();
@@ -3443,21 +3773,36 @@
     cleanupActiveTransport();
     stopActiveDocChat();
     const oldJob = state.currentJob;
+    const parentId = state.parentJobId;
     state.currentJob = null;
+    state.parentJobId = "";
     state.chatJobKey = "";
     state.chatHistory = [];
-    state.files = restoreLastFiles ? [...state.lastSubmittedFiles] : [];
-    if (!restoreLastFiles && state.mode !== "auto") {
-      setMode("auto");
-    } else {
-      inspectAndRenderStaging();
-    }
-    navigateView("upload", true);
+
     if (deleteServerJob && oldJob && oldJob.job_id) {
       try {
         await fetch(`/api/jobs/${oldJob.job_id}`, { method: "DELETE" });
       } catch (_) {}
     }
+
+    // If cancelling a chained/merged follow-up job, return cleanly to the parent result screen
+    if (restoreLastFiles && parentId) {
+      const ok = await fetchJobSnapshot(parentId, (snap) => {
+        renderDownloadScreen(snap);
+        navigateView("download", true, parentId);
+      });
+      if (ok) {
+        showToast("Đã hủy bước nối tiếp — quay lại tệp kết quả trước đó.");
+        return;
+      }
+    }
+
+    state.files = restoreLastFiles ? [...state.lastSubmittedFiles] : [];
+    if (!restoreLastFiles) {
+      clearSensitiveUploadInputs();
+    }
+    inspectAndRenderStaging();
+    navigateView("upload", true);
   }
 
   // Event Wiring
@@ -3522,6 +3867,7 @@
         closeMoreToolsMenu(true);
         if (els.fchatPanel && !els.fchatPanel.hidden) {
           els.fchatPanel.hidden = true;
+          if (els.floatingChatRoot) els.floatingChatRoot.classList.remove("is-open");
           if (els.fabAiChat) {
             els.fabAiChat.setAttribute("aria-expanded", "false");
             els.fabAiChat.focus();
@@ -3704,7 +4050,10 @@
       return;
     }
     if (!els.fchatPanel) return;
-    if (els.floatingChatRoot) els.floatingChatRoot.hidden = false;
+    if (els.floatingChatRoot) {
+      els.floatingChatRoot.hidden = false;
+      els.floatingChatRoot.classList.add("is-open");
+    }
     els.fchatPanel.hidden = false;
     if (els.fabAiChat) els.fabAiChat.setAttribute("aria-expanded", "true");
     if (els.inputFchat) els.inputFchat.focus();
@@ -4025,22 +4374,41 @@
           selected.push(o.output_id);
         }
       }
+      els.btnApplyAiNames.disabled = true;
       try {
         const res = await fetch(`/api/jobs/${job.job_id}/outputs`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ names, selected_ids: selected }),
         });
+        if (res.status === 401) {
+          handleSessionExpired("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+          return;
+        }
         if (res.ok) {
           const updated = await res.json();
           renderDownloadScreen(updated, { preserveDrawers: true });
           showToast("Đã áp dụng tên gợi ý từ AI.");
+        } else {
+          const errData = await res.json().catch(() => ({}));
+          showToast((errData && errData.error) || "Không áp dụng được gợi ý AI.", true);
         }
-      } catch (_) {}
+      } catch (_) {
+        showToast("Lỗi kết nối khi áp dụng gợi ý AI.", true);
+      } finally {
+        els.btnApplyAiNames.disabled = !(els.chkAiReviewed && els.chkAiReviewed.checked);
+      }
     });
   }
   if (els.btnDiscardTemp) {
     els.btnDiscardTemp.addEventListener("click", async () => {
+      const ok = await openConfirmModal({
+        title: "Hủy lô & xóa bản tạm?",
+        message: "Toàn bộ tệp tạm của lô hiện tại sẽ bị xóa ngay khỏi máy chủ và không thể khôi phục.",
+        confirmLabel: "Xóa ngay",
+        danger: true,
+      });
+      if (!ok) return;
       await resetToUpload(true, false);
       showToast("✓ Đã hủy lô và xóa sạch toàn bộ tệp tạm.");
     });
@@ -4333,10 +4701,26 @@
         delBtn.className = "btn-mini danger-text";
         delBtn.textContent = "Xóa";
         delBtn.addEventListener("click", async () => {
-          await fetch(`/api/account/history/${item.id}`, { method: "DELETE" });
-          li.remove();
-          if (!els.historyList.children.length) els.historyEmpty.hidden = false;
-          updateAccountStatsFromDom();
+          delBtn.disabled = true;
+          try {
+            const dr = await fetch(`/api/account/history/${item.id}`, { method: "DELETE" });
+            if (dr.status === 401) {
+              handleSessionExpired("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+              return;
+            }
+            if (!dr.ok) {
+              showToast("Không xóa được mục lịch sử này.", true);
+              return;
+            }
+            li.remove();
+            if (!els.historyList.children.length) els.historyEmpty.hidden = false;
+            updateAccountStatsFromDom();
+            filterAccountHistoryList();
+          } catch (_) {
+            showToast("Lỗi kết nối khi xóa mục lịch sử.", true);
+          } finally {
+            delBtn.disabled = false;
+          }
         });
         actRight.appendChild(delBtn);
 
@@ -4530,18 +4914,34 @@
         roleBtn.className = "btn-mini";
         roleBtn.textContent = nextRole === "Admin" ? "Nâng Admin" : "Hạ User";
         roleBtn.addEventListener("click", async () => {
-          if (!window.confirm(`Xác nhận đổi vai trò "${u.username}" sang ${nextRole}?`)) return;
-          const r = await fetch(`/api/admin/users/${u.id}/role`, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ role: nextRole }),
+          const ok = await openConfirmModal({
+            title: "Đổi vai trò tài khoản",
+            message: `Xác nhận đổi vai trò của "${u.username}" sang ${nextRole}?`,
+            confirmLabel: nextRole === "Admin" ? "Nâng lên Admin" : "Hạ xuống User",
           });
-          const resp = await r.json();
-          if (!r.ok) showToast(resp.error || "Không đổi được quyền.", true);
-          else {
-            showToast(`Đã đổi quyền ${u.username} sang ${nextRole}.`);
-            await refreshCurrentUser();
-            loadAdminScreen();
+          if (!ok) return;
+          roleBtn.disabled = true;
+          try {
+            const r = await fetch(`/api/admin/users/${u.id}/role`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ role: nextRole }),
+            });
+            if (r.status === 401) {
+              handleSessionExpired("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+              return;
+            }
+            const resp = await r.json();
+            if (!r.ok) showToast(resp.error || "Không đổi được quyền.", true);
+            else {
+              showToast(`Đã đổi quyền ${u.username} sang ${nextRole}.`);
+              await refreshCurrentUser();
+              loadAdminScreen();
+            }
+          } catch (_) {
+            showToast("Lỗi kết nối khi cập nhật vai trò.", true);
+          } finally {
+            roleBtn.disabled = false;
           }
         });
         tdAct.appendChild(roleBtn);
@@ -4553,25 +4953,36 @@
           lockBtn.textContent = u.is_disabled ? "Mở khóa" : "Khóa";
           lockBtn.addEventListener("click", async () => {
             const wantDisable = !u.is_disabled;
-            if (
-              !window.confirm(
-                wantDisable
-                  ? `Tạm khóa tài khoản "${u.username}" (người này sẽ không đăng nhập được nữa)?`
-                  : `Mở khóa lại cho tài khoản "${u.username}"?`
-              )
-            ) {
-              return;
-            }
-            const r = await fetch(`/api/admin/users/${u.id}/status`, {
-              method: "PATCH",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ is_disabled: wantDisable }),
+            const ok = await openConfirmModal({
+              title: wantDisable ? "Tạm khóa tài khoản" : "Mở khóa tài khoản",
+              message: wantDisable
+                ? `Tạm khóa tài khoản "${u.username}"? Người này sẽ bị đăng xuất và không thể đăng nhập lại cho tới khi được mở khóa.`
+                : `Mở khóa lại cho tài khoản "${u.username}"?`,
+              confirmLabel: wantDisable ? "Tạm khóa" : "Mở khóa",
+              danger: wantDisable,
             });
-            const resp = await r.json();
-            if (!r.ok) showToast(resp.error || "Không cập nhật được trạng thái.", true);
-            else {
-              showToast(wantDisable ? `Đã tạm khóa ${u.username}.` : `Đã mở khóa ${u.username}.`);
-              loadAdminScreen();
+            if (!ok) return;
+            lockBtn.disabled = true;
+            try {
+              const r = await fetch(`/api/admin/users/${u.id}/status`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ is_disabled: wantDisable }),
+              });
+              if (r.status === 401) {
+                handleSessionExpired("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+                return;
+              }
+              const resp = await r.json();
+              if (!r.ok) showToast(resp.error || "Không cập nhật được trạng thái.", true);
+              else {
+                showToast(wantDisable ? `Đã tạm khóa ${u.username}.` : `Đã mở khóa ${u.username}.`);
+                loadAdminScreen();
+              }
+            } catch (_) {
+              showToast("Lỗi kết nối khi cập nhật trạng thái tài khoản.", true);
+            } finally {
+              lockBtn.disabled = false;
             }
           });
           tdAct.appendChild(lockBtn);
@@ -4581,20 +4992,34 @@
           resetPwBtn.className = "btn-mini";
           resetPwBtn.textContent = "Đặt lại MK";
           resetPwBtn.addEventListener("click", async () => {
-            if (!window.confirm(`Tạo mật khẩu tạm mới cho tài khoản "${u.username}"?`)) return;
-            const r = await fetch(`/api/admin/users/${u.id}/reset-password`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: "{}",
+            const ok = await openConfirmModal({
+              title: "Cấp mật khẩu tạm mới",
+              message: `Tạo mật khẩu tạm mới cho tài khoản "${u.username}" và thu hồi các phiên đăng nhập cũ?`,
+              confirmLabel: "Tạo mật khẩu tạm",
             });
-            const resp = await r.json();
-            if (!r.ok) {
-              showToast(resp.error || "Không đặt lại được mật khẩu.", true);
-            } else {
-              window.alert(
-                `Đã đặt lại mật khẩu cho "${u.username}".\n\nMật khẩu tạm mới: ${resp.temporary_password}\n\nHãy gửi cho người dùng để đăng nhập và đổi lại.`
-              );
-              showToast(`Đã cấp mật khẩu tạm mới cho ${u.username}.`);
+            if (!ok) return;
+            resetPwBtn.disabled = true;
+            try {
+              const r = await fetch(`/api/admin/users/${u.id}/reset-password`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: "{}",
+              });
+              if (r.status === 401) {
+                handleSessionExpired("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+                return;
+              }
+              const resp = await r.json();
+              if (!r.ok) {
+                showToast(resp.error || "Không đặt lại được mật khẩu.", true);
+              } else {
+                showToast(`Đã cấp mật khẩu tạm mới cho ${u.username}.`);
+                await openTempPasswordModal(u.username, resp.temporary_password);
+              }
+            } catch (_) {
+              showToast("Lỗi kết nối khi đặt lại mật khẩu.", true);
+            } finally {
+              resetPwBtn.disabled = false;
             }
           });
           tdAct.appendChild(resetPwBtn);
@@ -4604,19 +5029,30 @@
           rmBtn.className = "btn-mini danger-text";
           rmBtn.textContent = "Xóa";
           rmBtn.addEventListener("click", async () => {
-            if (
-              !window.confirm(
-                `Xác nhận xóa vĩnh viễn tài khoản "${u.username}" (${u.email})? Hành động này không thể hoàn tác.`
-              )
-            ) {
-              return;
-            }
-            const r = await fetch(`/api/admin/users/${u.id}`, { method: "DELETE" });
-            const resp = await r.json();
-            if (!r.ok) showToast(resp.error || "Không xóa được người dùng.", true);
-            else {
-              showToast(`Đã xóa tài khoản ${u.username}.`);
-              loadAdminScreen();
+            const ok = await openConfirmModal({
+              title: "Xóa vĩnh viễn tài khoản",
+              message: `Xác nhận xóa vĩnh viễn tài khoản "${u.username}" (${u.email})? Hành động này không thể hoàn tác.`,
+              confirmLabel: "Xóa vĩnh viễn",
+              danger: true,
+            });
+            if (!ok) return;
+            rmBtn.disabled = true;
+            try {
+              const r = await fetch(`/api/admin/users/${u.id}`, { method: "DELETE" });
+              if (r.status === 401) {
+                handleSessionExpired("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+                return;
+              }
+              const resp = await r.json();
+              if (!r.ok) showToast(resp.error || "Không xóa được người dùng.", true);
+              else {
+                showToast(`Đã xóa tài khoản ${u.username}.`);
+                loadAdminScreen();
+              }
+            } catch (_) {
+              showToast("Lỗi kết nối khi xóa người dùng.", true);
+            } finally {
+              rmBtn.disabled = false;
             }
           });
           tdAct.appendChild(rmBtn);
@@ -4625,6 +5061,7 @@
         tr.appendChild(tdAct);
         els.adminUsersTbody.appendChild(tr);
       }
+      filterAdminUsersTable();
     } catch (_) {
       showToast("Không tải được danh sách người dùng.", true);
     }
@@ -4642,11 +5079,13 @@
     if (els.fchatDocPill) els.fchatDocPill.hidden = true;
     if (els.fchatMessages) {
       els.fchatMessages.innerHTML =
-        '<div class="chat-empty-hint">Hỏi bất kỳ điều gì về AutoSuite, hoặc bấm biểu tượng <strong>📎</strong> bên dưới để tải file <strong>PDF, Word, PowerPoint, Excel, Ảnh chụp hoặc TXT</strong> lên tóm tắt &amp; hỏi đáp trực tiếp!</div>';
+        '<div class="chat-empty-hint">Hỏi bất kỳ điều gì về AutoSuite, hoặc bấm biểu tượng <strong>📎</strong> bên dưới để tải tệp <strong>PDF, Word, PowerPoint, Excel, Ảnh chụp hoặc TXT</strong> lên tóm tắt &amp; hỏi đáp trực tiếp!</div>';
     }
+    if (els.floatingChatRoot) els.floatingChatRoot.classList.remove("is-open");
     state.files = [];
     state.lastSubmittedFiles = [];
     state.currentJob = null;
+    state.parentJobId = "";
     clearSensitiveUploadInputs();
     if (els.fchatCloudWrap) els.fchatCloudWrap.hidden = true;
     if (els.chkFchatCloudConsent) els.chkFchatCloudConsent.checked = false;
@@ -4691,29 +5130,48 @@
   function filterAdminUsersTable() {
     if (!els.adminUsersTbody) return;
     const q = normalizeViSearch(els.adminUserSearch ? els.adminUserSearch.value : "");
-    els.adminUsersTbody.querySelectorAll("tr").forEach((tr) => {
+    const rows = Array.from(els.adminUsersTbody.querySelectorAll("tr"));
+    let visible = 0;
+    rows.forEach((tr) => {
       const hay = tr.dataset.searchHay || normalizeViSearch(tr.textContent || "");
-      tr.hidden = Boolean(q && !hay.includes(q));
+      const hide = Boolean(q && !hay.includes(q));
+      tr.hidden = hide;
+      if (!hide) visible++;
     });
+    if (els.adminSearchEmpty) {
+      els.adminSearchEmpty.hidden = !(q && rows.length > 0 && visible === 0);
+    }
+  }
+  function filterAccountHistoryList() {
+    if (!els.historyList) return;
+    const q = normalizeViSearch(els.accountHistorySearch ? els.accountHistorySearch.value : "");
+    const rows = Array.from(els.historyList.querySelectorAll(".history-item"));
+    let visible = 0;
+    rows.forEach((li) => {
+      const hay = li.dataset.searchHay || normalizeViSearch(li.textContent || "");
+      const hide = Boolean(q && !hay.includes(q));
+      li.hidden = hide;
+      if (!hide) visible++;
+    });
+    if (els.historySearchEmpty) {
+      els.historySearchEmpty.hidden = !(q && rows.length > 0 && visible === 0);
+    }
   }
   if (els.adminUserSearch) {
     els.adminUserSearch.addEventListener("input", filterAdminUsersTable);
   }
   if (els.accountHistorySearch) {
-    els.accountHistorySearch.addEventListener("input", () => {
-      if (!els.historyList) return;
-      const q = normalizeViSearch(els.accountHistorySearch.value || "");
-      els.historyList.querySelectorAll(".history-item").forEach((li) => {
-        const hay = li.dataset.searchHay || normalizeViSearch(li.textContent || "");
-        li.hidden = Boolean(q && !hay.includes(q));
-      });
-    });
+    els.accountHistorySearch.addEventListener("input", filterAccountHistoryList);
   }
   if (els.btnClearHistory) {
     els.btnClearHistory.addEventListener("click", async () => {
-      if (!window.confirm("Bạn chắc chắn muốn xóa toàn bộ lịch sử chuyển đổi của mình?")) {
-        return;
-      }
+      const ok = await openConfirmModal({
+        title: "Xóa toàn bộ lịch sử?",
+        message: "Bạn chắc chắn muốn xóa toàn bộ nhật ký lịch sử chuyển đổi trên tài khoản của mình?",
+        confirmLabel: "Xóa tất cả",
+        danger: true,
+      });
+      if (!ok) return;
       els.btnClearHistory.disabled = true;
       try {
         const res = await fetch("/api/account/history", { method: "DELETE" });
@@ -4724,6 +5182,7 @@
         if (res.ok) {
           els.historyList.innerHTML = "";
           els.historyEmpty.hidden = false;
+          if (els.historySearchEmpty) els.historySearchEmpty.hidden = true;
           els.btnClearHistory.hidden = true;
           if (els.accountStatsStrip) els.accountStatsStrip.hidden = true;
           if (els.accountHistorySearchWrap) els.accountHistorySearchWrap.hidden = true;
@@ -4751,7 +5210,10 @@
     btn.addEventListener("click", () => {
       const target = $(btn.dataset.pwTarget);
       if (!target) return;
-      target.type = target.type === "password" ? "text" : "password";
+      const showing = target.type === "password";
+      target.type = showing ? "text" : "password";
+      btn.setAttribute("aria-pressed", showing ? "true" : "false");
+      btn.setAttribute("aria-label", showing ? "Ẩn mật khẩu" : "Hiện mật khẩu");
     });
   });
 
@@ -5266,7 +5728,13 @@
 
   if (els.btnClearAiCfg) {
     els.btnClearAiCfg.addEventListener("click", async () => {
-      if (!window.confirm("Bạn chắc chắn muốn xóa API Key AI đang lưu trong máy chủ?")) return;
+      const ok = await openConfirmModal({
+        title: "Xóa API Key Trợ lý AI?",
+        message: "Bạn chắc chắn muốn xóa API Key AI đang lưu trong cơ sở dữ liệu máy chủ?",
+        confirmLabel: "Xóa API Key",
+        danger: true,
+      });
+      if (!ok) return;
       els.btnClearAiCfg.disabled = true;
       try {
         const res = await fetch("/api/admin/ai", {
@@ -5274,6 +5742,10 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ api_key: "__CLEAR__" }),
         });
+        if (res.status === 401) {
+          handleSessionExpired("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+          return;
+        }
         if (res.ok) {
           showToast("Đã xóa API Key AI khỏi cơ sở dữ liệu.");
           await syncCapabilities();
@@ -5500,8 +5972,17 @@
       if (!res.ok) {
         let err = "Không thể kết nối Trợ lý AI.";
         try { const j = await res.json(); if (j && j.error) err = j.error; } catch (_) {}
+        if (res.status === 404 && fchatState.docId) {
+          fchatState.docId = "";
+          fchatState.docName = "";
+          fchatState.docPages = 0;
+          if (els.fchatDocPill) els.fchatDocPill.hidden = true;
+          if (els.fchatCloudWrap) els.fchatCloudWrap.hidden = true;
+          saveFloatingChatSession();
+        }
         ui.bubble.className = "chat-bubble error";
         ui.body.textContent = err;
+        if (els.inputFchat && !els.inputFchat.value) els.inputFchat.value = q;
         return;
       }
       const reader = res.body.getReader();
@@ -5525,12 +6006,10 @@
           let payload = null;
           try { payload = JSON.parse(dataLines.join("\n")); } catch (_) {}
           if (!payload) continue;
-          if (evName === "meta" && ui.metaEl && payload.engine_label) {
-            ui.metaEl.textContent = payload.engine_label;
-          } else if (evName === "delta" && payload.text) {
+          if (evName === "delta" && payload.text) {
             full += payload.text;
             renderSafeChatText(ui.body, full);
-            els.fchatMessages.scrollTop = els.fchatMessages.scrollHeight;
+            scrollChatIfNearBottom(els.fchatMessages);
           } else if (evName === "error" && payload.error) {
             ui.bubble.className = "chat-bubble error";
             ui.body.textContent = payload.error;
@@ -5550,6 +6029,9 @@
       } else {
         ui.bubble.className = "chat-bubble error";
         ui.body.textContent = "Kết nối trợ lý bị gián đoạn. Vui lòng thử lại.";
+        if (!full.trim() && els.inputFchat && !els.inputFchat.value) {
+          els.inputFchat.value = q;
+        }
       }
     } finally {
       stopFloatingChat();
@@ -5561,6 +6043,7 @@
     els.fabAiChat.addEventListener("click", () => {
       const willOpen = els.fchatPanel.hidden;
       els.fchatPanel.hidden = !willOpen;
+      if (els.floatingChatRoot) els.floatingChatRoot.classList.toggle("is-open", willOpen);
       els.fabAiChat.setAttribute("aria-expanded", willOpen ? "true" : "false");
       if (willOpen && els.inputFchat) els.inputFchat.focus();
     });
@@ -5568,6 +6051,7 @@
   if (els.btnFchatClose && els.fchatPanel) {
     els.btnFchatClose.addEventListener("click", () => {
       els.fchatPanel.hidden = true;
+      if (els.floatingChatRoot) els.floatingChatRoot.classList.remove("is-open");
       if (els.fabAiChat) els.fabAiChat.setAttribute("aria-expanded", "false");
     });
   }
@@ -5577,7 +6061,7 @@
       fchatState.history = [];
       saveFloatingChatSession();
       els.fchatMessages.innerHTML =
-        '<div class="chat-empty-hint">Hỏi bất kỳ điều gì về AutoSuite, hoặc bấm biểu tượng <strong>📎</strong> bên dưới để tải file <strong>PDF, Word, PowerPoint, Excel, Ảnh chụp hoặc TXT</strong> lên tóm tắt &amp; hỏi đáp trực tiếp!</div>';
+        '<div class="chat-empty-hint">Hỏi bất kỳ điều gì về AutoSuite, hoặc bấm biểu tượng <strong>📎</strong> bên dưới để tải tệp <strong>PDF, Word, PowerPoint, Excel, Ảnh chụp hoặc TXT</strong> lên tóm tắt &amp; hỏi đáp trực tiếp!</div>';
     });
   }
   if (els.btnFchatStop) {
@@ -5605,18 +6089,32 @@
     els.fchatFileInput.addEventListener("change", async () => {
       const file = els.fchatFileInput.files && els.fchatFileInput.files[0];
       if (!file) return;
+      if (file.size === 0) {
+        showToast("Tệp đính kèm bị rỗng (0 B).", true);
+        return;
+      }
+      if (file.size > 20 * 1024 * 1024) {
+        showToast("Tệp đính kèm khung chat tối đa 20 MB.", true);
+        return;
+      }
       els.btnFchatAttach.disabled = true;
-      showToast(`Đang đọc tệp "${file.name}" cho Trợ lý AI…`);
+      els.btnFchatAttach.textContent = "⏳";
+      const uploadingUi = appendFloatingBubble("assistant", `Đang đọc nội dung tệp "${file.name}"…`);
       try {
         const fd = new FormData();
         fd.append("file", file, file.name);
         const res = await fetch("/api/chat/upload", { method: "POST", body: fd });
         if (res.status === 401) {
+          if (uploadingUi && uploadingUi.bubble) uploadingUi.bubble.remove();
           handleSessionExpired("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại để đính kèm tệp.");
           return;
         }
         const data = await res.json();
         if (!res.ok) {
+          if (uploadingUi) {
+            uploadingUi.bubble.className = "chat-bubble error";
+            uploadingUi.body.textContent = data.error || "Không đọc được tệp đính kèm.";
+          }
           showToast(data.error || "Không đọc được tệp đính kèm.", true);
         } else {
           fchatState.docId = data.doc_id;
@@ -5626,18 +6124,24 @@
           if (els.fchatDocName) els.fchatDocName.textContent = `📄 ${data.doc_name} (${data.page_count} trang)`;
           if (els.fchatDocPill) els.fchatDocPill.hidden = false;
           syncFloatingChatCloudConsentVisibility();
-          appendFloatingBubble(
-            "assistant",
-            `Đã đọc xong **${data.doc_name}** (${data.page_count} trang). Bạn muốn mình tóm tắt hay tìm thông tin gì trong tài liệu này?`,
-            "Đã sẵn sàng hỏi đáp tệp"
-          );
+          if (uploadingUi) {
+            renderSafeChatText(
+              uploadingUi.body,
+              `Đã đọc xong **${data.doc_name}** (${data.page_count} trang). Bạn muốn mình tóm tắt hay tìm thông tin gì trong tài liệu này?`
+            );
+          }
           saveFloatingChatSession();
           showToast(`✓ Đã đính kèm "${data.doc_name}" vào khung chat!`);
         }
       } catch (_) {
+        if (uploadingUi) {
+          uploadingUi.bubble.className = "chat-bubble error";
+          uploadingUi.body.textContent = "Lỗi kết nối khi tải tệp vào khung chat.";
+        }
         showToast("Lỗi kết nối khi tải tệp vào khung chat.", true);
       } finally {
         els.btnFchatAttach.disabled = false;
+        els.btnFchatAttach.textContent = "📎";
       }
     });
   }
@@ -5660,7 +6164,9 @@
     document.documentElement.dataset.theme = isDark ? "dark" : "light";
     if (els.btnThemeToggle) {
       els.btnThemeToggle.textContent = isDark ? "☀️" : "🌙";
-      els.btnThemeToggle.title = isDark ? "Chuyển sang giao diện Sáng" : "Chuyển sang giao diện Tối";
+      const label = isDark ? "Chuyển sang giao diện Sáng" : "Chuyển sang giao diện Tối";
+      els.btnThemeToggle.title = label;
+      els.btnThemeToggle.setAttribute("aria-label", label);
     }
   }
   try {
@@ -5686,6 +6192,19 @@
     loading: false,
   };
 
+  function syncManualSplitDimState() {
+    const dimmed = Boolean(vpageState.dirty && vpageState.items.length > 0);
+    if (els.inputPageRanges && els.inputPageRanges.parentElement) {
+      els.inputPageRanges.parentElement.classList.toggle("split-manual-dimmed", dimmed);
+    }
+    if (els.selectRotation && els.selectRotation.parentElement) {
+      els.selectRotation.parentElement.classList.toggle("split-manual-dimmed", dimmed);
+    }
+    if (els.vpageOverrideNote) {
+      els.vpageOverrideNote.hidden = !dimmed;
+    }
+  }
+
   function resetVisualPageOrganizer() {
     vpageState.fileKey = "";
     vpageState.items = [];
@@ -5694,15 +6213,22 @@
     vpageState.loading = false;
     if (els.vpageGrid) els.vpageGrid.innerHTML = "";
     if (els.visualOrganizerBox) els.visualOrganizerBox.hidden = true;
+    syncManualSplitDimState();
   }
 
   function renderVisualPageGrid() {
     if (!els.vpageGrid || !els.vpageStatus) return;
     els.vpageGrid.innerHTML = "";
     const kept = vpageState.items.filter((x) => x.included).length;
-    els.vpageStatus.textContent = `Giữ ${kept}/${vpageState.items.length} trang${
+    const extraPages = Math.max(0, vpageState.totalPages - vpageState.items.length);
+    const extraNotice =
+      extraPages > 0
+        ? ` · Đang hiện ${vpageState.items.length}/${vpageState.totalPages} trang đầu (trang ${vpageState.items.length + 1}–${vpageState.totalPages} tự động giữ nguyên phía sau)`
+        : "";
+    els.vpageStatus.textContent = `Giữ ${kept + extraPages}/${vpageState.totalPages || vpageState.items.length} trang${
       vpageState.dirty ? " · Đã chỉnh trực quan" : " · Bấm ảnh để ẩn/hiện hoặc xoay ↻"
-    }`;
+    }${extraNotice}`;
+    syncManualSplitDimState();
 
     vpageState.items.forEach((item, idx) => {
       const card = document.createElement("div");
@@ -5750,6 +6276,7 @@
       bLeft.className = "vpage-btn";
       bLeft.textContent = "←";
       bLeft.title = "Đẩy sang trái";
+      bLeft.setAttribute("aria-label", `Đẩy trang ${item.page} sang trái`);
       bLeft.disabled = idx === 0;
       bLeft.addEventListener("click", () => {
         if (idx <= 0) return;
@@ -5764,6 +6291,7 @@
       bRot.className = "vpage-btn";
       bRot.textContent = "↻";
       bRot.title = "Xoay phải 90°";
+      bRot.setAttribute("aria-label", `Xoay trang ${item.page} thêm 90 độ`);
       bRot.addEventListener("click", () => {
         item.rotate = (item.rotate + 90) % 360;
         vpageState.dirty = true;
@@ -5775,6 +6303,7 @@
       bRight.className = "vpage-btn";
       bRight.textContent = "→";
       bRight.title = "Đẩy sang phải";
+      bRight.setAttribute("aria-label", `Đẩy trang ${item.page} sang phải`);
       bRight.disabled = idx === vpageState.items.length - 1;
       bRight.addEventListener("click", () => {
         if (idx >= vpageState.items.length - 1) return;
@@ -5789,6 +6318,7 @@
       bDel.className = "vpage-btn danger";
       bDel.textContent = item.included ? "✕" : "+";
       bDel.title = item.included ? "Bỏ trang này" : "Giữ lại trang này";
+      bDel.setAttribute("aria-label", item.included ? `Bỏ trang ${item.page}` : `Giữ lại trang ${item.page}`);
       bDel.addEventListener("click", () => {
         item.included = !item.included;
         vpageState.dirty = true;
@@ -5860,7 +6390,30 @@
     const kept = vpageState.items
       .filter((x) => x.included)
       .map((x) => ({ page: x.page, rotate: x.rotate || 0 }));
-    return kept.length ? JSON.stringify(kept) : "";
+    // Preserve trailing pages beyond the 36-page thumbnail preview window automatically
+    if (vpageState.totalPages > vpageState.items.length) {
+      for (let p = vpageState.items.length + 1; p <= vpageState.totalPages; p++) {
+        kept.push({ page: p, rotate: 0 });
+      }
+    }
+    return JSON.stringify(kept);
+  }
+
+  if (els.inputPageRanges) {
+    els.inputPageRanges.addEventListener("input", () => {
+      if (vpageState.dirty && els.inputPageRanges.value.trim()) {
+        vpageState.dirty = false;
+        renderVisualPageGrid();
+      }
+    });
+  }
+  if (els.selectRotation) {
+    els.selectRotation.addEventListener("change", () => {
+      if (vpageState.dirty) {
+        vpageState.dirty = false;
+        renderVisualPageGrid();
+      }
+    });
   }
 
   if (els.btnVpageSelectAll) {
@@ -5882,22 +6435,39 @@
     });
   }
 
-  // Electronic Signature Studio Controller
+  // Electronic Signature Studio Controller (HiDPI Retina Canvas + Auto-fit Type + Safe Upload)
+  const SIGN_LOGICAL_W = 520;
+  const SIGN_LOGICAL_H = 150;
   const signState = {
     tab: "draw", // draw | type | upload
     ink: "#0f172a",
     hasDrawing: false,
     drawing: false,
-    strokes: [], // [{ color, points: [{x, y}] }]
+    strokes: [], // [{ color, points: [{x, y}] }] in logical 520x150 coords
     activeStroke: null,
     uploadedDataUrl: "",
+    dpr: Math.min(window.devicePixelRatio || 1, 3),
   };
 
-  function redrawSignCanvas() {
-    if (!els.signCanvas) return;
+  function ensureSignCanvasBacking() {
+    if (!els.signCanvas) return null;
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    signState.dpr = dpr;
+    const targetW = Math.round(SIGN_LOGICAL_W * dpr);
+    const targetH = Math.round(SIGN_LOGICAL_H * dpr);
+    if (els.signCanvas.width !== targetW || els.signCanvas.height !== targetH) {
+      els.signCanvas.width = targetW;
+      els.signCanvas.height = targetH;
+    }
     const ctx = els.signCanvas.getContext("2d");
+    if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return ctx;
+  }
+
+  function redrawSignCanvas() {
+    const ctx = ensureSignCanvasBacking();
     if (!ctx) return;
-    ctx.clearRect(0, 0, els.signCanvas.width, els.signCanvas.height);
+    ctx.clearRect(0, 0, SIGN_LOGICAL_W, SIGN_LOGICAL_H);
     for (const stroke of signState.strokes) {
       if (!stroke.points || stroke.points.length === 0) continue;
       ctx.beginPath();
@@ -5959,13 +6529,19 @@
       const txt = ((els.inputSignTyped && els.inputSignTyped.value) || "").trim();
       if (!txt) return "";
       const c = document.createElement("canvas");
-      c.width = 560;
-      c.height = 150;
+      c.width = 720;
+      c.height = 180;
       const ctx = c.getContext("2d");
       if (!ctx) return "";
       ctx.clearRect(0, 0, c.width, c.height);
       ctx.fillStyle = signState.ink;
-      ctx.font = 'italic 600 54px "Segoe Script", "Brush Script MT", Georgia, serif';
+      let fontSize = 64;
+      const maxTextWidth = c.width - 44;
+      while (fontSize > 24) {
+        ctx.font = `italic 600 ${fontSize}px "Segoe Script", "Brush Script MT", Georgia, serif`;
+        if (ctx.measureText(txt).width <= maxTextWidth) break;
+        fontSize -= 4;
+      }
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(txt, c.width / 2, c.height / 2);
@@ -5976,14 +6552,15 @@
   }
 
   if (els.signCanvas) {
-    const ctx = els.signCanvas.getContext("2d");
+    ensureSignCanvasBacking();
     const getPos = (ev) => {
       const r = els.signCanvas.getBoundingClientRect();
-      const sx = els.signCanvas.width / Math.max(r.width, 1);
-      const sy = els.signCanvas.height / Math.max(r.height, 1);
+      const sx = SIGN_LOGICAL_W / Math.max(r.width, 1);
+      const sy = SIGN_LOGICAL_H / Math.max(r.height, 1);
       return { x: (ev.clientX - r.left) * sx, y: (ev.clientY - r.top) * sy };
     };
     els.signCanvas.addEventListener("pointerdown", (ev) => {
+      const ctx = ensureSignCanvasBacking();
       if (!ctx) return;
       ev.preventDefault();
       els.signCanvas.setPointerCapture(ev.pointerId);
@@ -6004,7 +6581,9 @@
       ctx.stroke();
     });
     els.signCanvas.addEventListener("pointermove", (ev) => {
-      if (!signState.drawing || !ctx) return;
+      if (!signState.drawing) return;
+      const ctx = els.signCanvas.getContext("2d");
+      if (!ctx) return;
       ev.preventDefault();
       const p = getPos(ev);
       if (signState.activeStroke) signState.activeStroke.points.push(p);
@@ -6031,6 +6610,8 @@
       if (els.signPanelType) els.signPanelType.hidden = signState.tab !== "type";
       if (els.signPanelUpload) els.signPanelUpload.hidden = signState.tab !== "upload";
       if (els.signInkGroup) els.signInkGroup.hidden = signState.tab === "upload";
+      if (els.btnSignUndo) els.btnSignUndo.hidden = signState.tab !== "draw";
+      if (els.btnSignClear) els.btnSignClear.hidden = signState.tab !== "draw";
       updateSignLivePreview();
     });
   });
@@ -6074,18 +6655,52 @@
     els.inputSignFile.addEventListener("change", () => {
       const f = els.inputSignFile.files && els.inputSignFile.files[0];
       if (!f) return;
+      if (!f.type.startsWith("image/") && ![".png", ".jpg", ".jpeg", ".webp"].includes(getExt(f.name))) {
+        showToast("Vui lòng chọn tệp ảnh chữ ký/con dấu (.png, .jpg, .webp).", true);
+        els.inputSignFile.value = "";
+        return;
+      }
+      if (f.size > 3 * 1024 * 1024) {
+        showToast("Ảnh chữ ký/con dấu cần nhỏ hơn 3 MB.", true);
+        els.inputSignFile.value = "";
+        return;
+      }
       const reader = new FileReader();
       reader.onload = () => {
-        signState.uploadedDataUrl = String(reader.result || "");
-        if (els.signUploadPreview) {
-          els.signUploadPreview.innerHTML = "";
-          const im = document.createElement("img");
-          im.src = signState.uploadedDataUrl;
-          im.alt = "Chữ ký đã tải lên";
-          els.signUploadPreview.appendChild(im);
-          els.signUploadPreview.hidden = false;
-        }
-        updateSignLivePreview();
+        const rawUrl = String(reader.result || "");
+        const tmpImg = new Image();
+        tmpImg.onload = () => {
+          const maxDim = 900;
+          let w = tmpImg.naturalWidth || 400;
+          let h = tmpImg.naturalHeight || 160;
+          let finalUrl = rawUrl;
+          if (w > maxDim || h > maxDim || rawUrl.length > 2_000_000) {
+            const scale = Math.min(maxDim / Math.max(w, 1), maxDim / Math.max(h, 1), 1);
+            const c = document.createElement("canvas");
+            c.width = Math.max(1, Math.round(w * scale));
+            c.height = Math.max(1, Math.round(h * scale));
+            const ctx = c.getContext("2d");
+            if (ctx) {
+              ctx.drawImage(tmpImg, 0, 0, c.width, c.height);
+              finalUrl = c.toDataURL("image/png");
+            }
+          }
+          signState.uploadedDataUrl = finalUrl;
+          if (els.signUploadPreview) {
+            els.signUploadPreview.innerHTML = "";
+            const im = document.createElement("img");
+            im.src = signState.uploadedDataUrl;
+            im.alt = "Chữ ký đã tải lên";
+            els.signUploadPreview.appendChild(im);
+            els.signUploadPreview.hidden = false;
+          }
+          updateSignLivePreview();
+        };
+        tmpImg.onerror = () => {
+          showToast("Không đọc được tệp ảnh chữ ký này.", true);
+          els.inputSignFile.value = "";
+        };
+        tmpImg.src = rawUrl;
       };
       reader.readAsDataURL(f);
     });

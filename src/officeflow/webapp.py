@@ -173,11 +173,11 @@ def _allowed_cors_origins() -> set[str]:
 
 _CSP_HEADER = (
     "default-src 'self'; "
-    "script-src 'self'; "
+    "script-src 'self' https://static.cloudflareinsights.com; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob:; "
     "font-src 'self' data:; "
-    "connect-src 'self'; "
+    "connect-src 'self' https://cloudflareinsights.com; "
     "frame-src 'self' blob:; "
     "object-src 'self' blob:; "
     "base-uri 'self'; "
